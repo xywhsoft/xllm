@@ -29,6 +29,8 @@ extern "C" {
 #define XLLM_VERSION_MINOR 1
 #define XLLM_VERSION_PATCH 0
 
+#define XLLM_ADAPTER_OPENAI_COMPAT "openai_compat"
+
 typedef struct xllm_runtime xllm_runtime;
 typedef struct xllm xllm;
 typedef struct xllm_session xllm_session;
@@ -897,6 +899,7 @@ XLLM_API int xllm_runtime_set_debug_mode(
 );
 
 XLLM_API int xllm_register_adapter(xllm_runtime *pRuntime, const xllm_adapter *pAdapter);
+XLLM_API int xllm_register_openai_compat_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_profile(xllm_runtime *pRuntime, const xllm_profile *pProfile);
 
 XLLM_API int xllm_validate_request(

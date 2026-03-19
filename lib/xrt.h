@@ -1,7 +1,7 @@
 /*
 
     XRT Single Header File
-    Generated: 2026-03-19 21:40:33
+    Generated: 2026-03-20 01:49:26
 
     MIT License
 
@@ -1538,7 +1538,7 @@
 	XXAPI void xrtClose(xfile objFile);
 	
 	// 设置游标位置
-	XXAPI size_t xrtSeek(xfile objFile, long iOffset, int iMoveMethod);
+	XXAPI size_t xrtSeek(xfile objFile, int64 iOffset, int iMoveMethod);
 	
 	// 获取游标位置
 	XXAPI size_t xrtTell(xfile objFile);
@@ -7955,7 +7955,6 @@ static inline void __xrtMemTelemetryRecordTemp(size_t iSize);
 // ========================================
 
 
-extern const unsigned char BytesExtraTableUTF8[256];
 // 创建字符串副本（ 需使用 xrtFree 释放 ）(线程安全)
 XXAPI str xrtCopyStr(str sText, size_t iSize)
 {
@@ -8028,32 +8027,6 @@ XXAPI int xrtStrComp(str s1, str s2, size_t iSize, bool bCase)
 		}
 	}
 }
-static inline size_t __xrtUtf8SeqLen(str sText, size_t iSize, size_t iPos)
-{
-	unsigned char c;
-	size_t iExtraBytes;
-	if ( sText == NULL || iPos >= iSize ) {
-		return 1;
-	}
-	c = (unsigned char)sText[iPos];
-	iExtraBytes = (unsigned char)BytesExtraTableUTF8[c];
-	if ( iExtraBytes > 3 || (iPos + iExtraBytes) >= iSize ) {
-		return 1;
-	}
-	return iExtraBytes + 1;
-}
-static inline bool __xrtUtf8ListContains(str sList, size_t iListSize, str sSeq, size_t iSeqSize)
-{
-	size_t i;
-	if ( sList == NULL || sSeq == NULL ) { return FALSE; }
-	if ( iSeqSize == 0 || iListSize < iSeqSize ) { return FALSE; }
-	for ( i = 0; (i + iSeqSize) <= iListSize; i++ ) {
-		if ( memcmp(&sList[i], sSeq, iSeqSize) == 0 ) {
-			return TRUE;
-		}
-	}
-	return FALSE;
-}
 // 字符串转为小写（ bSrcRevise 为 FALSE 时，需使用 xrtFree 释放内存 ）
 XXAPI str xrtLCase(str sText, size_t iSize, bool bSrcRevise)
 {
@@ -8067,9 +8040,23 @@ XXAPI str xrtLCase(str sText, size_t iSize, bool bSrcRevise)
 		if ( (c & 0x80) == 0 ) {
 			// ASCII 字符
 			sRet[i] = tolower(sRet[i]);
-		} else {
-			i += (int)__xrtUtf8SeqLen(sRet, iSize, i) - 1;
+		} else if ( (c & 0xE0) == 0xC0 ) {
+			// UTF-8 双字节字符，跳过
+			i++;
+		} else if ( (c & 0xF0) == 0xE0 ) {
+			// UTF-8 三字节字符，跳过
+			i += 2;
+		} else if ( (c & 0xF8) == 0xF0 ) {
+			// UTF-8 四字节字符，跳过
+			i += 3;
+		} else if ( (c & 0xFC) == 0xF8 ) {
+			// UTF-8 五字节字符，跳过
+			i += 4;
+		} else if ( (c & 0xFE) == 0xFC ) {
+			// UTF-8 六字节字符，跳过
+			i += 5;
 		}
+		// 其他情况（单独的续字节或异常字符）跳过
 	}
 	return sRet;
 }
@@ -8086,9 +8073,23 @@ XXAPI str xrtUCase(str sText, size_t iSize, bool bSrcRevise)
 		if ( (c & 0x80) == 0 ) {
 			// ASCII 字符
 			sRet[i] = toupper(sRet[i]);
-		} else {
-			i += (int)__xrtUtf8SeqLen(sRet, iSize, i) - 1;
+		} else if ( (c & 0xE0) == 0xC0 ) {
+			// UTF-8 双字节字符，跳过
+			i++;
+		} else if ( (c & 0xF0) == 0xE0 ) {
+			// UTF-8 三字节字符，跳过
+			i += 2;
+		} else if ( (c & 0xF8) == 0xF0 ) {
+			// UTF-8 四字节字符，跳过
+			i += 3;
+		} else if ( (c & 0xFC) == 0xF8 ) {
+			// UTF-8 五字节字符，跳过
+			i += 4;
+		} else if ( (c & 0xFE) == 0xFC ) {
+			// UTF-8 六字节字符，跳过
+			i += 5;
 		}
+		// 其他情况（单独的续字节或异常字符）跳过
 	}
 	return sRet;
 }
@@ -8109,8 +8110,8 @@ XXAPI str xrtFindStr(str sText, size_t iSize, str sSubText, size_t iSubSize, boo
 		if ( sSub ) {
 			sSub = &sText[sSub - sText1];
 		}
-		xrtFree(sText1);
-		xrtFree(sText2);
+		free(sText1);
+		free(sText2);
 	} else {
 		sSub = memmem(sText, iSize, sSubText, iSubSize);
 	}
@@ -8132,8 +8133,8 @@ XXAPI uint xrtInStr(str sText, size_t iSize, str sSubText, size_t iSubSize, bool
 		if ( sSub ) {
 			sSub = &sText[sSub - sText1];
 		}
-		xrtFree(sText1);
-		xrtFree(sText2);
+		free(sText1);
+		free(sText2);
 	} else {
 		sSub = memmem(sText, iSize, sSubText, iSubSize);
 	}
@@ -8151,11 +8152,61 @@ XXAPI str xrtCheckStr(str sText, size_t iSize, str sSubText, size_t iSubSize)
 	if ( iSubSize == 0 ) { iSubSize = strlen(sSubText); }
 	if ( iSubSize == 0 ) { return NULL; }
 	for ( int i = 0; i < iSize; i++ ) {
-		size_t iCharSize = __xrtUtf8SeqLen(sText, iSize, i);
-		if ( __xrtUtf8ListContains(sSubText, iSubSize, &sText[i], iCharSize) ) {
-			return &sText[i];
+		if ( (sText[i] & 0b10000000) == 0 ) {
+			// ASCII 兼容字符
+			for ( int j = 0; j < iSubSize; j++ ) {
+				if ( sSubText[j] == sText[i] ) {
+					return &sText[i];
+				}
+			}
+		} else if ( (sText[i] & 0b11000000) == 0b11000000 ) {
+			// 双字节字符
+			size_t iLen = iSubSize - 1;
+			for ( int j = 0; j < iLen; j++ ) {
+				if ( (sSubText[j] == sText[i]) && (sSubText[j+1] == sText[i+1]) ) {
+					return &sText[i];
+				}
+			}
+			i++;
+		} else if ( (sText[i] & 0b11100000) == 0b11100000 ) {
+			// 三字节字符
+			size_t iLen = iSubSize - 2;
+			for ( int j = 0; j < iLen; j++ ) {
+				if ( (sSubText[j] == sText[i]) && (sSubText[j+1] == sText[i+1]) && (sSubText[j+2] == sText[i+2]) ) {
+					return &sText[i];
+				}
+			}
+			i += 2;
+		} else if ( (sText[i] & 0b11110000) == 0b11110000 ) {
+			// 四字节字符
+			size_t iLen = iSubSize - 3;
+			for ( int j = 0; j < iLen; j++ ) {
+				if ( (sSubText[j] == sText[i]) && (sSubText[j+1] == sText[i+1]) && (sSubText[j+2] == sText[i+2]) && (sSubText[j+3] == sText[i+3]) ) {
+					return &sText[i];
+				}
+			}
+			i += 3;
+		} else if ( (sText[i] & 0b11111000) == 0b11111000 ) {
+			// 五字节字符
+			size_t iLen = iSubSize - 4;
+			for ( int j = 0; j < iLen; j++ ) {
+				if ( (sSubText[j] == sText[i]) && (sSubText[j+1] == sText[i+1]) && (sSubText[j+2] == sText[i+2]) && (sSubText[j+3] == sText[i+3]) && (sSubText[j+4] == sText[i+4]) ) {
+					return &sText[i];
+				}
+			}
+			i += 4;
+		} else if ( (sText[i] & 0b11111100) == 0b11111100 ) {
+			// 六字节字符
+			size_t iLen = iSubSize - 5;
+			for ( int j = 0; j < iLen; j++ ) {
+				if ( (sSubText[j] == sText[i]) && (sSubText[j+1] == sText[i+1]) && (sSubText[j+2] == sText[i+2]) && (sSubText[j+3] == sText[i+3]) && (sSubText[j+4] == sText[i+4]) && (sSubText[j+5] == sText[i+5]) ) {
+					return &sText[i];
+				}
+			}
+			i += 5;
+		} else {
+			// 跳过异常字符（FE、FF）
 		}
-		i += (int)iCharSize - 1;
 	}
 	return NULL;
 }
@@ -9393,7 +9444,7 @@ XXAPI bool xrtStrApprox(str s1, size_t len1, str s2, size_t len2)
 // ========================================
 
 
-// ���г���
+// 运行程序
 XXAPI ptr xrtRun(str sPath, size_t iSize)
 {
 	#if defined(_WIN32) || defined(_WIN64)
@@ -9430,7 +9481,7 @@ XXAPI ptr xrtRun(str sPath, size_t iSize)
 		}
 	#endif
 }
-// ���ļ��� Windows ϵͳʹ�� ShellExecute��Linux ϵͳʹ�� xdg-open ��
+// 打开文件（ Windows 系统使用 ShellExecute，Linux 系统使用 xdg-open ）
 XXAPI ptr xrtStart(str sPath, size_t iSize)
 {
 	#if defined(_WIN32) || defined(_WIN64)
@@ -9454,7 +9505,7 @@ XXAPI ptr xrtStart(str sPath, size_t iSize)
 		}
 	#endif
 }
-// ���г��򲢵ȴ��������н���
+// 运行程序并等待程序运行结束
 XXAPI int xrtChain(str sPath, size_t iSize)
 {
 	#if defined(_WIN32) || defined(_WIN64)
@@ -10676,7 +10727,7 @@ XXAPI uint64 xrtHash64_Nano(ptr key, size_t len)
 
 
 // utf8 字符长度码表
-const unsigned char BytesExtraTableUTF8[256] = {
+static char BytesExtraTableUTF8[256] = {
 	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 	0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -10686,89 +10737,88 @@ const unsigned char BytesExtraTableUTF8[256] = {
 	1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
 	2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2, 3,3,3,3,3,3,3,3,4,4,4,4,5,5,5,5
 };
-static inline bool __xrtUtf8DecodeScalar(const unsigned char* sText, size_t iRemain, uint32* pCodePoint, size_t* pConsumed)
-{
-	unsigned char c0;
-	size_t iExtraBytes;
-	uint32 iCodePoint;
-	size_t i;
-	if ( sText == NULL || iRemain == 0 ) { return FALSE; }
-	c0 = sText[0];
-	iExtraBytes = (unsigned char)BytesExtraTableUTF8[c0];
-	if ( iExtraBytes > 3 || iRemain < (iExtraBytes + 1) ) {
-		return FALSE;
-	}
-	if ( iExtraBytes == 0 ) {
-		if ( pCodePoint ) { *pCodePoint = c0; }
-		if ( pConsumed ) { *pConsumed = 1; }
-		return TRUE;
-	}
-	for ( i = 1; i <= iExtraBytes; i++ ) {
-		if ( (sText[i] & 0xC0) != 0x80 ) {
-			return FALSE;
-		}
-	}
-	if ( iExtraBytes == 1 ) {
-		iCodePoint = ((uint32)(c0 & 0x1F) << 6) | (uint32)(sText[1] & 0x3F);
-		if ( iCodePoint < 0x80 ) { return FALSE; }
-	} else if ( iExtraBytes == 2 ) {
-		iCodePoint = ((uint32)(c0 & 0x0F) << 12) | ((uint32)(sText[1] & 0x3F) << 6) | (uint32)(sText[2] & 0x3F);
-		if ( iCodePoint < 0x800 ) { return FALSE; }
-		if ( iCodePoint >= 0xD800 && iCodePoint <= 0xDFFF ) { return FALSE; }
-	} else {
-		iCodePoint = ((uint32)(c0 & 0x07) << 18) | ((uint32)(sText[1] & 0x3F) << 12) | ((uint32)(sText[2] & 0x3F) << 6) | (uint32)(sText[3] & 0x3F);
-		if ( iCodePoint < 0x10000 || iCodePoint > 0x10FFFF ) { return FALSE; }
-	}
-	if ( pCodePoint ) { *pCodePoint = iCodePoint; }
-	if ( pConsumed ) { *pConsumed = iExtraBytes + 1; }
-	return TRUE;
-}
 // utf-8 转 utf-16（ 需使用 xrtFree 释放 ）
 XXAPI u16str xrtUTF8to16(u8str sText, size_t iSize, size_t* iRetSize)
 {
-	size_t iScan = 0;
-	size_t iPos = 0;
-	size_t iInputSize = iSize;
-	uint32 iCodePoint;
-	size_t iConsumed;
-	u16str sRet;
 	if ( sText == NULL ) { if ( iRetSize ) { *iRetSize = 0; } return (u16str)xCore.sNull; }
-	if ( iInputSize == 0 ) {
-		iInputSize = strlen((str)sText);
-	}
-	if ( iInputSize == 0 ) { if ( iRetSize ) { *iRetSize = 0; } return (u16str)xCore.sNull; }
-	while ( iScan < iInputSize ) {
-		if ( __xrtUtf8DecodeScalar((unsigned char*)&sText[iScan], iInputSize - iScan, &iCodePoint, &iConsumed) ) {
-			if ( iCodePoint <= 0xFFFF ) {
+	// 计算数据长度和转换长度
+	size_t iPos = 0;
+	if ( iSize == 0 ) {
+		while ( sText[iSize] != 0 ) {
+			char iExtraBytes = BytesExtraTableUTF8[sText[iSize]];
+			if ( iExtraBytes < 3 ) {
+				// 小于等于 3 字节的 utf8 字符会被编码为 2 字节的 utf16 字符
 				iPos++;
-			} else {
+			} else if ( iExtraBytes == 3 ) {
+				// 4 字节的 utf8 会被编码为 4 字节的 utf16 字符
 				iPos += 2;
-			}
-			iScan += iConsumed;
-		} else {
-			iPos++;
-			iScan++;
-		}
-	}
-	sRet = xrtMalloc((iPos + 1) * sizeof(unsigned short));
-	if ( sRet == NULL ) { if ( iRetSize ) { *iRetSize = 0; } return (u16str)xCore.sNull; }
-	iScan = 0;
-	iPos = 0;
-	while ( iScan < iInputSize ) {
-		if ( __xrtUtf8DecodeScalar((unsigned char*)&sText[iScan], iInputSize - iScan, &iCodePoint, &iConsumed) ) {
-			if ( iCodePoint <= 0xFFFF ) {
-				sRet[iPos++] = (unsigned short)iCodePoint;
 			} else {
-				iCodePoint -= 0x10000;
-				sRet[iPos++] = 0xD800 | ((iCodePoint >> 10) & 0x3FF);
-				sRet[iPos++] = 0xDC00 | (iCodePoint & 0x3FF);
+				// 超过 4 字节的 utf8 会被替换为 FFFD 替换码点（ 超出 utf16 支持的范围 ）
+				iPos++;
 			}
-			iScan += iConsumed;
-		} else {
-			sRet[iPos++] = 0xFFFD;
-			iScan++;
+			iSize += iExtraBytes + 1;
+		}
+	} else {
+		for ( int i = 0; i < iSize; i++ ) {
+			char iExtraBytes = BytesExtraTableUTF8[sText[i]];
+			if ( iExtraBytes < 3 ) {
+				// 小于等于 3 字节的 utf8 字符会被编码为 2 字节的 utf16 字符
+				iPos++;
+			} else if ( iExtraBytes == 3 ) {
+				// 4 字节的 utf8 会被编码为 4 字节的 utf16 字符
+				iPos += 2;
+			} else {
+				// 超过 4 字节的 utf8 会被替换为 FFFD 替换码点（ 超出 utf16 支持的范围 ）
+				iPos++;
+			}
+			i += iExtraBytes;
 		}
 	}
+	if ( iSize == 0 ) { if ( iRetSize ) { *iRetSize = 0; } return (u16str)xCore.sNull; }
+	// 申请所需内存
+	u16str sRet = xrtMalloc((iPos + 1) * sizeof(unsigned short));
+	if ( sRet == NULL ) { if ( iRetSize ) { *iRetSize = 0; } return (u16str)xCore.sNull; }
+	// 开始转换编码
+	iPos = 0;
+	for ( int i = 0; i < iSize; i++ ) {
+		char iExtraBytes = BytesExtraTableUTF8[sText[i]];
+		if ( iExtraBytes == 0 ) {
+			// ASCII 兼容字符
+			sRet[iPos++] = sText[i];
+		} else if ( iExtraBytes == 1 ) {
+			// 双字节字符
+			sRet[iPos++] = ((sText[i] & 0b00011111) << 6) | (sText[++i] & 0b00111111);
+		} else if ( iExtraBytes == 2 ) {
+			// 三字节字符
+			sRet[iPos++] = ((sText[i] & 0b00001111) << 12) | ((sText[++i] & 0b00111111) << 6) | (sText[++i] & 0b00111111);
+		} else if ( iExtraBytes == 3 ) {
+			// 四字节字符
+			if ( sText[i] & 0b00000100 ) {
+				// 超出 utf16 支持的范围，使用替换字符 FFFD 代替
+				sRet[iPos++] = 0xFFFD;
+				i += iExtraBytes;
+			} else {
+				uint32 c = ((sText[i] & 0b00000011) << 18) | ((sText[++i] & 0b00111111) << 12) | ((sText[++i] & 0b00111111) << 6) | (sText[++i] & 0b00111111);
+				if ( c < 0x10000 ) {
+					// 原则上不会进入这个分支，除非遇到错误的编码
+					sRet[iPos++] = c;
+				} else {
+					c -= 0x10000;
+					sRet[iPos++] = 0b1101100000000000 | ((c & 0b11111111110000000000) >> 10);
+					sRet[iPos++] = 0b1101110000000000 | (c & 0b00000000001111111111);
+				}
+			}
+		} else if ( iExtraBytes == 4 ) {
+			// 五字节字符（ 超出 utf16 支持的范围，使用替换字符 FFFD 代替 ）
+			sRet[iPos++] = 0xFFFD;
+			i += iExtraBytes;
+		} else if ( iExtraBytes == 5 ) {
+			// 五字节字符（ 超出 utf16 支持的范围，使用替换字符 FFFD 代替 ）
+			sRet[iPos++] = 0xFFFD;
+			i += iExtraBytes;
+		}
+	}
+	// 返回字符数和转换后数据
 	sRet[iPos] = 0;
 	if ( iRetSize ) { *iRetSize = iPos; }
 	return sRet;
@@ -10776,29 +10826,46 @@ XXAPI u16str xrtUTF8to16(u8str sText, size_t iSize, size_t* iRetSize)
 // utf-8 转 utf-32（ 需使用 xrtFree 释放 ）
 XXAPI u32str xrtUTF8to32(u8str sText, size_t iSize, size_t* iRetSize)
 {
-	size_t iScan = 0;
-	size_t iPos = 0;
-	size_t iInputSize = iSize;
-	uint32 iCodePoint;
-	size_t iConsumed;
-	u32str sRet;
 	if ( sText == NULL ) { if ( iRetSize ) { *iRetSize = 0; } return (u32str)xCore.sNull; }
-	if ( iInputSize == 0 ) {
-		iInputSize = strlen((str)sText);
+	// 计算数据长度和转换长度
+	size_t iPos = 0;
+	if ( iSize == 0 ) {
+		while ( sText[iSize] != 0 ) {
+			iPos++;
+			iSize += BytesExtraTableUTF8[sText[iSize]] + 1;
+		}
+	} else {
+		for ( int i = 0; i < iSize; i++ ) {
+			iPos++;
+			i += BytesExtraTableUTF8[sText[i]];
+		}
 	}
-	if ( iInputSize == 0 ) { if ( iRetSize ) { *iRetSize = 0; } return (u32str)xCore.sNull; }
-	iPos = iInputSize;
-	sRet = xrtMalloc((iPos + 1) * sizeof(unsigned int));
+	if ( iSize == 0 ) { if ( iRetSize ) { *iRetSize = 0; } return (u32str)xCore.sNull; }
+	// 申请所需内存
+	u32str sRet = xrtMalloc((iPos + 1) * sizeof(unsigned int));
 	if ( sRet == NULL ) { if ( iRetSize ) { *iRetSize = 0; } return (u32str)xCore.sNull; }
-	iScan = 0;
+	// 开始转换编码
 	iPos = 0;
-	while ( iScan < iInputSize ) {
-		if ( __xrtUtf8DecodeScalar((unsigned char*)&sText[iScan], iInputSize - iScan, &iCodePoint, &iConsumed) ) {
-			sRet[iPos++] = iCodePoint;
-			iScan += iConsumed;
-		} else {
-			sRet[iPos++] = 0xFFFD;
-			iScan++;
+	for ( int i = 0; i < iSize; i++ ) {
+		char iExtraBytes = BytesExtraTableUTF8[sText[i]];
+		if ( iExtraBytes == 0 ) {
+			// ASCII 兼容字符
+			sRet[iPos++] = sText[i];
+		} else if ( iExtraBytes == 1 ) {
+			// 双字节字符
+			sRet[iPos++] = ((sText[i] & 0b00011111) << 6) | (sText[++i] & 0x3F);
+		} else if ( iExtraBytes == 2 ) {
+			// 三字节字符
+			sRet[iPos++] = ((sText[i] & 0b00001111) << 12) | ((sText[++i] & 0x3F) << 6) | (sText[++i] & 0x3F);
+		} else if ( iExtraBytes == 3 ) {
+			// 四字节字符
+			sRet[iPos++] = ((sText[i] & 0b00000111) << 18) | ((sText[++i] & 0x3F) << 12) | ((sText[++i] & 0x3F) << 6) | (sText[++i] & 0x3F);
+		} else if ( iExtraBytes == 4 ) {
+			// 五字节字符
+			sRet[iPos++] = ((sText[i] & 0b00000011) << 24) | ((sText[++i] & 0x3F) << 18) | ((sText[++i] & 0x3F) << 12) | ((sText[++i] & 0x3F) << 6) | (sText[++i] & 0x3F);
+		} else if ( iExtraBytes == 5 ) {
+			// 六字节字符
+			sRet[iPos++] = ((sText[i] & 0b00000001) << 30) | ((sText[++i] & 0x3F) << 24) | ((sText[++i] & 0x3F) << 18) | ((sText[++i] & 0x3F) << 12) | ((sText[++i] & 0x3F) << 6) | (sText[++i] & 0x3F);
 		}
 	}
 	// 返回字符数和转换后数据
@@ -10953,12 +11020,14 @@ XXAPI u8str xrtUTF32to8(u32str sText, size_t iSize, size_t* iRetSize)
 				iPos++;
 			} else if ( iChar <= 0x7FF ) {
 				iPos += 2;
-			} else if ( iChar <= 0xFFFF && !(iChar >= 0xD800 && iChar <= 0xDFFF) ) {
+			} else if ( iChar <= 0xFFFF ) {
 				iPos += 3;
-			} else if ( iChar <= 0x10FFFF ) {
+			} else if ( iChar <= 0x1FFFFF ) {
 				iPos += 4;
-			} else {
-				iPos += 3;
+			} else if ( iChar <= 0x3FFFFFF ) {
+				iPos += 5;
+			} else if ( iChar <= 0x7FFFFFFF ) {
+				iPos += 6;
 			}
 		}
 	} else {
@@ -10968,12 +11037,14 @@ XXAPI u8str xrtUTF32to8(u32str sText, size_t iSize, size_t* iRetSize)
 				iPos++;
 			} else if ( iChar <= 0x7FF ) {
 				iPos += 2;
-			} else if ( iChar <= 0xFFFF && !(iChar >= 0xD800 && iChar <= 0xDFFF) ) {
+			} else if ( iChar <= 0xFFFF ) {
 				iPos += 3;
-			} else if ( iChar <= 0x10FFFF ) {
+			} else if ( iChar <= 0x1FFFFF ) {
 				iPos += 4;
-			} else {
-				iPos += 3;
+			} else if ( iChar <= 0x3FFFFFF ) {
+				iPos += 5;
+			} else if ( iChar <= 0x7FFFFFFF ) {
+				iPos += 6;
 			}
 		}
 	}
@@ -10992,21 +11063,32 @@ XXAPI u8str xrtUTF32to8(u32str sText, size_t iSize, size_t* iRetSize)
 			// 双字节字符
 			sRet[iPos++] = 0xC0 | ((iChar >> 6) & 0x1F);
 			sRet[iPos++] = 0x80 | (iChar & 0x3F);
-		} else if ( iChar <= 0xFFFF && !(iChar >= 0xD800 && iChar <= 0xDFFF) ) {
+		} else if ( iChar <= 0xFFFF ) {
 			// 三字节字符
 			sRet[iPos++] = 0xE0 | ((iChar >> 12) & 0xF);
 			sRet[iPos++] = 0x80 | ((iChar >> 6) & 0x3F);
 			sRet[iPos++] = 0x80 | (iChar & 0x3F);
-		} else if ( iChar <= 0x10FFFF ) {
+		} else if ( iChar <= 0x1FFFFF ) {
 			// 四字节字符
 			sRet[iPos++] = 0xF0 | ((iChar >> 18) & 0x7);
 			sRet[iPos++] = 0x80 | ((iChar >> 12) & 0x3F);
 			sRet[iPos++] = 0x80 | ((iChar >> 6) & 0x3F);
 			sRet[iPos++] = 0x80 | (iChar & 0x3F);
-		} else {
-			sRet[iPos++] = 0xEF;
-			sRet[iPos++] = 0xBF;
-			sRet[iPos++] = 0xBD;
+		} else if ( iChar <= 0x3FFFFFF ) {
+			// 五字节字符
+			sRet[iPos++] = 0xF8 | ((iChar >> 24) & 0x3);
+			sRet[iPos++] = 0x80 | ((iChar >> 18) & 0x3F);
+			sRet[iPos++] = 0x80 | ((iChar >> 12) & 0x3F);
+			sRet[iPos++] = 0x80 | ((iChar >> 6) & 0x3F);
+			sRet[iPos++] = 0x80 | (iChar & 0x3F);
+		} else if ( iChar <= 0x7FFFFFFF ) {
+			// 六字节字符
+			sRet[iPos++] = 0xFC | ((iChar >> 30) & 0x1);
+			sRet[iPos++] = 0x80 | ((iChar >> 24) & 0x3F);
+			sRet[iPos++] = 0x80 | ((iChar >> 18) & 0x3F);
+			sRet[iPos++] = 0x80 | ((iChar >> 12) & 0x3F);
+			sRet[iPos++] = 0x80 | ((iChar >> 6) & 0x3F);
+			sRet[iPos++] = 0x80 | (iChar & 0x3F);
 		}
 	}
 	// 返回字符数和转换后数据
@@ -11022,7 +11104,7 @@ XXAPI u16str xrtUTF32to16(u32str sText, size_t iSize, size_t* iRetSize)
 	// 计算数据长度和转换长度
 	if ( iSize == 0 ) {
 		while ( sText[iSize] != 0 ) {
-			if ( sText[iSize] <= 0xFFFF && !(sText[iSize] >= 0xD800 && sText[iSize] <= 0xDFFF) ) {
+			if ( sText[iSize] <= 0xFFFF ) {
 				iPos++;
 			} else if ( sText[iSize] <= 0x10FFFF ) {
 				iPos += 2;
@@ -11034,7 +11116,7 @@ XXAPI u16str xrtUTF32to16(u32str sText, size_t iSize, size_t* iRetSize)
 	} else {
 		for ( int i = 0; i < iSize; i++ ) {
 			uint32 iChar = sText[i];
-			if ( iChar <= 0xFFFF && !(iChar >= 0xD800 && iChar <= 0xDFFF) ) {
+			if ( iChar <= 0xFFFF ) {
 				iPos++;
 			} else if ( iChar <= 0x10FFFF ) {
 				iPos += 2;
@@ -11051,7 +11133,7 @@ XXAPI u16str xrtUTF32to16(u32str sText, size_t iSize, size_t* iRetSize)
 	iPos = 0;
 	for ( int i = 0; i < iSize; i++ ) {
 		uint32 iChar = sText[i];
-		if ( iChar <= 0xFFFF && !(iChar >= 0xD800 && iChar <= 0xDFFF) ) {
+		if ( iChar <= 0xFFFF ) {
 			sRet[iPos++] = iChar;
 		} else if ( iChar <= 0x10FFFF ) {
 			iChar -= 0x10000;
@@ -11327,23 +11409,25 @@ XXAPI ptr xrtConvCharset(ptr sText, size_t iSize, int iInCP, int iOutCP, size_t*
 // 是否为 utf-8 字符串
 XXAPI bool xrtIsUTF8(str sText, size_t iSize)
 {
-	size_t iScan = 0;
-	uint32 iCodePoint;
-	size_t iConsumed;
 	// NULL 返回 FALSE，空字符串返回 TRUE
 	if ( sText == NULL ) { return FALSE; }
 	if ( iSize == 0 ) { iSize = strlen(sText); }
 	if ( iSize == 0 ) { return TRUE; }
 	// 检测是否符合标准
-	while ( iScan < iSize ) {
+	for ( int i = 0; i < iSize; i++ ) {
 		// 遇到 \0、FE、FF 直接返回 FALSE
-		if ( (sText[iScan] == 0) || ((unsigned char)sText[iScan] == 0xFE) || ((unsigned char)sText[iScan] == 0xFF) ) {
+		if ( (sText[i] == 0) || (sText[i] == 0xFE) || (sText[i] == 0xFF) ) {
 			return FALSE;
 		}
-		if ( !__xrtUtf8DecodeScalar((unsigned char*)&sText[iScan], iSize - iScan, &iCodePoint, &iConsumed) ) {
-			return FALSE;
+		// 检查多字节字符是否已 0b10 开头
+		char iExtraBytes = BytesExtraTableUTF8[sText[i]];
+		if ( iExtraBytes ) {
+			for ( int j = 0; (j < iExtraBytes) && (i < iSize); j++ ) {
+				if ( (sText[++i] & 0b11000000) != 0b10000000 ) {
+					return FALSE;
+				}
+			}
 		}
-		iScan += iConsumed;
 	}
 	return TRUE;
 }
@@ -11388,13 +11472,18 @@ XXAPI int xrtDetectCharset(ptr sText, size_t iSize, bool bBOM)
 	}
 	// 开始推测字符串编码
 	for ( int i = 0; i < iSize; i++ ) {
+		// 检测 utf-8 不可能出现的字符
+		if ( (sPtr[i] == 0xFE) || (sPtr[i] == 0xFF) ) {
+			bNoUTF8 = TRUE;
+		}
+		// 检测 utf-8 多字符编码是否正确
 		if ( bNoUTF8 == FALSE ) {
-			uint32 iCodePoint;
-			size_t iConsumed;
-			if ( (sPtr[i] == 0xFE) || (sPtr[i] == 0xFF) || !__xrtUtf8DecodeScalar((unsigned char*)&sPtr[i], iSize - i, &iCodePoint, &iConsumed) ) {
-				bNoUTF8 = TRUE;
-			} else if ( iConsumed > 1 ) {
-				i += (int)iConsumed - 1;
+			char iExtraBytes = BytesExtraTableUTF8[sPtr[i]];
+			for ( int j = 1; (j <= iExtraBytes) && ((i + j) < iSize); j++ ) {
+				if ( (sPtr[i + j] & 0b11000000) != 0b10000000 ) {
+					bNoUTF8 = TRUE;
+					break;
+				}
 			}
 		}
 		// 检测 utf-16 代理区是否合规
@@ -11669,87 +11758,68 @@ XXAPI bool xrtNumApprox(double a, double b)
 // File: D:/Git/xrt/lib/path.h
 // ========================================
 
-static inline bool __xrtPathIsSep(char ch)
-{
-	return (ch == '/') || (ch == '\\');
-}
-static inline size_t __xrtPathBaseStart(str sPath, size_t iSize)
-{
-	size_t iStart = 0;
-	size_t i;
-	for ( i = 0; i < iSize; i++ ) {
-		if ( __xrtPathIsSep(sPath[i]) ) {
-			iStart = i + 1;
-		}
-	}
-	return iStart;
-}
-// Get filename with extension.
+
+// 通过路径获取文件名 + 扩展名（ 需使用 xrtFree 释放内存 ）
 XXAPI str xrtPathGetNameExt(str sPath, size_t iSize)
 {
-	size_t iStart;
 	if ( sPath == NULL ) { return xCore.sNull; }
 	if ( iSize == 0 ) { iSize = strlen(sPath); }
 	if ( iSize == 0 ) { return xCore.sNull; }
-	iStart = __xrtPathBaseStart(sPath, iSize);
-	if ( iStart >= iSize ) {
-		return xCore.sNull;
-	}
-	return xrtCopyStr(&sPath[iStart], iSize - iStart);
-}
-// Get filename without extension.
-XXAPI str xrtPathGetName(str sPath, size_t iSize)
-{
-	size_t iStart;
-	size_t iEnd;
-	size_t i;
-	if ( sPath == NULL ) { return xCore.sNull; }
-	if ( iSize == 0 ) { iSize = strlen(sPath); }
-	if ( iSize == 0 ) { return xCore.sNull; }
-	iStart = __xrtPathBaseStart(sPath, iSize);
-	if ( iStart >= iSize ) {
-		return xCore.sNull;
-	}
-	iEnd = iSize;
-	for ( i = iStart + 1; i < iSize; i++ ) {
-		if ( sPath[i] == '.' ) {
-			iEnd = i;
+	for ( int i = iSize - 1; i >= 0; i-- ) {
+		if ( (sPath[i] == L'/') || (sPath[i] == L'\\') ) {
+			if ( i >= (iSize - 1) ) {
+				return xCore.sNull;
+			} else {
+				return xrtCopyStr(&sPath[i + 1], iSize - i - 1);
+			}
 		}
 	}
-	return xrtCopyStr(&sPath[iStart], iEnd - iStart);
+	return xrtCopyStr(sPath, iSize);
 }
-// Get extension without the dot.
-XXAPI str xrtPathGetExt(str sPath, size_t iSize)
+// 通过路径获取文件名（ 需使用 xrtFree 释放内存 ）
+XXAPI str xrtPathGetName(str sPath, size_t iSize)
 {
-	size_t iStart;
-	size_t i;
 	if ( sPath == NULL ) { return xCore.sNull; }
 	if ( iSize == 0 ) { iSize = strlen(sPath); }
 	if ( iSize == 0 ) { return xCore.sNull; }
-	iStart = __xrtPathBaseStart(sPath, iSize);
-	if ( iStart >= iSize ) {
-		return xCore.sNull;
-	}
-	for ( i = iSize; i > iStart + 1; i-- ) {
-		if ( sPath[i - 1] == '.' ) {
-			if ( i >= iSize ) {
+	uint iPointPos = 0;
+	for ( int i = iSize - 1; i >= 0; i-- ) {
+		if ( sPath[i] == L'.' ) {
+			iPointPos = iSize - i;
+		} else if ( (sPath[i] == L'/') || (sPath[i] == L'\\') ) {
+			if ( i >= (iSize - 1) ) {
 				return xCore.sNull;
+			} else {
+				return xrtCopyStr(&sPath[i + 1], iSize - i - iPointPos - 1);
 			}
-			return xrtCopyStr(&sPath[i], iSize - i);
+		}
+	}
+	return xrtCopyStr(sPath, iSize);
+}
+// 通过路径获取扩展名（ 需使用 xrtFree 释放内存 ）
+XXAPI str xrtPathGetExt(str sPath, size_t iSize)
+{
+	if ( sPath == NULL ) { return xCore.sNull; }
+	if ( iSize == 0 ) { iSize = strlen(sPath); }
+	if ( iSize == 0 ) { return xCore.sNull; }
+	for ( int i = iSize - 1; i >= 0; i-- ) {
+		if ( sPath[i] == L'.' ) {
+			return xrtCopyStr(&sPath[i + 1], iSize - i - 1);
+		} else if ( (sPath[i] == L'/') || (sPath[i] == L'\\') ) {
+			return xCore.sNull;
 		}
 	}
 	return xCore.sNull;
 }
-// Get directory portion of a path.
+// 通过路径获取文件夹（ 需使用 xrtFree 释放内存 ）
 XXAPI str xrtPathGetDir(str sPath, size_t iSize)
 {
-	int i;
 	if ( sPath == NULL ) { return xCore.sNull; }
 	if ( iSize == 0 ) { iSize = strlen(sPath); }
 	if ( iSize == 0 ) { return xCore.sNull; }
-	for ( i = (int)iSize - 1; i >= 0; i-- ) {
-		if ( __xrtPathIsSep(sPath[i]) ) {
-			if ( i >= ((int)iSize - 1) ) {
+	for ( int i = iSize - 1; i >= 0; i-- ) {
+		if ( (sPath[i] == L'/') || (sPath[i] == L'\\') ) {
+			if ( i >= (iSize - 1) ) {
 				return xrtCopyStr(sPath, iSize - 1);
 			} else {
 				return xrtCopyStr(sPath, i);
@@ -11758,7 +11828,7 @@ XXAPI str xrtPathGetDir(str sPath, size_t iSize)
 	}
 	return xCore.sNull;
 }
-// Check whether a path is absolute.
+// 判断是否为绝对路径（Linux 系统以 / 开头为绝对路径，Windows系统含 : 为绝对路径）
 XXAPI bool xrtPathIsAbs(str sPath, size_t iSize)
 {
 	if ( sPath == NULL ) { return FALSE; }
@@ -11767,24 +11837,16 @@ XXAPI bool xrtPathIsAbs(str sPath, size_t iSize)
 	if ( sPath[0] == '/' ) {
 		return TRUE;
 	}
-	#if defined(_WIN32) || defined(_WIN64)
-		if ( iSize >= 2 && __xrtPathIsSep(sPath[0]) && __xrtPathIsSep(sPath[1]) ) {
+	for ( int i = 0; i < iSize; i++ ) {
+		if ( sPath[i] == ':' ) {
 			return TRUE;
 		}
-		if ( iSize >= 3 && ((sPath[0] >= 'A' && sPath[0] <= 'Z') || (sPath[0] >= 'a' && sPath[0] <= 'z')) && sPath[1] == ':' && __xrtPathIsSep(sPath[2]) ) {
-			return TRUE;
-		}
-	#else
-		(void)iSize;
-	#endif
+	}
 	return FALSE;
 }
-// Build a random non-existing path candidate.
+// 获取随机不存在的路径（ 需使用 xrtFree 释放内存 ）
 XXAPI str xrtPathRandom(str sHead, size_t iHeadSize, str sFoot, size_t iFootSize, size_t iLen)
 {
-	int i;
-	int iSize;
-	str sRet;
 	if ( sHead ) {
 		if ( iHeadSize == 0 ) { iHeadSize = strlen(sHead); }
 		if ( iHeadSize == 0 ) { sHead = NULL; }
@@ -11797,17 +11859,17 @@ XXAPI str xrtPathRandom(str sHead, size_t iHeadSize, str sFoot, size_t iFootSize
 	} else {
 		iFootSize = 0;
 	}
-	iSize = (int)(iHeadSize + iFootSize + iLen);
+	int iSize = iHeadSize + iFootSize + iLen;
 	if ( iSize == 0 ) { return xCore.sNull; }
-	sRet = xrtMalloc(iSize + 1);
+	str sRet = xrtMalloc(iSize + 1);
 	if ( sRet == NULL ) {
 		return xCore.sNull;
 	}
 	if ( sHead ) {
 		memcpy(sRet, sHead, iHeadSize);
 	}
-	for ( i = 0; i < (int)iLen; i++ ) {
-		int idx = xrtRandRange(0, 61);
+	for ( int i = 0; i < iLen; i++ ) {
+		int idx = xrtRandRange(0, 61);		// 这里写 61，可以忽略 - 和 _ 字符
 		sRet[iHeadSize + i] = RandStringDefaultTemplate[idx];
 	}
 	if ( sFoot ) {
@@ -11816,84 +11878,52 @@ XXAPI str xrtPathRandom(str sHead, size_t iHeadSize, str sFoot, size_t iFootSize
 	sRet[iSize] = 0;
 	return sRet;
 }
-// Join path segments using the platform separator.
+// 拼接路径（ 需要使用 xrtFree 释放内存 ）
 XXAPI str xrtPathJoin(uint iCount, ...)
 {
-	va_list args;
-	size_t iTotal = 0;
-	size_t iPos = 0;
-	bool bHasPart = FALSE;
-	str sRet;
 	if ( iCount == 0 ) { return xCore.sNull; }
-	va_start(args, iCount);
-	{
-		char chLast = 0;
-		for ( uint i = 0; i < iCount; i++ ) {
-			str sPath = va_arg(args, str);
-			size_t iSize;
-			size_t iSkip = 0;
-			if ( sPath == NULL ) { continue; }
-			iSize = strlen(sPath);
-			if ( iSize == 0 ) { continue; }
-			if ( bHasPart ) {
-				while ( iSkip < iSize && __xrtPathIsSep(sPath[iSkip]) && __xrtPathIsSep(chLast) ) {
-					iSkip++;
-				}
-				if ( iSkip >= iSize ) {
-					continue;
-				}
-				if ( !__xrtPathIsSep(chLast) && !__xrtPathIsSep(sPath[iSkip]) ) {
-					iTotal++;
-				}
-			}
-			iTotal += iSize - iSkip;
-			bHasPart = TRUE;
-			chLast = sPath[iSize - 1];
-		}
-	}
-	va_end(args);
-	if ( iTotal == 0 ) {
-		return xCore.sNull;
-	}
-	sRet = xrtMalloc(iTotal + 1);
+	str sRet = xrtMalloc(4096);
 	if ( sRet == NULL ) {
 		return xCore.sNull;
 	}
-	bHasPart = FALSE;
+	va_list args;
 	va_start(args, iCount);
-	{
-		char chLast = 0;
-		for ( uint i = 0; i < iCount; i++ ) {
-			str sPath = va_arg(args, str);
-			size_t iSize;
-			size_t iSkip = 0;
-			if ( sPath == NULL ) { continue; }
-			iSize = strlen(sPath);
-			if ( iSize == 0 ) { continue; }
-			if ( bHasPart ) {
-				while ( iSkip < iSize && __xrtPathIsSep(sPath[iSkip]) && __xrtPathIsSep(chLast) ) {
-					iSkip++;
-				}
-				if ( iSkip >= iSize ) {
-					continue;
-				}
-				if ( !__xrtPathIsSep(chLast) && !__xrtPathIsSep(sPath[iSkip]) ) {
-					#if defined(_WIN32) || defined(_WIN64)
-						sRet[iPos++] = '\\';
-					#else
-						sRet[iPos++] = '/';
-					#endif
-				}
+	size_t iPos = 0;
+	for ( int i = 0; i < iCount; i++ ) {
+		str sPath = va_arg(args, str);
+		if ( sPath == NULL ) { continue; }
+		size_t iSize = strlen(sPath);
+		if ( iSize == 0 ) { continue; }
+		if ( (iPos + iSize) > 4094 ) { xrtFree(sRet); return xCore.sNull; }
+		memcpy(&sRet[iPos], sPath, iSize);
+		iPos += iSize;
+		if ( i < (iCount - 1) ) {
+			if ( (sRet[iPos-1] != L'\\') && (sRet[iSize-1] != L'/') ) {
+				#if defined(_WIN32) || defined(_WIN64)
+					sRet[iPos] = L'\\';
+				#else
+					sRet[iPos] = L'/';
+				#endif
+				iPos++;
 			}
-			memcpy(&sRet[iPos], &sPath[iSkip], iSize - iSkip);
-			iPos += iSize - iSkip;
-			chLast = sRet[iPos - 1];
-			bHasPart = TRUE;
 		}
 	}
 	va_end(args);
-	sRet[iPos] = 0;
-	return sRet;
+	if ( iPos > 4000 ) {
+		sRet[iPos] = 0;
+		return sRet;
+	} else {
+		str sRetTrim = xrtMalloc(iPos + 1);
+		if ( sRetTrim == NULL ) {
+			sRet[iPos] = 0;
+			return sRet;
+		} else {
+			memcpy(sRetTrim, sRet, iPos);
+			xrtFree(sRet);
+			sRetTrim[iPos] = 0;
+			return sRetTrim;
+		}
+	}
 }
 #ifndef XRT_NO_TIME
 
@@ -13452,7 +13482,7 @@ XXAPI void xrtClose(xfile objFile)
 	#endif
 }
 // 设置游标位置
-XXAPI size_t xrtSeek(xfile objFile, long iOffset, int iMoveMethod)
+XXAPI size_t xrtSeek(xfile objFile, int64 iOffset, int iMoveMethod)
 {
 	#if defined(_WIN32) || defined(_WIN64)
 		// windows 方案
