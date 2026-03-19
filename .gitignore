@@ -1,0 +1,11 @@
+release/
+build/
+*.obj
+*.o
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+*.ilk
+
