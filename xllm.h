@@ -956,6 +956,13 @@ XLLM_API int xllm_set_tool_executor_async(xllm *pLlm, const xllm_tool_executor_a
 
 XLLM_API int xllm_turn_set_system_prompt(xllm_turn *pTurn, const char *sText);
 XLLM_API int xllm_turn_set_system_mode(xllm_turn *pTurn, xllm_system_mode eMode);
+XLLM_API int xllm_turn_set_stop_sequences(xllm_turn *pTurn, const char **psStop, size_t iStopCount);
+XLLM_API int xllm_turn_set_json_schema_response(
+    xllm_turn *pTurn,
+    const char *sSchemaName,
+    xvalue tJsonSchema,
+    xvalue tVendorExtra
+);
 XLLM_API int xllm_turn_add_user_text(xllm_turn *pTurn, const char *sText);
 XLLM_API int xllm_turn_add_image_file(xllm_turn *pTurn, const char *sPath, const char *sMimeType);
 XLLM_API int xllm_turn_add_file(xllm_turn *pTurn, const char *sPath, const char *sMimeType);

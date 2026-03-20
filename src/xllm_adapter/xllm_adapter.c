@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 
 typedef struct {
@@ -11,6 +12,7 @@ typedef struct {
 } xllm__json_builder;
 
 typedef struct {
+    xllm_runtime *pRuntime;
     xllm_response *pResponse;
     const xllm_profile *pProfile;
     const xllm_request *pRequest;
@@ -24,6 +26,11 @@ typedef struct {
     size_t *pToolOutputIndices;
     size_t iToolOutputIndexCount;
     size_t iToolOutputIndexCapacity;
+    uint32 uPayloadCount;
+    uint32 uTextDeltaCount;
+    uint32 uToolDeltaCount;
+    uint32 uUsageCount;
+    uint32 uRefusalCount;
     bool bStartEmitted;
     bool bMessageOutputClosed;
     bool bCancelled;
@@ -74,6 +81,431 @@ typedef struct {
     char sContentType[128];
     char sRequestId[128];
 } xllm__openai_live_decoder;
+
+static bool xllm__json_builder_reserve(xllm__json_builder *pBuilder, size_t iExtra);
+static bool xllm__json_builder_append_bytes(xllm__json_builder *pBuilder, const void *pData, size_t iLen);
+static bool xllm__json_builder_append_cstr(xllm__json_builder *pBuilder, const char *sText);
+static char *xllm__json_builder_detach(xllm__json_builder *pBuilder);
+static void xllm__json_builder_reset(xllm__json_builder *pBuilder);
+static int xllm__openai_fill_effective_params(
+    xllm_effective_params *pOut,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    xllm_stream_mode eStreamMode
+);
+static int xllm__openai_stream_process_buffer(
+    xllm__openai_stream_context *pCtx,
+    const char *sBuffer,
+    size_t iLen
+);
+
+static void xllm__openai_trace_table_set_text(xvalue tPayload, const char *sKey, const char *sValue)
+{
+    if ( tPayload && sKey && sValue ) {
+        xvoTableSetText(tPayload, (str)sKey, 0u, (str)sValue, 0u, TRUE);
+    }
+}
+
+static void xllm__openai_trace_table_set_bool(xvalue tPayload, const char *sKey, bool bValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetBool(tPayload, (str)sKey, 0u, bValue);
+    }
+}
+
+static void xllm__openai_trace_table_set_u32(xvalue tPayload, const char *sKey, uint32 uValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetInt(tPayload, (str)sKey, 0u, (int64)uValue);
+    }
+}
+
+static void xllm__openai_trace_table_set_i32(xvalue tPayload, const char *sKey, int32 iValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetInt(tPayload, (str)sKey, 0u, (int64)iValue);
+    }
+}
+
+static void xllm__openai_trace_emit(xllm_runtime *pRuntime, xllm_trace_kind eKind, xvalue tPayload)
+{
+    if ( pRuntime && pRuntime->tOptions.pfnTrace && tPayload ) {
+        pRuntime->tOptions.pfnTrace(
+            pRuntime->tOptions.pTraceCtx,
+            eKind,
+            &tPayload
+        );
+    }
+    xllm__xvalue_release(&tPayload);
+}
+
+static void xllm__openai_logf(
+    xllm_runtime *pRuntime,
+    xllm_log_level eLevel,
+    const char *sComponent,
+    const char *sFormat,
+    ...
+)
+{
+    char sBuffer[512];
+    va_list tArgs;
+
+    if ( !pRuntime || !pRuntime->tOptions.pfnLog || !sComponent || !sFormat ) {
+        return;
+    }
+
+    va_start(tArgs, sFormat);
+    (void)vsnprintf(sBuffer, sizeof(sBuffer), sFormat, tArgs);
+    va_end(tArgs);
+    sBuffer[sizeof(sBuffer) - 1u] = '\0';
+
+    pRuntime->tOptions.pfnLog(
+        pRuntime->tOptions.pLogCtx,
+        eLevel,
+        sComponent,
+        sBuffer
+    );
+}
+
+static const char *xllm__openai_response_status_name(xllm_response_status eStatus)
+{
+    switch ( eStatus ) {
+        case XLLM_STATUS_COMPLETED:
+            return "completed";
+        case XLLM_STATUS_INCOMPLETE:
+            return "incomplete";
+        case XLLM_STATUS_TOOL_CALL_REQUIRED:
+            return "tool_call_required";
+        case XLLM_STATUS_REFUSED:
+            return "refused";
+        case XLLM_STATUS_CONTENT_FILTERED:
+            return "content_filtered";
+        case XLLM_STATUS_CANCELLED:
+            return "cancelled";
+        case XLLM_STATUS_ERRORED:
+            return "errored";
+        default:
+            return "unknown";
+    }
+}
+
+static const char *xllm__openai_error_code_name(xllm_error_code eCode)
+{
+    switch ( eCode ) {
+        case XLLM_ERROR_NONE:
+            return "none";
+        case XLLM_ERROR_AUTH:
+            return "auth";
+        case XLLM_ERROR_QUOTA:
+            return "quota";
+        case XLLM_ERROR_RATE_LIMIT:
+            return "rate_limit";
+        case XLLM_ERROR_TIMEOUT:
+            return "timeout";
+        case XLLM_ERROR_NETWORK:
+            return "network";
+        case XLLM_ERROR_CANCELLED:
+            return "cancelled";
+        case XLLM_ERROR_INVALID_REQUEST:
+            return "invalid_request";
+        case XLLM_ERROR_UNSUPPORTED_CAPABILITY:
+            return "unsupported_capability";
+        case XLLM_ERROR_UNSUPPORTED_INPUT_TYPE:
+            return "unsupported_input_type";
+        case XLLM_ERROR_UNSUPPORTED_MIME_TYPE:
+            return "unsupported_mime_type";
+        case XLLM_ERROR_INPUT_TOO_LARGE:
+            return "input_too_large";
+        case XLLM_ERROR_TOO_MANY_INPUT_PARTS:
+            return "too_many_input_parts";
+        case XLLM_ERROR_MISSING_MULTIMODAL_MODEL:
+            return "missing_multimodal_model";
+        case XLLM_ERROR_MODEL_NOT_FOUND:
+            return "model_not_found";
+        case XLLM_ERROR_UPSTREAM_4XX:
+            return "upstream_4xx";
+        case XLLM_ERROR_UPSTREAM_5XX:
+            return "upstream_5xx";
+        case XLLM_ERROR_PARSE:
+            return "parse";
+        case XLLM_ERROR_INTERNAL:
+            return "internal";
+        case XLLM_ERROR_SESSION_CONTEXT_OVERFLOW:
+            return "session_context_overflow";
+        case XLLM_ERROR_SESSION_COMPACT_FAILED:
+            return "session_compact_failed";
+        case XLLM_ERROR_SESSION_SUMMARY_FAILED:
+            return "session_summary_failed";
+        case XLLM_ERROR_SESSION_REQUIRES_MODEL_LIMITS:
+            return "session_requires_model_limits";
+        default:
+            return "unknown";
+    }
+}
+
+static void xllm__openai_trace_request(
+    xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const char *sModel,
+    bool bStreaming,
+    bool bLive,
+    uint32 uAttempt,
+    size_t iBodyBytes
+)
+{
+    xvalue tPayload;
+
+    if ( !pRuntime || !pRuntime->tOptions.pfnTrace ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__openai_trace_table_set_text(tPayload, "phase", "request");
+    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    if ( pProfile && pProfile->sId ) {
+        xllm__openai_trace_table_set_text(tPayload, "profile_id", pProfile->sId);
+    }
+    if ( sModel ) {
+        xllm__openai_trace_table_set_text(tPayload, "model", sModel);
+    }
+    xllm__openai_trace_table_set_bool(tPayload, "streaming", bStreaming);
+    xllm__openai_trace_table_set_bool(tPayload, "live", bLive);
+    if ( pRequest ) {
+        xllm__openai_trace_table_set_u32(tPayload, "message_count", (uint32)pRequest->iMessageCount);
+        xllm__openai_trace_table_set_u32(tPayload, "context_block_count", (uint32)pRequest->iContextBlockCount);
+        xllm__openai_trace_table_set_u32(tPayload, "tool_count", (uint32)pRequest->iToolCount);
+    }
+    xllm__openai_trace_table_set_u32(tPayload, "body_bytes", (uint32)iBodyBytes);
+    xllm__openai_trace_table_set_u32(tPayload, "attempt", uAttempt);
+    xllm__openai_trace_emit(pRuntime, XLLM_TRACE_REQUEST, tPayload);
+}
+
+static void xllm__openai_trace_response(
+    xllm_runtime *pRuntime,
+    const xllm_response *pResponse,
+    const char *sModel,
+    const xhttpresponse *pHttpResponse,
+    const char *sRequestId,
+    const xllm_error *pError,
+    int32 iTransportStatus,
+    uint32 uAttempt,
+    bool bRetryable,
+    bool bStreaming,
+    bool bLive
+)
+{
+    xvalue tPayload;
+
+    if ( !pRuntime || !pRuntime->tOptions.pfnTrace ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__openai_trace_table_set_text(tPayload, "phase", "response");
+    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    xllm__openai_trace_table_set_bool(tPayload, "streaming", bStreaming);
+    xllm__openai_trace_table_set_bool(tPayload, "live", bLive);
+    xllm__openai_trace_table_set_i32(tPayload, "transport_status", iTransportStatus);
+    xllm__openai_trace_table_set_u32(tPayload, "attempt", uAttempt);
+    xllm__openai_trace_table_set_bool(tPayload, "retryable", bRetryable);
+    if ( pHttpResponse ) {
+        xllm__openai_trace_table_set_u32(tPayload, "http_status", pHttpResponse->iStatusCode);
+    } else if ( pError && pError->iHttpStatus > 0 ) {
+        xllm__openai_trace_table_set_i32(tPayload, "http_status", pError->iHttpStatus);
+    }
+    if ( sRequestId ) {
+        xllm__openai_trace_table_set_text(tPayload, "request_id", sRequestId);
+    } else if ( pError && pError->sRequestId ) {
+        xllm__openai_trace_table_set_text(tPayload, "request_id", pError->sRequestId);
+    }
+    if ( pResponse ) {
+        xllm__openai_trace_table_set_bool(tPayload, "success", true);
+        xllm__openai_trace_table_set_text(tPayload, "response_status", xllm__openai_response_status_name(pResponse->eStatus));
+        xllm__openai_trace_table_set_u32(tPayload, "output_count", (uint32)pResponse->iOutputCount);
+        xllm__openai_trace_table_set_u32(tPayload, "input_tokens", pResponse->tUsage.uInputTokens);
+        xllm__openai_trace_table_set_u32(tPayload, "output_tokens", pResponse->tUsage.uOutputTokens);
+        if ( pResponse->sModel ) {
+            xllm__openai_trace_table_set_text(tPayload, "model", pResponse->sModel);
+        } else if ( sModel ) {
+            xllm__openai_trace_table_set_text(tPayload, "model", sModel);
+        }
+        if ( pResponse->sFinishReason ) {
+            xllm__openai_trace_table_set_text(tPayload, "finish_reason", pResponse->sFinishReason);
+        }
+    } else {
+        xllm__openai_trace_table_set_bool(tPayload, "success", false);
+        xllm__openai_trace_table_set_text(tPayload, "response_status", "errored");
+        if ( sModel ) {
+            xllm__openai_trace_table_set_text(tPayload, "model", sModel);
+        } else if ( pError && pError->sSelectedModel ) {
+            xllm__openai_trace_table_set_text(tPayload, "model", pError->sSelectedModel);
+        }
+    }
+    if ( pError && pError->eCode != XLLM_ERROR_NONE ) {
+        xllm__openai_trace_table_set_text(tPayload, "error_code", xllm__openai_error_code_name(pError->eCode));
+        if ( pError->sMessage ) {
+            xllm__openai_trace_table_set_text(tPayload, "error_message", pError->sMessage);
+        }
+        if ( pError->sProviderCode ) {
+            xllm__openai_trace_table_set_text(tPayload, "provider_code", pError->sProviderCode);
+        }
+        if ( pError->sProviderMessage ) {
+            xllm__openai_trace_table_set_text(tPayload, "provider_message", pError->sProviderMessage);
+        }
+    }
+    xllm__openai_trace_emit(pRuntime, XLLM_TRACE_RESPONSE, tPayload);
+}
+
+static void xllm__openai_trace_stream(
+    xllm_runtime *pRuntime,
+    const xllm__openai_stream_context *pCtx,
+    const char *sPhase,
+    size_t iPayloadBytes
+)
+{
+    xvalue tPayload;
+
+    if ( !pRuntime || !pRuntime->tOptions.pfnTrace || !pCtx || !sPhase ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__openai_trace_table_set_text(tPayload, "phase", sPhase);
+    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    xllm__openai_trace_table_set_bool(tPayload, "streaming", true);
+    xllm__openai_trace_table_set_u32(tPayload, "payload_bytes", (uint32)iPayloadBytes);
+    xllm__openai_trace_table_set_u32(tPayload, "payload_count", pCtx->uPayloadCount);
+    xllm__openai_trace_table_set_u32(tPayload, "text_delta_count", pCtx->uTextDeltaCount);
+    xllm__openai_trace_table_set_u32(tPayload, "tool_delta_count", pCtx->uToolDeltaCount);
+    xllm__openai_trace_table_set_u32(tPayload, "usage_count", pCtx->uUsageCount);
+    xllm__openai_trace_table_set_u32(tPayload, "refusal_count", pCtx->uRefusalCount);
+    xllm__openai_trace_table_set_bool(tPayload, "done", pCtx->bDone);
+    xllm__openai_trace_table_set_bool(tPayload, "cancelled", pCtx->bCancelled);
+    if ( pCtx->sSelectedModel ) {
+        xllm__openai_trace_table_set_text(tPayload, "model", pCtx->sSelectedModel);
+    }
+    if ( pCtx->pResponse && pCtx->pResponse->sFinishReason ) {
+        xllm__openai_trace_table_set_text(tPayload, "finish_reason", pCtx->pResponse->sFinishReason);
+    }
+    xllm__openai_trace_emit(pRuntime, XLLM_TRACE_STREAM, tPayload);
+}
+
+static bool xllm__openai_error_is_retryable(xllm_error_code eCode)
+{
+    switch ( eCode ) {
+        case XLLM_ERROR_TIMEOUT:
+        case XLLM_ERROR_NETWORK:
+        case XLLM_ERROR_RATE_LIMIT:
+        case XLLM_ERROR_UPSTREAM_5XX:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static uint32 xllm__openai_retry_delay_ms(const xllm_call_options *pOptions, uint32 uRetryIndex)
+{
+    uint32 uBaseMs = 200u;
+    uint32 uMaxMs = 2000u;
+    double fJitter = 0.0;
+    uint64 uDelay;
+
+    if ( pOptions ) {
+        if ( pOptions->uRetryBackoffBaseMs > 0u ) {
+            uBaseMs = pOptions->uRetryBackoffBaseMs;
+        }
+        if ( pOptions->uRetryBackoffMaxMs > 0u ) {
+            uMaxMs = pOptions->uRetryBackoffMaxMs;
+        }
+        if ( pOptions->fRetryJitter > 0.0 ) {
+            fJitter = pOptions->fRetryJitter;
+        }
+    }
+
+    if ( uBaseMs == 0u ) {
+        uBaseMs = 1u;
+    }
+    if ( uMaxMs > 0u && uBaseMs > uMaxMs ) {
+        uBaseMs = uMaxMs;
+    }
+
+    uDelay = (uint64)uBaseMs;
+    if ( uRetryIndex > 1u ) {
+        uint32 uShift = uRetryIndex - 1u;
+        if ( uShift > 20u ) {
+            uShift = 20u;
+        }
+        uDelay <<= uShift;
+    }
+    if ( uMaxMs > 0u && uDelay > (uint64)uMaxMs ) {
+        uDelay = (uint64)uMaxMs;
+    }
+
+    if ( fJitter > 0.0 && uDelay > 0u ) {
+        double fRandom = (double)(rand() & 0x7fff) / 32767.0;
+        double fFactor = 1.0 - fJitter + (2.0 * fJitter * fRandom);
+        if ( fFactor < 0.0 ) {
+            fFactor = 0.0;
+        }
+        uDelay = (uint64)((double)uDelay * fFactor);
+        if ( uDelay == 0u ) {
+            uDelay = 1u;
+        }
+    }
+
+    return (uint32)uDelay;
+}
+
+static void xllm__openai_retry_sleep(uint32 uDelayMs)
+{
+    if ( uDelayMs > 0u ) {
+        xrtSleep(uDelayMs);
+    }
+}
+
+static void xllm__openai_stream_reset_attempt_state(xllm__openai_stream_context *pCtx)
+{
+    if ( !pCtx ) {
+        return;
+    }
+
+    if ( pCtx->pResponse ) {
+        xllm_response_free(pCtx->pResponse);
+        pCtx->pResponse = NULL;
+    }
+    if ( pCtx->pToolOutputIndices ) {
+        xrtFree(pCtx->pToolOutputIndices);
+        pCtx->pToolOutputIndices = NULL;
+    }
+    pCtx->iToolOutputIndexCount = 0u;
+    pCtx->iToolOutputIndexCapacity = 0u;
+    pCtx->iOutputCapacity = 0u;
+    pCtx->iParsedBytes = 0u;
+    pCtx->iMessageOutputIndex = (size_t)-1;
+    pCtx->iRefusalOutputIndex = (size_t)-1;
+    pCtx->uPayloadCount = 0u;
+    pCtx->uTextDeltaCount = 0u;
+    pCtx->uToolDeltaCount = 0u;
+    pCtx->uUsageCount = 0u;
+    pCtx->uRefusalCount = 0u;
+    pCtx->bStartEmitted = false;
+    pCtx->bMessageOutputClosed = false;
+    pCtx->bCancelled = false;
+    pCtx->bDone = false;
+}
 
 static bool xllm__openai_request_uses_multimodal(const xllm_request *pRequest)
 {
@@ -534,6 +966,37 @@ static void xllm__openai_live_transport_reset(xllm__openai_live_transport *pTran
     memset(pTransport, 0, sizeof(*pTransport));
 }
 
+static void xllm__openai_live_transport_close_and_wait(
+    xllm__openai_live_transport *pTransport,
+    xnet_result iReason,
+    uint32 uWaitMs
+)
+{
+    uint32 uRemainMs;
+
+    if ( !pTransport || !pTransport->pStream ) {
+        return;
+    }
+
+    xrtNetStreamClose(pTransport->pStream, iReason);
+    if ( !pTransport->pMutex || !pTransport->pCond || pTransport->bClosed ) {
+        return;
+    }
+
+    uRemainMs = uWaitMs ? uWaitMs : 100u;
+    xrtMutexLock(pTransport->pMutex);
+    while ( !pTransport->bClosed && uRemainMs > 0u ) {
+        uint32 uStepMs = uRemainMs > 10u ? 10u : uRemainMs;
+        (void)xrtCondWaitTimeout(pTransport->pCond, pTransport->pMutex, uStepMs);
+        if ( uRemainMs > uStepMs ) {
+            uRemainMs -= uStepMs;
+        } else {
+            uRemainMs = 0u;
+        }
+    }
+    xrtMutexUnlock(pTransport->pMutex);
+}
+
 static bool xllm__openai_live_transport_take_incoming(
     xllm__openai_live_transport *pTransport,
     char **ppChunk,
@@ -788,7 +1251,12 @@ static int xllm__openai_live_try_parse_headers(xllm__openai_live_decoder *pDecod
                 xllm__copy_trimmed_text(sValue, sizeof(sValue), sColon + 1, strlen(sColon + 1));
 
                 if ( xllm__header_name_eq_ci(sName, "Content-Type") ) {
-                    memcpy(pDecoder->sContentType, sValue, strlen(sValue) + 1u);
+                    xllm__copy_trimmed_text(
+                        pDecoder->sContentType,
+                        sizeof(pDecoder->sContentType),
+                        sValue,
+                        strlen(sValue)
+                    );
                 } else if ( xllm__header_name_eq_ci(sName, "Content-Length") ) {
                     pDecoder->iContentLength = (int64_t)strtoll(sValue, NULL, 10);
                 } else if ( xllm__header_name_eq_ci(sName, "Transfer-Encoding") &&
@@ -796,7 +1264,12 @@ static int xllm__openai_live_try_parse_headers(xllm__openai_live_decoder *pDecod
                     pDecoder->eBodyMode = XLLM__HTTP_BODY_MODE_CHUNKED;
                 } else if ( xllm__header_name_eq_ci(sName, "x-request-id") ||
                             xllm__header_name_eq_ci(sName, "request-id") ) {
-                    memcpy(pDecoder->sRequestId, sValue, strlen(sValue) + 1u);
+                    xllm__copy_trimmed_text(
+                        pDecoder->sRequestId,
+                        sizeof(pDecoder->sRequestId),
+                        sValue,
+                        strlen(sValue)
+                    );
                 }
             }
         }
@@ -805,6 +1278,11 @@ static int xllm__openai_live_try_parse_headers(xllm__openai_live_decoder *pDecod
             break;
         }
         sCursor = sNext + 1;
+    }
+
+    if ( pDecoder->uStatusCode == 0u ) {
+        xrtFree(sHeaders);
+        return XRT_NET_ERROR;
     }
 
     if ( pDecoder->eBodyMode == XLLM__HTTP_BODY_MODE_UNSET ) {
@@ -1189,6 +1667,18 @@ static const char *xllm__json_table_get_text(xvalue pValue, const char *sKey)
     return (const char *)xvoGetText(pField);
 }
 
+static bool xllm__json_table_get_bool(xvalue pValue, const char *sKey, bool *pbOut)
+{
+    xvalue pField = xllm__json_table_get(pValue, sKey);
+    if ( !pField || xvoType(pField) != XVO_DT_BOOL ) {
+        return false;
+    }
+    if ( pbOut ) {
+        *pbOut = xvoGetBool(pField);
+    }
+    return true;
+}
+
 static uint32 xllm__json_table_get_u32(xvalue pValue, const char *sKey)
 {
     xvalue pField = xllm__json_table_get(pValue, sKey);
@@ -1244,6 +1734,185 @@ static bool xllm__json_text_is_valid_json(const char *sText)
 
     xvoUnref(tParsed);
     return false;
+}
+
+static char *xllm__dup_range_trimmed(const char *sText, size_t iLen)
+{
+    size_t iStart = 0u;
+    size_t iEnd = iLen;
+    char *sOut;
+
+    if ( !sText ) {
+        return NULL;
+    }
+
+    while ( iStart < iEnd ) {
+        char ch = sText[iStart];
+        if ( ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' ) {
+            break;
+        }
+        ++iStart;
+    }
+
+    while ( iEnd > iStart ) {
+        char ch = sText[iEnd - 1u];
+        if ( ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' ) {
+            break;
+        }
+        --iEnd;
+    }
+
+    sOut = (char *)xrtCalloc(iEnd - iStart + 1u, sizeof(char));
+    if ( !sOut ) {
+        return NULL;
+    }
+
+    if ( iEnd > iStart ) {
+        memcpy(sOut, sText + iStart, iEnd - iStart);
+    }
+    return sOut;
+}
+
+static xvalue xllm__parse_json_range(const char *sText, size_t iLen, char **psNormalized)
+{
+    char *sCandidate;
+    xvalue tParsed;
+    char chStart;
+
+    if ( psNormalized ) {
+        *psNormalized = NULL;
+    }
+
+    sCandidate = xllm__dup_range_trimmed(sText, iLen);
+    if ( !sCandidate || !sCandidate[0] ) {
+        if ( sCandidate ) {
+            xrtFree(sCandidate);
+        }
+        return NULL;
+    }
+
+    chStart = sCandidate[0];
+    if ( chStart != '{' &&
+         chStart != '[' &&
+         chStart != '"' &&
+         chStart != '-' &&
+         chStart != 't' &&
+         chStart != 'f' &&
+         chStart != 'n' &&
+         (chStart < '0' || chStart > '9') ) {
+        xrtFree(sCandidate);
+        return NULL;
+    }
+
+    tParsed = xrtParseJSON((str)sCandidate, strlen(sCandidate));
+    if ( !tParsed ) {
+        xrtFree(sCandidate);
+        return NULL;
+    }
+
+    if ( xvoType(tParsed) == XVO_DT_NULL && strcmp(sCandidate, "null") != 0 ) {
+        xvoUnref(tParsed);
+        xrtFree(sCandidate);
+        return NULL;
+    }
+
+    if ( psNormalized ) {
+        *psNormalized = sCandidate;
+    } else {
+        xrtFree(sCandidate);
+    }
+    return tParsed;
+}
+
+static xvalue xllm__extract_best_effort_json(const char *sText, char **psNormalized)
+{
+    const char *sFence;
+    size_t i;
+
+    if ( psNormalized ) {
+        *psNormalized = NULL;
+    }
+
+    if ( !sText ) {
+        return NULL;
+    }
+
+    {
+        xvalue tWhole = xllm__parse_json_range(sText, strlen(sText), psNormalized);
+        if ( tWhole ) {
+            return tWhole;
+        }
+    }
+
+    sFence = strstr(sText, "```");
+    while ( sFence ) {
+        const char *sFenceBody = sFence + 3u;
+        const char *sLineEnd = strchr(sFenceBody, '\n');
+        const char *sContentStart;
+        const char *sFenceEnd;
+
+        if ( !sLineEnd ) {
+            break;
+        }
+
+        sContentStart = sLineEnd + 1;
+        sFenceEnd = strstr(sContentStart, "```");
+        if ( sFenceEnd && sFenceEnd > sContentStart ) {
+            xvalue tFenced = xllm__parse_json_range(sContentStart, (size_t)(sFenceEnd - sContentStart), psNormalized);
+            if ( tFenced ) {
+                return tFenced;
+            }
+            sFence = strstr(sFenceEnd + 3u, "```");
+        } else {
+            break;
+        }
+    }
+
+    for ( i = 0; sText[i]; ++i ) {
+        if ( sText[i] == '{' || sText[i] == '[' ) {
+            char chOpen = sText[i];
+            char chClose = (chOpen == '{') ? '}' : ']';
+            bool bInString = false;
+            bool bEscaped = false;
+            int iDepth = 0;
+            size_t j;
+
+            for ( j = i; sText[j]; ++j ) {
+                char ch = sText[j];
+
+                if ( bInString ) {
+                    if ( bEscaped ) {
+                        bEscaped = false;
+                    } else if ( ch == '\\' ) {
+                        bEscaped = true;
+                    } else if ( ch == '"' ) {
+                        bInString = false;
+                    }
+                    continue;
+                }
+
+                if ( ch == '"' ) {
+                    bInString = true;
+                    continue;
+                }
+
+                if ( ch == chOpen ) {
+                    ++iDepth;
+                } else if ( ch == chClose ) {
+                    --iDepth;
+                    if ( iDepth == 0 ) {
+                        xvalue tCandidate = xllm__parse_json_range(sText + i, j - i + 1u, psNormalized);
+                        if ( tCandidate ) {
+                            return tCandidate;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return NULL;
 }
 
 static int xllm__openai_message_to_text(const xllm_message *pMessage, char **psText, xllm_error *pError)
@@ -1534,9 +2203,32 @@ static int xllm__openai_append_tool_policy(xllm__json_builder *pBuilder, const x
     }
 }
 
+static int xllm__openai_append_stop(xllm__json_builder *pBuilder, const xllm_generation_params *pGeneration)
+{
+    size_t i;
+
+    if ( !pBuilder || !pGeneration || pGeneration->iStopCount == 0u || !pGeneration->psStop ) {
+        return XRT_NET_OK;
+    }
+
+    if ( pGeneration->iStopCount == 1u ) {
+        if ( !xllm__json_builder_append_cstr(pBuilder, ",\"stop\":") ) return XRT_NET_ERROR;
+        return xllm__json_builder_append_escaped(pBuilder, pGeneration->psStop[0] ? pGeneration->psStop[0] : "") ? XRT_NET_OK : XRT_NET_ERROR;
+    }
+
+    if ( !xllm__json_builder_append_cstr(pBuilder, ",\"stop\":[") ) return XRT_NET_ERROR;
+    for ( i = 0; i < pGeneration->iStopCount; ++i ) {
+        if ( i > 0u && !xllm__json_builder_append_char(pBuilder, ',') ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_escaped(pBuilder, pGeneration->psStop[i] ? pGeneration->psStop[i] : "") ) return XRT_NET_ERROR;
+    }
+    return xllm__json_builder_append_char(pBuilder, ']') ? XRT_NET_OK : XRT_NET_ERROR;
+}
+
 static int xllm__openai_append_response_format(xllm__json_builder *pBuilder, const xllm_response_format *pFormat)
 {
     char *sSchema = NULL;
+    bool bStrict = false;
+    bool bHasStrict = false;
 
     if ( !pBuilder || !pFormat ) {
         return XRT_NET_OK;
@@ -1548,6 +2240,9 @@ static int xllm__openai_append_response_format(xllm__json_builder *pBuilder, con
         case XLLM_RESPONSE_JSON_SCHEMA:
             if ( pFormat->tJsonSchema && xvoType(pFormat->tJsonSchema) != XVO_DT_NULL ) {
                 sSchema = (char *)xrtStringifyJSON(pFormat->tJsonSchema, 0, NULL);
+            }
+            if ( pFormat->tVendorExtra && xvoType(pFormat->tVendorExtra) == XVO_DT_TABLE ) {
+                bHasStrict = xllm__json_table_get_bool(pFormat->tVendorExtra, "strict", &bStrict);
             }
             if ( !sSchema ) {
                 sSchema = xllm__dup_cstr("{}");
@@ -1571,6 +2266,12 @@ static int xllm__openai_append_response_format(xllm__json_builder *pBuilder, con
                 xrtFree(sSchema);
                 return XRT_NET_ERROR;
             }
+            if ( bHasStrict ) {
+                if ( !xllm__json_builder_append_cstr(pBuilder, bStrict ? ",\"strict\":true" : ",\"strict\":false") ) {
+                    xrtFree(sSchema);
+                    return XRT_NET_ERROR;
+                }
+            }
             if ( !xllm__json_builder_append_cstr(pBuilder, "}}") ) {
                 xrtFree(sSchema);
                 return XRT_NET_ERROR;
@@ -1580,6 +2281,140 @@ static int xllm__openai_append_response_format(xllm__json_builder *pBuilder, con
         case XLLM_RESPONSE_TEXT:
         default:
             return XRT_NET_OK;
+    }
+}
+
+static bool xllm__openai_should_send_native_response_format(
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_response_format *pFormat,
+    const xllm_call_options *pOptions
+)
+{
+    const xllm_model_binding *pBinding;
+    bool bNeedsMultimodal;
+
+    if ( !pRequest || !pFormat || pFormat->eKind == XLLM_RESPONSE_TEXT ) {
+        return false;
+    }
+
+    if ( !pOptions || !pOptions->bBestEffortStructuredOutput ) {
+        return true;
+    }
+
+    if ( !pProfile ) {
+        return false;
+    }
+
+    bNeedsMultimodal = xllm__openai_request_uses_multimodal(pRequest);
+    pBinding = xllm__select_request_binding(pProfile, pRequest, bNeedsMultimodal, NULL);
+    return xllm__binding_supports_flag(pBinding, XLLM_CAP_JSON_OUT);
+}
+
+static int xllm__openai_parse_structured_output(
+    const xllm_response_format *pFormat,
+    const xllm_call_options *pOptions,
+    const char *sText,
+    xvalue *ptJsonValue,
+    char **psNormalizedText,
+    xllm_error *pError
+)
+{
+    const char *sTrimmed = sText;
+
+    if ( ptJsonValue ) {
+        *ptJsonValue = NULL;
+    }
+    if ( psNormalizedText ) {
+        *psNormalizedText = NULL;
+    }
+
+    if ( !pFormat || pFormat->eKind == XLLM_RESPONSE_TEXT || !sText || !sText[0] ) {
+        return XRT_NET_OK;
+    }
+
+    while ( *sTrimmed == ' ' || *sTrimmed == '\t' || *sTrimmed == '\r' || *sTrimmed == '\n' ) {
+        ++sTrimmed;
+    }
+
+    if ( (*sTrimmed == '{' ||
+          *sTrimmed == '[' ||
+          *sTrimmed == '"' ||
+          *sTrimmed == '-' ||
+          *sTrimmed == 't' ||
+          *sTrimmed == 'f' ||
+          *sTrimmed == 'n' ||
+          (*sTrimmed >= '0' && *sTrimmed <= '9')) &&
+         xllm__json_text_is_valid_json(sText) ) {
+        xvalue tJsonValue = xrtParseJSON((str)sText, strlen(sText));
+        if ( !tJsonValue ) {
+            xllm__error_set(pError, XLLM_ERROR_PARSE, "structured output response json parse failed");
+            return XRT_NET_ERROR;
+        }
+        if ( psNormalizedText ) {
+            *psNormalizedText = xllm__dup_cstr(sText);
+            if ( !*psNormalizedText ) {
+                xvoUnref(tJsonValue);
+                return XRT_NET_ERROR;
+            }
+        }
+        if ( ptJsonValue ) {
+            *ptJsonValue = tJsonValue;
+        } else {
+            xvoUnref(tJsonValue);
+        }
+        return XRT_NET_OK;
+    }
+
+    if ( pOptions && pOptions->bBestEffortStructuredOutput ) {
+        xvalue tJsonValue = xllm__extract_best_effort_json(sText, psNormalizedText);
+        if ( tJsonValue ) {
+            if ( ptJsonValue ) {
+                *ptJsonValue = tJsonValue;
+            } else {
+                xvoUnref(tJsonValue);
+            }
+            return XRT_NET_OK;
+        }
+    }
+
+    xllm__error_set(pError, XLLM_ERROR_PARSE, "structured output response is not valid json");
+    return XRT_NET_ERROR;
+}
+
+static const char *xllm__openai_reasoning_effort_name(const xllm_reasoning_options *pReasoning)
+{
+    const char *sVendorEffort;
+
+    if ( !pReasoning ) {
+        return NULL;
+    }
+
+    if ( pReasoning->tVendorExtra && xvoType(pReasoning->tVendorExtra) == XVO_DT_TABLE ) {
+        sVendorEffort = xllm__json_table_get_text(pReasoning->tVendorExtra, "reasoning_effort");
+        if ( sVendorEffort && sVendorEffort[0] ) {
+            return sVendorEffort;
+        }
+        sVendorEffort = xllm__json_table_get_text(pReasoning->tVendorExtra, "effort");
+        if ( sVendorEffort && sVendorEffort[0] ) {
+            return sVendorEffort;
+        }
+    }
+
+    if ( (pReasoning->tEnabled.bSet && !pReasoning->tEnabled.bValue) ||
+         pReasoning->eLevel == XLLM_REASONING_OFF ) {
+        return "none";
+    }
+
+    switch ( pReasoning->eLevel ) {
+        case XLLM_REASONING_LOW:
+            return "low";
+        case XLLM_REASONING_MEDIUM:
+            return "medium";
+        case XLLM_REASONING_HIGH:
+            return "high";
+        default:
+            return NULL;
     }
 }
 
@@ -1886,16 +2721,28 @@ static int xllm__openai_build_response(
     const char *sFinishReason;
     char *sMessageText = NULL;
     char *sRefusalText = NULL;
+    char *sNormalizedJson = NULL;
     size_t iToolCallCount = 0u;
     bool bJsonOutput = false;
     size_t iOutputCount = 0u;
     size_t iOutputIndex = 0u;
     xvalue tJsonValue = NULL;
     const char *sModel;
+    xllm_effective_params tEffectiveParams;
 
     if ( !pProfile || !pRequest || !ppResponse || !tRoot || xvoType(tRoot) != XVO_DT_TABLE ) {
         xllm__error_set(pError, XLLM_ERROR_PARSE, "invalid openai-compatible response");
         return XRT_NET_ERROR;
+    }
+
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            XLLM_STREAM_OFF
+         ) != XRT_NET_OK ) {
+        goto fail;
     }
 
     tChoices = xllm__json_table_get(tRoot, "choices");
@@ -1928,13 +2775,22 @@ static int xllm__openai_build_response(
         }
     }
 
-    if ( pRequest->tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sMessageText && sMessageText[0] ) {
-        if ( xllm__json_text_is_valid_json(sMessageText) ) {
-            tJsonValue = xrtParseJSON((str)sMessageText, strlen(sMessageText));
-            bJsonOutput = true;
-        } else if ( !pOptions || !pOptions->bBestEffortStructuredOutput ) {
-            xllm__error_set(pError, XLLM_ERROR_PARSE, "structured output response is not valid json");
+    if ( tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sMessageText && sMessageText[0] ) {
+        if ( xllm__openai_parse_structured_output(
+                &tEffectiveParams.tResponseFormat,
+                pOptions,
+                sMessageText,
+                &tJsonValue,
+                &sNormalizedJson,
+                pError
+             ) != XRT_NET_OK ) {
             goto fail;
+        }
+        bJsonOutput = (tJsonValue != NULL);
+        if ( bJsonOutput && sNormalizedJson ) {
+            xllm__free_cstr(&sMessageText);
+            sMessageText = sNormalizedJson;
+            sNormalizedJson = NULL;
         }
     }
 
@@ -2042,68 +2898,14 @@ static int xllm__openai_build_response(
         }
     }
 
-    if ( xllm__generation_params_clone(&pResponse->tEffectiveParams.tGeneration, &pProfile->tDefaults.tGeneration) != XRT_NET_OK ) {
-        xllm_response_free(pResponse);
-        pResponse = NULL;
-        goto fail;
-    }
-    if ( xllm__reasoning_options_clone(&pResponse->tEffectiveParams.tReasoning, &pProfile->tDefaults.tReasoning) != XRT_NET_OK ) {
-        xllm_response_free(pResponse);
-        pResponse = NULL;
-        goto fail;
-    }
-    if ( xllm__response_format_clone(&pResponse->tEffectiveParams.tResponseFormat, &pProfile->tDefaults.tResponseFormat) != XRT_NET_OK ) {
-        xllm_response_free(pResponse);
-        pResponse = NULL;
-        goto fail;
-    }
-
-    if ( pRequest->tGeneration.tTemperature.bSet ) {
-        pResponse->tEffectiveParams.tGeneration.tTemperature = pRequest->tGeneration.tTemperature;
-    }
-    if ( pRequest->tGeneration.tTopP.bSet ) {
-        pResponse->tEffectiveParams.tGeneration.tTopP = pRequest->tGeneration.tTopP;
-    }
-    if ( pRequest->tGeneration.tMaxOutputTokens.bSet ) {
-        pResponse->tEffectiveParams.tGeneration.tMaxOutputTokens = pRequest->tGeneration.tMaxOutputTokens;
-    }
-    if ( pRequest->tGeneration.tSeed.bSet ) {
-        pResponse->tEffectiveParams.tGeneration.tSeed = pRequest->tGeneration.tSeed;
-    }
-    if ( pRequest->tGeneration.iStopCount > 0u ) {
-        xllm__generation_params_reset(&pResponse->tEffectiveParams.tGeneration);
-        if ( xllm__generation_params_clone(&pResponse->tEffectiveParams.tGeneration, &pRequest->tGeneration) != XRT_NET_OK ) {
-            xllm_response_free(pResponse);
-            pResponse = NULL;
-            goto fail;
-        }
-    }
-    if ( pRequest->tReasoning.tEnabled.bSet || pRequest->tReasoning.eLevel != XLLM_REASONING_DEFAULT ||
-         pRequest->tReasoning.tBudgetTokens.bSet || pRequest->tReasoning.tExposeThinking.bSet ) {
-        xllm__reasoning_options_reset(&pResponse->tEffectiveParams.tReasoning);
-        if ( xllm__reasoning_options_clone(&pResponse->tEffectiveParams.tReasoning, &pRequest->tReasoning) != XRT_NET_OK ) {
-            xllm_response_free(pResponse);
-            pResponse = NULL;
-            goto fail;
-        }
-    }
-    if ( pRequest->tResponseFormat.eKind != XLLM_RESPONSE_TEXT ||
-         pRequest->tResponseFormat.sSchemaName ||
-         pRequest->tResponseFormat.tJsonSchema ||
-         pRequest->tResponseFormat.tVendorExtra ) {
-        xllm__response_format_reset(&pResponse->tEffectiveParams.tResponseFormat);
-        if ( xllm__response_format_clone(&pResponse->tEffectiveParams.tResponseFormat, &pRequest->tResponseFormat) != XRT_NET_OK ) {
-            xllm_response_free(pResponse);
-            pResponse = NULL;
-            goto fail;
-        }
-    }
-    pResponse->tEffectiveParams.eStreamMode = XLLM_STREAM_OFF;
+    pResponse->tEffectiveParams = tEffectiveParams;
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
     pResponse->tRaw = tRoot;
 
     *ppResponse = pResponse;
     xllm__free_cstr(&sMessageText);
     xllm__free_cstr(&sRefusalText);
+    xllm__free_cstr(&sNormalizedJson);
     if ( tJsonValue ) {
         xvoUnref(tJsonValue);
     }
@@ -2112,6 +2914,8 @@ static int xllm__openai_build_response(
 fail:
     xllm__free_cstr(&sMessageText);
     xllm__free_cstr(&sRefusalText);
+    xllm__free_cstr(&sNormalizedJson);
+    xllm__effective_params_reset(&tEffectiveParams);
     if ( tJsonValue ) {
         xvoUnref(tJsonValue);
     }
@@ -2147,70 +2951,7 @@ static int xllm__openai_fill_effective_params(
     xllm_stream_mode eStreamMode
 )
 {
-    if ( !pOut || !pProfile || !pRequest ) {
-        return XRT_NET_ERROR;
-    }
-
-    memset(pOut, 0, sizeof(*pOut));
-    if ( xllm__generation_params_clone(&pOut->tGeneration, &pProfile->tDefaults.tGeneration) != XRT_NET_OK ) {
-        return XRT_NET_ERROR;
-    }
-    if ( xllm__reasoning_options_clone(&pOut->tReasoning, &pProfile->tDefaults.tReasoning) != XRT_NET_OK ) {
-        xllm__generation_params_reset(&pOut->tGeneration);
-        return XRT_NET_ERROR;
-    }
-    if ( xllm__response_format_clone(&pOut->tResponseFormat, &pProfile->tDefaults.tResponseFormat) != XRT_NET_OK ) {
-        xllm__generation_params_reset(&pOut->tGeneration);
-        xllm__reasoning_options_reset(&pOut->tReasoning);
-        return XRT_NET_ERROR;
-    }
-
-    if ( pRequest->tGeneration.tTemperature.bSet ) {
-        pOut->tGeneration.tTemperature = pRequest->tGeneration.tTemperature;
-    }
-    if ( pRequest->tGeneration.tTopP.bSet ) {
-        pOut->tGeneration.tTopP = pRequest->tGeneration.tTopP;
-    }
-    if ( pRequest->tGeneration.tMaxOutputTokens.bSet ) {
-        pOut->tGeneration.tMaxOutputTokens = pRequest->tGeneration.tMaxOutputTokens;
-    }
-    if ( pRequest->tGeneration.tSeed.bSet ) {
-        pOut->tGeneration.tSeed = pRequest->tGeneration.tSeed;
-    }
-    if ( pRequest->tGeneration.iStopCount > 0u ) {
-        xllm__generation_params_reset(&pOut->tGeneration);
-        if ( xllm__generation_params_clone(&pOut->tGeneration, &pRequest->tGeneration) != XRT_NET_OK ) {
-            xllm__generation_params_reset(&pOut->tGeneration);
-            xllm__reasoning_options_reset(&pOut->tReasoning);
-            xllm__response_format_reset(&pOut->tResponseFormat);
-            return XRT_NET_ERROR;
-        }
-    }
-    if ( pRequest->tReasoning.tEnabled.bSet || pRequest->tReasoning.eLevel != XLLM_REASONING_DEFAULT ||
-         pRequest->tReasoning.tBudgetTokens.bSet || pRequest->tReasoning.tExposeThinking.bSet ) {
-        xllm__reasoning_options_reset(&pOut->tReasoning);
-        if ( xllm__reasoning_options_clone(&pOut->tReasoning, &pRequest->tReasoning) != XRT_NET_OK ) {
-            xllm__generation_params_reset(&pOut->tGeneration);
-            xllm__reasoning_options_reset(&pOut->tReasoning);
-            xllm__response_format_reset(&pOut->tResponseFormat);
-            return XRT_NET_ERROR;
-        }
-    }
-    if ( pRequest->tResponseFormat.eKind != XLLM_RESPONSE_TEXT ||
-         pRequest->tResponseFormat.sSchemaName ||
-         pRequest->tResponseFormat.tJsonSchema ||
-         pRequest->tResponseFormat.tVendorExtra ) {
-        xllm__response_format_reset(&pOut->tResponseFormat);
-        if ( xllm__response_format_clone(&pOut->tResponseFormat, &pRequest->tResponseFormat) != XRT_NET_OK ) {
-            xllm__generation_params_reset(&pOut->tGeneration);
-            xllm__reasoning_options_reset(&pOut->tReasoning);
-            xllm__response_format_reset(&pOut->tResponseFormat);
-            return XRT_NET_ERROR;
-        }
-    }
-
-    pOut->eStreamMode = eStreamMode;
-    return XRT_NET_OK;
+    return xllm__resolve_effective_params(pOut, pProfile, pRequest, eStreamMode);
 }
 
 static int xllm__openai_stream_dispatch(xllm__openai_stream_context *pCtx, xllm_event *pEvent)
@@ -2412,6 +3153,7 @@ static int xllm__openai_stream_append_text(xllm__openai_stream_context *pCtx, co
     if ( xllm__append_owned_text((char **)&pOutput->as.tMessage.pParts[0].as.tSource.as.sText, sDelta) != XRT_NET_OK ) {
         return XRT_NET_ERROR;
     }
+    ++pCtx->uTextDeltaCount;
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eType = XLLM_EVENT_TEXT_DELTA;
@@ -2473,6 +3215,7 @@ static int xllm__openai_stream_append_refusal(xllm__openai_stream_context *pCtx,
     if ( xllm__append_owned_text((char **)&pCtx->pResponse->tRefusal.sText, sText) != XRT_NET_OK ) {
         return XRT_NET_ERROR;
     }
+    ++pCtx->uRefusalCount;
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eType = XLLM_EVENT_REFUSAL;
@@ -2578,6 +3321,7 @@ static int xllm__openai_stream_append_tool_delta(
             return XRT_NET_ERROR;
         }
     }
+    ++pCtx->uToolDeltaCount;
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eType = XLLM_EVENT_TOOL_CALL_DELTA;
@@ -2609,6 +3353,7 @@ static int xllm__openai_stream_apply_usage(xllm__openai_stream_context *pCtx, xv
     if ( tCompletionDetails && xvoType(tCompletionDetails) == XVO_DT_TABLE ) {
         pCtx->pResponse->tUsage.uReasoningTokens = xllm__json_table_get_u32(tCompletionDetails, "reasoning_tokens");
     }
+    ++pCtx->uUsageCount;
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eType = XLLM_EVENT_USAGE;
@@ -2632,6 +3377,8 @@ static int xllm__openai_stream_process_payload(
 
     if ( iPayloadLen == 6u && memcmp(sPayload, "[DONE]", 6u) == 0 ) {
         pCtx->bDone = true;
+        ++pCtx->uPayloadCount;
+        xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "done", iPayloadLen);
         return XRT_NET_OK;
     }
 
@@ -2664,6 +3411,7 @@ static int xllm__openai_stream_process_payload(
         xvoUnref(tRoot);
         return XRT_NET_CANCELLED;
     }
+    ++pCtx->uPayloadCount;
     if ( xllm__openai_stream_apply_usage(pCtx, xllm__json_table_get(tRoot, "usage")) != XRT_NET_OK ) {
         xvoUnref(tRoot);
         return XRT_NET_CANCELLED;
@@ -2767,6 +3515,7 @@ static int xllm__openai_stream_process_payload(
         }
     }
 
+    xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "payload", iPayloadLen);
     xvoUnref(tRoot);
     return XRT_NET_OK;
 }
@@ -2832,6 +3581,9 @@ static int xllm__openai_stream_process_event_block(
     }
 
     iStatus = xllm__openai_stream_process_payload(pCtx, tPayload.pData, tPayload.iLen);
+    if ( iStatus == XRT_NET_OK ) {
+        xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "event_block", tPayload.iLen);
+    }
     xllm__json_builder_reset(&tPayload);
     return iStatus;
 }
@@ -2901,24 +3653,37 @@ static int xllm__openai_stream_finalize_response(xllm__openai_stream_context *pC
         xllm_output_item *pOutput = &pCtx->pResponse->pOutputs[pCtx->iMessageOutputIndex];
         xllm_content_part *pPart = &pOutput->as.tMessage.pParts[0];
         const char *sText = pPart->as.tSource.as.sText;
+        char *sNormalizedJson = NULL;
 
         xllm__free_cstr((char **)&pCtx->pResponse->sVisibleText);
         pCtx->pResponse->sVisibleText = xllm__dup_cstr(sText);
 
-        if ( pCtx->pRequest->tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sText && sText[0] ) {
-            if ( xllm__json_text_is_valid_json(sText) ) {
-                xvalue tJsonValue = xrtParseJSON((str)sText, strlen(sText));
-                if ( tJsonValue ) {
-                    xllm__content_part_free(pPart);
-                    memset(pPart, 0, sizeof(*pPart));
-                    pPart->eKind = XLLM_PART_JSON;
-                    pPart->as.tJsonValue = tJsonValue;
-                }
-            } else if ( !pCtx->pOptions || !pCtx->pOptions->bBestEffortStructuredOutput ) {
-                xllm__error_set(pCtx->pError, XLLM_ERROR_PARSE, "structured output response is not valid json");
+        if ( pCtx->pResponse->tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sText && sText[0] ) {
+            xvalue tJsonValue = NULL;
+            if ( xllm__openai_parse_structured_output(
+                    &pCtx->pResponse->tEffectiveParams.tResponseFormat,
+                    pCtx->pOptions,
+                    sText,
+                    &tJsonValue,
+                    &sNormalizedJson,
+                    pCtx->pError
+                 ) != XRT_NET_OK ) {
+                xllm__free_cstr(&sNormalizedJson);
                 return XRT_NET_ERROR;
             }
+            if ( tJsonValue ) {
+                xllm__content_part_free(pPart);
+                memset(pPart, 0, sizeof(*pPart));
+                pPart->eKind = XLLM_PART_JSON;
+                pPart->as.tJsonValue = tJsonValue;
+                if ( sNormalizedJson ) {
+                    xllm__free_cstr((char **)&pCtx->pResponse->sVisibleText);
+                    pCtx->pResponse->sVisibleText = sNormalizedJson;
+                    sNormalizedJson = NULL;
+                }
+            }
         }
+        xllm__free_cstr(&sNormalizedJson);
     }
 
     if ( !pCtx->pResponse->sFinishReason ) {
@@ -2973,18 +3738,22 @@ static int xllm__openai_stream_finalize_response(xllm__openai_stream_context *pC
         }
     }
 
+    xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "finalize", 0u);
     return XRT_NET_OK;
 }
 
 static int xllm__openai_build_chat_body(
     xllm__json_builder *pBody,
+    const xllm_profile *pProfile,
     const xllm_request *pRequest,
+    const xllm_effective_params *pEffectiveParams,
+    const xllm_call_options *pOptions,
     const char *sModel,
     bool bStream,
     xllm_error *pError
 )
 {
-    if ( !pBody || !pRequest || !sModel ) {
+    if ( !pBody || !pRequest || !pEffectiveParams || !sModel ) {
         return XRT_NET_ERROR;
     }
 
@@ -2994,27 +3763,42 @@ static int xllm__openai_build_chat_body(
     if ( !xllm__json_builder_append_cstr(pBody, bStream ? ",\"stream\":true," : ",\"stream\":false,") ) return XRT_NET_ERROR;
     if ( xllm__openai_append_context_messages(pBody, pRequest, pError) != XRT_NET_OK ) return XRT_NET_ERROR;
 
-    if ( pRequest->tGeneration.tTemperature.bSet ) {
+    if ( pEffectiveParams->tGeneration.tTemperature.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"temperature\":") ) return XRT_NET_ERROR;
-        if ( !xllm__json_builder_append_f64(pBody, pRequest->tGeneration.tTemperature.fValue) ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_f64(pBody, pEffectiveParams->tGeneration.tTemperature.fValue) ) return XRT_NET_ERROR;
     }
-    if ( pRequest->tGeneration.tTopP.bSet ) {
+    if ( pEffectiveParams->tGeneration.tTopP.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"top_p\":") ) return XRT_NET_ERROR;
-        if ( !xllm__json_builder_append_f64(pBody, pRequest->tGeneration.tTopP.fValue) ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_f64(pBody, pEffectiveParams->tGeneration.tTopP.fValue) ) return XRT_NET_ERROR;
     }
-    if ( pRequest->tGeneration.tMaxOutputTokens.bSet ) {
+    if ( pEffectiveParams->tGeneration.tMaxOutputTokens.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"max_tokens\":") ) return XRT_NET_ERROR;
-        if ( !xllm__json_builder_append_u32(pBody, pRequest->tGeneration.tMaxOutputTokens.iValue) ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_u32(pBody, pEffectiveParams->tGeneration.tMaxOutputTokens.iValue) ) return XRT_NET_ERROR;
     }
-    if ( pRequest->tGeneration.tSeed.bSet ) {
+    if ( pEffectiveParams->tGeneration.tSeed.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"seed\":") ) return XRT_NET_ERROR;
-        if ( !xllm__json_builder_append_u32(pBody, pRequest->tGeneration.tSeed.iValue) ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_u32(pBody, pEffectiveParams->tGeneration.tSeed.iValue) ) return XRT_NET_ERROR;
     }
+    {
+        const char *sReasoningEffort = xllm__openai_reasoning_effort_name(&pEffectiveParams->tReasoning);
+        if ( sReasoningEffort && sReasoningEffort[0] ) {
+            if ( !xllm__json_builder_append_cstr(pBody, ",\"reasoning_effort\":") ) return XRT_NET_ERROR;
+            if ( !xllm__json_builder_append_escaped(pBody, sReasoningEffort) ) return XRT_NET_ERROR;
+        }
+    }
+    if ( xllm__openai_append_stop(pBody, &pEffectiveParams->tGeneration) != XRT_NET_OK ) return XRT_NET_ERROR;
     if ( pRequest->iToolCount > 0u ) {
         if ( xllm__openai_append_tools(pBody, pRequest) != XRT_NET_OK ) return XRT_NET_ERROR;
         if ( xllm__openai_append_tool_policy(pBody, pRequest) != XRT_NET_OK ) return XRT_NET_ERROR;
     }
-    if ( xllm__openai_append_response_format(pBody, &pRequest->tResponseFormat) != XRT_NET_OK ) return XRT_NET_ERROR;
+    if ( xllm__openai_should_send_native_response_format(
+            pProfile,
+            pRequest,
+            &pEffectiveParams->tResponseFormat,
+            pOptions
+         ) ) {
+        if ( xllm__openai_append_response_format(pBody, &pEffectiveParams->tResponseFormat) != XRT_NET_OK ) return XRT_NET_ERROR;
+    }
     if ( bStream ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"stream_options\":{\"include_usage\":true}") ) return XRT_NET_ERROR;
     }
@@ -3140,6 +3924,7 @@ static int32 xllm__openai_compat_chat_stream_buffered(
     xllm_runtime *pRuntime = (xllm_runtime *)pCtx;
     xllm__json_builder tBody;
     xllm__openai_stream_context tStream;
+    xllm_effective_params tEffectiveParams;
     xhttprequest tHttpRequest;
     xhttpresponse *pHttpResponse = NULL;
     xllm_response *pResponse = NULL;
@@ -3151,9 +3936,12 @@ static int32 xllm__openai_compat_chat_stream_buffered(
     bool bMultimodal = false;
     bool bTreatAsSse = false;
     bool bParsedSse = false;
+    bool bRetryable = false;
     int iStatus = XRT_NET_ERROR;
     xnet_result iNetStatus = XRT_NET_ERROR;
     xvalue tRoot = NULL;
+    uint32 uAttempt = 0u;
+    uint32 uMaxAttempts = 1u;
 
     if ( !pProfile || !pRequest || !ppResponse ) {
         return XRT_NET_ERROR;
@@ -3162,11 +3950,16 @@ static int32 xllm__openai_compat_chat_stream_buffered(
     *ppResponse = NULL;
     memset(&tBody, 0, sizeof(tBody));
     memset(&tStream, 0, sizeof(tStream));
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
     xrtHttpRequestInit(&tHttpRequest);
+    if ( pOptions && pOptions->uMaxRetries > 0u ) {
+        uMaxAttempts += pOptions->uMaxRetries;
+    }
     tStream.pProfile = pProfile;
     tStream.pRequest = pRequest;
     tStream.pOptions = pOptions;
     tStream.pError = pError;
+    tStream.pRuntime = pRuntime;
     tStream.iMessageOutputIndex = (size_t)-1;
     tStream.iRefusalOutputIndex = (size_t)-1;
 
@@ -3181,7 +3974,23 @@ static int32 xllm__openai_compat_chat_stream_buffered(
         return XRT_NET_ERROR;
     }
 
-    if ( xllm__openai_build_chat_body(&tBody, pRequest, sModel, true, pError) != XRT_NET_OK ) goto fail;
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            pOptions ? pOptions->eStreamMode : XLLM_STREAM_PREFER
+         ) != XRT_NET_OK ) goto fail;
+
+    if ( xllm__openai_build_chat_body(
+            &tBody,
+            pProfile,
+            pRequest,
+            &tEffectiveParams,
+            pOptions,
+            sModel,
+            true,
+            pError
+         ) != XRT_NET_OK ) goto fail;
     sBody = xllm__json_builder_detach(&tBody);
     if ( !sBody ) goto fail;
 
@@ -3198,6 +4007,29 @@ static int32 xllm__openai_compat_chat_stream_buffered(
     if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ) goto fail;
     xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
 
+retry_execute:
+    ++uAttempt;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_DEBUG,
+        "xllm.openai_compat",
+        "request start: model=%s streaming=true live=false attempt=%u/%u body_bytes=%u",
+        sModel,
+        (unsigned)uAttempt,
+        (unsigned)uMaxAttempts,
+        (unsigned)strlen(sBody)
+    );
+    xllm__openai_trace_request(
+        pRuntime,
+        pProfile,
+        pRequest,
+        sModel,
+        true,
+        false,
+        uAttempt,
+        strlen(sBody)
+    );
+
     pHttpResponse = xrtHttpExecuteSync(NULL, &tHttpRequest, &iNetStatus);
     if ( !pHttpResponse ) {
         if ( iNetStatus == XRT_NET_TIMEOUT ) {
@@ -3208,6 +4040,7 @@ static int32 xllm__openai_compat_chat_stream_buffered(
             iStatus = XRT_NET_CANCELLED;
         } else {
             xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible stream request failed");
+            iStatus = XRT_NET_ERROR;
         }
         goto fail;
     }
@@ -3277,6 +4110,29 @@ static int32 xllm__openai_compat_chat_stream_buffered(
 
         *ppResponse = pResponse;
         pResponse = NULL;
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_INFO,
+            "xllm.openai_compat",
+            "response complete: model=%s streaming=true live=false attempt=%u status=%s outputs=%u",
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            (unsigned)uAttempt,
+            xllm__openai_response_status_name((*ppResponse)->eStatus),
+            (unsigned)(*ppResponse)->iOutputCount
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            *ppResponse,
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            pHttpResponse,
+            sRequestId,
+            NULL,
+            XRT_NET_OK,
+            uAttempt,
+            false,
+            true,
+            false
+        );
         iStatus = XRT_NET_OK;
         goto fail;
     }
@@ -3305,9 +4161,132 @@ static int32 xllm__openai_compat_chat_stream_buffered(
 
     *ppResponse = pResponse;
     pResponse = NULL;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_INFO,
+        "xllm.openai_compat",
+        "response fallback complete: model=%s streaming=true live=false attempt=%u status=%s outputs=%u",
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        (unsigned)uAttempt,
+        xllm__openai_response_status_name((*ppResponse)->eStatus),
+        (unsigned)(*ppResponse)->iOutputCount
+    );
+    xllm__openai_trace_response(
+        pRuntime,
+        *ppResponse,
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        pHttpResponse,
+        sRequestId,
+        NULL,
+        XRT_NET_OK,
+        uAttempt,
+        false,
+        true,
+        false
+    );
     iStatus = XRT_NET_OK;
 
 fail:
+    if ( iStatus != XRT_NET_OK ) {
+        int32 iTraceTransportStatus = pHttpResponse ? XRT_NET_OK : (iNetStatus != XRT_NET_OK ? (int32)iNetStatus : (int32)iStatus);
+        int32 iHttpStatus = pHttpResponse ? (int32)pHttpResponse->iStatusCode : (pError ? pError->iHttpStatus : 0);
+        bRetryable =
+            xllm__openai_error_is_retryable(pError ? pError->eCode : XLLM_ERROR_NONE) &&
+            !tStream.bStartEmitted &&
+            !tStream.bDone &&
+            tStream.uPayloadCount == 0u &&
+            tStream.pResponse == NULL;
+        if ( bRetryable && uAttempt < uMaxAttempts ) {
+            uint32 uDelayMs = xllm__openai_retry_delay_ms(pOptions, uAttempt);
+            xllm__openai_logf(
+                pRuntime,
+                XLLM_LOG_WARN,
+                "xllm.openai_compat",
+                "response failed: model=%s streaming=true live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
+                sModel ? sModel : "",
+                (unsigned)uAttempt,
+                (unsigned)uMaxAttempts,
+                (int)iTraceTransportStatus,
+                (int)iHttpStatus,
+                (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+                (unsigned)uDelayMs
+            );
+            xllm__openai_trace_response(
+                pRuntime,
+                NULL,
+                sModel,
+                pHttpResponse,
+                sRequestId,
+                pError,
+                iTraceTransportStatus,
+                uAttempt,
+                true,
+                true,
+                false
+            );
+            if ( tStream.pResponse ) {
+                xllm_response_free(tStream.pResponse);
+                tStream.pResponse = NULL;
+            }
+            if ( pResponse ) {
+                xllm_response_free(pResponse);
+                pResponse = NULL;
+            }
+            xllm__openai_stream_reset_attempt_state(&tStream);
+            if ( tRoot ) {
+                xvoUnref(tRoot);
+                tRoot = NULL;
+            }
+            if ( pHttpResponse ) {
+                xrtHttpResponseDestroy(pHttpResponse);
+                pHttpResponse = NULL;
+            }
+            sRequestId = NULL;
+            sContentType = NULL;
+            bTreatAsSse = false;
+            bParsedSse = false;
+            iNetStatus = XRT_NET_ERROR;
+            iStatus = XRT_NET_ERROR;
+            if ( pError ) {
+                xllm_error_reset(pError);
+            }
+            if ( pOptions && pOptions->pCancelToken && xllm_cancel_token_is_cancelled(pOptions->pCancelToken) ) {
+                if ( pError ) {
+                    xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                }
+                iStatus = XRT_NET_CANCELLED;
+            } else {
+                xllm__openai_retry_sleep(uDelayMs);
+                goto retry_execute;
+            }
+        }
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_WARN,
+            "xllm.openai_compat",
+            "response failed: model=%s streaming=true live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
+            sModel ? sModel : "",
+            (unsigned)uAttempt,
+            (unsigned)uMaxAttempts,
+            (int)iTraceTransportStatus,
+            (int)iHttpStatus,
+            (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+            bRetryable ? "true" : "false"
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            NULL,
+            sModel,
+            pHttpResponse,
+            sRequestId,
+            pError,
+            iTraceTransportStatus,
+            uAttempt,
+            bRetryable,
+            true,
+            false
+        );
+    }
     if ( tStream.pResponse ) {
         xllm_response_free(tStream.pResponse);
     }
@@ -3329,6 +4308,568 @@ fail:
     if ( sUrl ) {
         xrtFree(sUrl);
     }
+    xllm__effective_params_reset(&tEffectiveParams);
+    xllm__json_builder_reset(&tBody);
+    xrtHttpRequestUnit(&tHttpRequest);
+    return iStatus;
+}
+
+static int32 xllm__openai_compat_chat_stream_live(
+    void *pCtx,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
+)
+{
+    xllm_runtime *pRuntime = (xllm_runtime *)pCtx;
+    xllm__json_builder tBody;
+    xllm__openai_stream_context tStream;
+    xllm__openai_live_transport tTransport;
+    xllm__openai_live_decoder tDecoder;
+    xllm_effective_params tEffectiveParams;
+    xhttprequest tHttpRequest;
+    xhttpresponse tSyntheticHttpResponse;
+    xtlsconfig tTlsConfig;
+    xnetconnectconfig tConnectConfig;
+    xllm_response *pResponse = NULL;
+    xnetengine *pEngine = NULL;
+    char *sChunk = NULL;
+    char *sBody = NULL;
+    char *sUrl = NULL;
+    const char *sModel;
+    bool bMultimodal = false;
+    bool bOwnEngine = false;
+    bool bRetryable = false;
+    int iStatus = XRT_NET_ERROR;
+    xvalue tRoot = NULL;
+    double fDeadlineSec = 0.0;
+    size_t iChunkLen = 0u;
+    uint32 uAttempt = 0u;
+    uint32 uMaxAttempts = 1u;
+
+    if ( !pProfile || !pRequest || !ppResponse ) {
+        return XRT_NET_ERROR;
+    }
+
+    *ppResponse = NULL;
+    memset(&tBody, 0, sizeof(tBody));
+    memset(&tStream, 0, sizeof(tStream));
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
+    memset(&tSyntheticHttpResponse, 0, sizeof(tSyntheticHttpResponse));
+    memset(&tTlsConfig, 0, sizeof(tTlsConfig));
+    xllm__openai_live_transport_init(&tTransport);
+    xllm__openai_live_decoder_init(&tDecoder);
+    xrtHttpRequestInit(&tHttpRequest);
+    if ( pOptions && pOptions->uMaxRetries > 0u ) {
+        uMaxAttempts += pOptions->uMaxRetries;
+    }
+    tStream.pProfile = pProfile;
+    tStream.pRequest = pRequest;
+    tStream.pOptions = pOptions;
+    tStream.pError = pError;
+    tStream.pRuntime = pRuntime;
+    tStream.iMessageOutputIndex = (size_t)-1;
+    tStream.iRefusalOutputIndex = (size_t)-1;
+
+    sModel = xllm__openai_select_model(pProfile, pRequest, &bMultimodal);
+    tStream.sSelectedModel = sModel;
+    if ( !sModel || !sModel[0] ) {
+        xllm__error_set(pError, XLLM_ERROR_MODEL_NOT_FOUND, "no model bound for openai-compatible request");
+        goto fail;
+    }
+    if ( bMultimodal ) {
+        xllm__error_set(pError, XLLM_ERROR_UNSUPPORTED_CAPABILITY, "openai-compatible adapter multimodal input is not implemented yet");
+        goto fail;
+    }
+
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            pOptions ? pOptions->eStreamMode : XLLM_STREAM_PREFER
+         ) != XRT_NET_OK ) {
+        goto fail;
+    }
+
+    if ( xllm__openai_build_chat_body(
+            &tBody,
+            pProfile,
+            pRequest,
+            &tEffectiveParams,
+            pOptions,
+            sModel,
+            true,
+            pError
+         ) != XRT_NET_OK ) {
+        goto fail;
+    }
+    sBody = xllm__json_builder_detach(&tBody);
+    if ( !sBody ) {
+        goto fail;
+    }
+
+    sUrl = xllm__openai_build_url(pProfile->sBaseUrl);
+    if ( !sUrl ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "openai-compatible profile missing base url");
+        goto fail;
+    }
+
+    if ( !xrtHttpRequestSetMethod(&tHttpRequest, "POST") ) {
+        goto fail;
+    }
+    if ( !xrtHttpRequestSetURL(&tHttpRequest, sUrl) ) {
+        goto fail;
+    }
+    if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) {
+        goto fail;
+    }
+    if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) {
+        goto fail;
+    }
+    if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ) {
+        goto fail;
+    }
+    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+
+    pEngine = pRuntime ? pRuntime->pNetEngine : NULL;
+    if ( !pEngine ) {
+        xnetengineconfig tEngineConfig;
+        xrtNetEngineConfigInit(&tEngineConfig);
+        tEngineConfig.iWorkerCount = 1u;
+        pEngine = xrtNetEngineCreate(&tEngineConfig);
+        if ( !pEngine || xrtNetEngineStart(pEngine) != XRT_NET_OK ) {
+            if ( pEngine ) {
+                xrtNetEngineDestroy(pEngine);
+            }
+            xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream engine init failed");
+            goto fail;
+        }
+        bOwnEngine = true;
+    }
+
+    xrtNetConnectConfigInit(&tConnectConfig);
+    tConnectConfig.sHost = tHttpRequest.tURL.sHost;
+    tConnectConfig.iPort = tHttpRequest.tURL.iPort;
+    tConnectConfig.iConnectTimeoutMs = tHttpRequest.iTimeoutMs ? tHttpRequest.iTimeoutMs : 30000u;
+    tConnectConfig.iRecvLimit = 1024u * 1024u;
+    if ( tHttpRequest.tURL.bHttps ) {
+        tTlsConfig.sHostName = tHttpRequest.tURL.sHost;
+        tTlsConfig.bVerifyPeer = tHttpRequest.bVerifyPeer;
+        tConnectConfig.pTlsConfig = &tTlsConfig;
+    }
+
+retry_execute:
+    ++uAttempt;
+    iStatus = XRT_NET_ERROR;
+    bRetryable = false;
+    fDeadlineSec = 0.0;
+    memset(&tSyntheticHttpResponse, 0, sizeof(tSyntheticHttpResponse));
+
+    if ( !xllm__openai_build_http_request_bytes(&tHttpRequest, &tTransport.pRequestBytes, &tTransport.iRequestLen) ) {
+        goto fail;
+    }
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_DEBUG,
+        "xllm.openai_compat",
+        "request start: model=%s streaming=true live=true attempt=%u/%u body_bytes=%u",
+        sModel,
+        (unsigned)uAttempt,
+        (unsigned)uMaxAttempts,
+        (unsigned)strlen(sBody)
+    );
+    xllm__openai_trace_request(
+        pRuntime,
+        pProfile,
+        pRequest,
+        sModel,
+        true,
+        true,
+        uAttempt,
+        strlen(sBody)
+    );
+
+    tTransport.pEngine = pEngine;
+    tTransport.pMutex = xrtMutexCreate();
+    tTransport.pCond = xrtCondCreate();
+    if ( !tTransport.pMutex || !tTransport.pCond ) {
+        goto fail;
+    }
+
+    tTransport.pStream = xrtNetStreamCreate(pEngine, xllm__openai_live_stream_events(), &tTransport);
+    if ( !tTransport.pStream ) {
+        goto fail;
+    }
+
+    if ( tHttpRequest.iTimeoutMs > 0u ) {
+        fDeadlineSec = xrtTimer() + ((double)tHttpRequest.iTimeoutMs / 1000.0);
+    }
+
+    if ( xrtNetStreamConnect(tTransport.pStream, &tConnectConfig) != XRT_NET_OK ) {
+        xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream connect failed");
+        goto fail;
+    }
+
+    for ( ;; ) {
+        bool bClosed = false;
+        xnet_result iCloseReason = XRT_NET_OK;
+        int iSysErr = 0;
+        int iParseStatus;
+
+        if ( pOptions && pOptions->pCancelToken && xllm_cancel_token_is_cancelled(pOptions->pCancelToken) ) {
+            xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+            iStatus = XRT_NET_CANCELLED;
+            goto fail;
+        }
+
+        if ( fDeadlineSec > 0.0 && xrtTimer() >= fDeadlineSec ) {
+            xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "openai-compatible realtime stream timed out");
+            iStatus = XRT_NET_TIMEOUT;
+            goto fail;
+        }
+
+        if ( xllm__openai_live_transport_take_incoming(&tTransport, &sChunk, &iChunkLen, &bClosed, &iCloseReason, &iSysErr) ) {
+            if ( !xllm__json_builder_append_bytes(&tDecoder.tWire, sChunk, iChunkLen) ) {
+                xrtFree(sChunk);
+                goto fail;
+            }
+            xrtFree(sChunk);
+            sChunk = NULL;
+            iChunkLen = 0u;
+
+            iParseStatus = xllm__openai_live_try_parse_headers(&tDecoder, bClosed);
+            if ( iParseStatus == XRT_NET_ERROR ) {
+                xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream headers");
+                goto fail;
+            }
+            if ( iParseStatus == XRT_NET_OK ) {
+                iParseStatus = xllm__openai_live_process_body(&tDecoder, &tStream, bClosed);
+                if ( iParseStatus != XRT_NET_OK ) {
+                    if ( tStream.bCancelled ) {
+                        xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                        iStatus = XRT_NET_CANCELLED;
+                    } else {
+                        xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream body");
+                    }
+                    goto fail;
+                }
+            }
+        } else if ( iSysErr != 0 ) {
+            xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream failed");
+            goto fail;
+        } else if ( bClosed ) {
+            iParseStatus = xllm__openai_live_try_parse_headers(&tDecoder, true);
+            if ( iParseStatus == XRT_NET_ERROR ) {
+                xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream headers");
+                goto fail;
+            }
+            if ( iParseStatus == XRT_NET_OK ) {
+                iParseStatus = xllm__openai_live_process_body(&tDecoder, &tStream, true);
+                if ( iParseStatus != XRT_NET_OK ) {
+                    if ( tStream.bCancelled ) {
+                        xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                        iStatus = XRT_NET_CANCELLED;
+                    } else {
+                        xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream body");
+                    }
+                    goto fail;
+                }
+            }
+
+            if ( !tDecoder.bBodyComplete && iCloseReason != XRT_NET_CLOSED && iCloseReason != XRT_NET_OK ) {
+                xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream closed unexpectedly");
+                goto fail;
+            }
+        }
+
+        if ( tDecoder.bBodyComplete ) {
+            break;
+        }
+
+        if ( tTransport.pMutex && tTransport.pCond ) {
+            uint32 uWaitMs = 100u;
+
+            if ( fDeadlineSec > 0.0 ) {
+                double fRemainSec = fDeadlineSec - xrtTimer();
+                if ( fRemainSec <= 0.0 ) {
+                    xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "openai-compatible realtime stream timed out");
+                    iStatus = XRT_NET_TIMEOUT;
+                    goto fail;
+                }
+                uWaitMs = (uint32)(fRemainSec * 1000.0);
+                if ( uWaitMs == 0u ) {
+                    uWaitMs = 1u;
+                } else if ( uWaitMs > 100u ) {
+                    uWaitMs = 100u;
+                }
+            }
+
+            xrtMutexLock(tTransport.pMutex);
+            if ( tTransport.tIncoming.iLen == 0u && !tTransport.bClosed && tTransport.iSysErr == 0 ) {
+                if ( fDeadlineSec > 0.0 ) {
+                    (void)xrtCondWaitTimeout(tTransport.pCond, tTransport.pMutex, uWaitMs);
+                } else {
+                    xrtCondWait(tTransport.pCond, tTransport.pMutex);
+                }
+            }
+            xrtMutexUnlock(tTransport.pMutex);
+        }
+    }
+
+    tSyntheticHttpResponse.iStatusCode = tDecoder.uStatusCode;
+    if ( tDecoder.uStatusCode >= 400u ) {
+        tRoot = (tDecoder.tBody.pData && tDecoder.tBody.iLen > 0u)
+            ? xrtParseJSON((str)tDecoder.tBody.pData, tDecoder.tBody.iLen)
+            : NULL;
+        xllm__openai_fill_error_from_http(
+            pError,
+            &tSyntheticHttpResponse,
+            tRoot,
+            tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL
+        );
+        goto fail;
+    }
+
+    if ( !tDecoder.bTreatAsSse && tDecoder.tBody.pData && tDecoder.tBody.iLen > 0u ) {
+        tDecoder.bTreatAsSse = xllm__buffer_starts_with_sse_data(tDecoder.tBody.pData, tDecoder.tBody.iLen);
+    }
+
+    if ( tDecoder.bTreatAsSse ) {
+        if ( tStream.iParsedBytes < tDecoder.tBody.iLen ) {
+            size_t iRemain = tDecoder.tBody.iLen - tStream.iParsedBytes;
+            if ( xllm__openai_stream_process_event_block(&tStream, tDecoder.tBody.pData + tStream.iParsedBytes, iRemain) != XRT_NET_OK ) {
+                if ( pError && pError->eCode == XLLM_ERROR_NONE && tStream.bCancelled ) {
+                    xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                }
+                iStatus = tStream.bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+                goto fail;
+            }
+            tStream.iParsedBytes = tDecoder.tBody.iLen;
+        }
+
+        if ( xllm__openai_stream_finalize_response(&tStream) != XRT_NET_OK ) {
+            if ( pError && pError->eCode == XLLM_ERROR_NONE && tStream.bCancelled ) {
+                xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+            }
+            iStatus = tStream.bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+            goto fail;
+        }
+
+        pResponse = tStream.pResponse;
+        tStream.pResponse = NULL;
+        if ( !pResponse ) {
+            xllm__error_set(pError, XLLM_ERROR_PARSE, "openai-compatible stream did not produce a response");
+            goto fail;
+        }
+
+        *ppResponse = pResponse;
+        pResponse = NULL;
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_INFO,
+            "xllm.openai_compat",
+            "response complete: model=%s streaming=true live=true attempt=%u status=%s outputs=%u",
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            (unsigned)uAttempt,
+            xllm__openai_response_status_name((*ppResponse)->eStatus),
+            (unsigned)(*ppResponse)->iOutputCount
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            *ppResponse,
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            &tSyntheticHttpResponse,
+            tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL,
+            NULL,
+            XRT_NET_OK,
+            uAttempt,
+            false,
+            true,
+            true
+        );
+        iStatus = XRT_NET_OK;
+        goto fail;
+    }
+
+    if ( pOptions && pOptions->eStreamMode == XLLM_STREAM_REQUIRE ) {
+        xllm__error_set(pError, XLLM_ERROR_UNSUPPORTED_CAPABILITY, "openai-compatible upstream did not return an SSE stream");
+        goto fail;
+    }
+
+    if ( !tDecoder.tBody.pData || tDecoder.tBody.iLen == 0u ) {
+        xllm__error_set(pError, XLLM_ERROR_PARSE, "openai-compatible realtime stream response body is empty");
+        goto fail;
+    }
+
+    tRoot = xrtParseJSON((str)tDecoder.tBody.pData, tDecoder.tBody.iLen);
+    if ( !tRoot ) {
+        xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible streaming fallback response");
+        goto fail;
+    }
+    if ( xllm__openai_build_response(pProfile, pRequest, pOptions, tRoot, &pResponse, pError) != XRT_NET_OK ) {
+        goto fail;
+    }
+    tRoot = NULL;
+    if ( xllm__openai_emit_synthetic_events(pResponse, pOptions) != XRT_NET_OK ) {
+        if ( pError && pError->eCode == XLLM_ERROR_NONE ) {
+            xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+        }
+        iStatus = XRT_NET_CANCELLED;
+        goto fail;
+    }
+
+    *ppResponse = pResponse;
+    pResponse = NULL;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_INFO,
+        "xllm.openai_compat",
+        "response fallback complete: model=%s streaming=true live=true attempt=%u status=%s outputs=%u",
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        (unsigned)uAttempt,
+        xllm__openai_response_status_name((*ppResponse)->eStatus),
+        (unsigned)(*ppResponse)->iOutputCount
+    );
+    xllm__openai_trace_response(
+        pRuntime,
+        *ppResponse,
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        &tSyntheticHttpResponse,
+        tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL,
+        NULL,
+        XRT_NET_OK,
+        uAttempt,
+        false,
+        true,
+        true
+    );
+    iStatus = XRT_NET_OK;
+
+fail:
+    if ( iStatus != XRT_NET_OK ) {
+        int32 iTraceTransportStatus = tDecoder.uStatusCode > 0u ? XRT_NET_OK : (int32)iStatus;
+        int32 iHttpStatus = tSyntheticHttpResponse.iStatusCode > 0u
+            ? (int32)tSyntheticHttpResponse.iStatusCode
+            : (pError ? pError->iHttpStatus : 0);
+        bRetryable =
+            xllm__openai_error_is_retryable(pError ? pError->eCode : XLLM_ERROR_NONE) &&
+            !tStream.bStartEmitted &&
+            !tStream.bDone &&
+            tStream.uPayloadCount == 0u &&
+            tStream.pResponse == NULL;
+        if ( bRetryable && uAttempt < uMaxAttempts ) {
+            uint32 uDelayMs = xllm__openai_retry_delay_ms(pOptions, uAttempt);
+            xllm__openai_logf(
+                pRuntime,
+                XLLM_LOG_WARN,
+                "xllm.openai_compat",
+                "response failed: model=%s streaming=true live=true attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
+                sModel ? sModel : "",
+                (unsigned)uAttempt,
+                (unsigned)uMaxAttempts,
+                (int)iTraceTransportStatus,
+                (int)iHttpStatus,
+                (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+                (unsigned)uDelayMs
+            );
+            xllm__openai_trace_response(
+                pRuntime,
+                NULL,
+                sModel,
+                (tSyntheticHttpResponse.iStatusCode > 0u) ? &tSyntheticHttpResponse : NULL,
+                tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL,
+                pError,
+                iTraceTransportStatus,
+                uAttempt,
+                true,
+                true,
+                true
+            );
+            if ( sChunk ) {
+                xrtFree(sChunk);
+                sChunk = NULL;
+            }
+            iChunkLen = 0u;
+            if ( tTransport.pStream ) {
+                xrtNetStreamClose(tTransport.pStream, XNET_CLOSE_F_ABORT);
+            }
+            xllm__openai_live_decoder_reset(&tDecoder);
+            xllm__openai_live_decoder_init(&tDecoder);
+            xllm__openai_live_transport_reset(&tTransport);
+            xllm__openai_live_transport_init(&tTransport);
+            if ( pResponse ) {
+                xllm_response_free(pResponse);
+                pResponse = NULL;
+            }
+            xllm__openai_stream_reset_attempt_state(&tStream);
+            if ( tRoot ) {
+                xvoUnref(tRoot);
+                tRoot = NULL;
+            }
+            memset(&tSyntheticHttpResponse, 0, sizeof(tSyntheticHttpResponse));
+            xllm_error_reset(pError);
+            if ( pOptions && pOptions->pCancelToken && xllm_cancel_token_is_cancelled(pOptions->pCancelToken) ) {
+                xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                iStatus = XRT_NET_CANCELLED;
+            } else {
+                xllm__openai_retry_sleep(uDelayMs);
+                goto retry_execute;
+            }
+        }
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_WARN,
+            "xllm.openai_compat",
+            "response failed: model=%s streaming=true live=true attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
+            sModel ? sModel : "",
+            (unsigned)uAttempt,
+            (unsigned)uMaxAttempts,
+            (int)iTraceTransportStatus,
+            (int)iHttpStatus,
+            (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+            bRetryable ? "true" : "false"
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            NULL,
+            sModel,
+            (tSyntheticHttpResponse.iStatusCode > 0u) ? &tSyntheticHttpResponse : NULL,
+            tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL,
+            pError,
+            iTraceTransportStatus,
+            uAttempt,
+            bRetryable,
+            true,
+            true
+        );
+    }
+    if ( sChunk ) {
+        xrtFree(sChunk);
+    }
+    if ( tTransport.pStream ) {
+        xrtNetStreamClose(tTransport.pStream, XNET_CLOSE_F_ABORT);
+    }
+    if ( pResponse ) {
+        xllm_response_free(pResponse);
+    }
+    xllm__openai_stream_reset_attempt_state(&tStream);
+    if ( tRoot ) {
+        xvoUnref(tRoot);
+    }
+    xllm__openai_live_decoder_reset(&tDecoder);
+    xllm__openai_live_transport_reset(&tTransport);
+    if ( bOwnEngine && pEngine ) {
+        xrtNetEngineDestroy(pEngine);
+    }
+    if ( sBody ) {
+        xrtFree(sBody);
+    }
+    if ( sUrl ) {
+        xrtFree(sUrl);
+    }
+    xllm__effective_params_reset(&tEffectiveParams);
     xllm__json_builder_reset(&tBody);
     xrtHttpRequestUnit(&tHttpRequest);
     return iStatus;
@@ -3345,6 +4886,7 @@ static int32 xllm__openai_compat_chat(
 {
     xllm_runtime *pRuntime = (xllm_runtime *)pCtx;
     xllm__json_builder tBody;
+    xllm_effective_params tEffectiveParams;
     xhttprequest tHttpRequest;
     xhttpresponse *pHttpResponse = NULL;
     xllm_response *pResponse = NULL;
@@ -3354,8 +4896,11 @@ static int32 xllm__openai_compat_chat(
     const char *sRequestId = NULL;
     xnet_result iNetStatus = XRT_NET_ERROR;
     bool bMultimodal = false;
+    bool bRetryable = false;
     int iStatus = XRT_NET_ERROR;
     xvalue tRoot = NULL;
+    uint32 uAttempt = 0u;
+    uint32 uMaxAttempts = 1u;
 
     if ( !pProfile || !pRequest || !ppResponse ) {
         return XRT_NET_ERROR;
@@ -3363,11 +4908,18 @@ static int32 xllm__openai_compat_chat(
 
     *ppResponse = NULL;
     memset(&tBody, 0, sizeof(tBody));
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
     xrtHttpRequestInit(&tHttpRequest);
+    if ( pOptions && pOptions->uMaxRetries > 0u ) {
+        uMaxAttempts += pOptions->uMaxRetries;
+    }
 
     if ( pOptions &&
          (pOptions->eStreamMode == XLLM_STREAM_PREFER || pOptions->eStreamMode == XLLM_STREAM_REQUIRE) ) {
-        return xllm__openai_compat_chat_stream(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
+        if ( pOptions->pfnOnEvent ) {
+            return xllm__openai_compat_chat_stream_live(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
+        }
+        return xllm__openai_compat_chat_stream_buffered(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
     }
 
     sModel = xllm__openai_select_model(pProfile, pRequest, &bMultimodal);
@@ -3380,7 +4932,23 @@ static int32 xllm__openai_compat_chat(
         return XRT_NET_ERROR;
     }
 
-    if ( xllm__openai_build_chat_body(&tBody, pRequest, sModel, false, pError) != XRT_NET_OK ) goto fail;
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            XLLM_STREAM_OFF
+         ) != XRT_NET_OK ) goto fail;
+
+    if ( xllm__openai_build_chat_body(
+            &tBody,
+            pProfile,
+            pRequest,
+            &tEffectiveParams,
+            pOptions,
+            sModel,
+            false,
+            pError
+         ) != XRT_NET_OK ) goto fail;
 
     sBody = xllm__json_builder_detach(&tBody);
     if ( !sBody ) goto fail;
@@ -3396,6 +4964,29 @@ static int32 xllm__openai_compat_chat(
     if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
     if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
     xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+
+retry_execute:
+    ++uAttempt;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_DEBUG,
+        "xllm.openai_compat",
+        "request start: model=%s streaming=false live=false attempt=%u/%u body_bytes=%u",
+        sModel,
+        (unsigned)uAttempt,
+        (unsigned)uMaxAttempts,
+        (unsigned)strlen(sBody)
+    );
+    xllm__openai_trace_request(
+        pRuntime,
+        pProfile,
+        pRequest,
+        sModel,
+        false,
+        false,
+        uAttempt,
+        strlen(sBody)
+    );
 
     pHttpResponse = xrtHttpExecuteSync(NULL, &tHttpRequest, &iNetStatus);
     if ( !pHttpResponse ) {
@@ -3447,9 +5038,119 @@ static int32 xllm__openai_compat_chat(
 
     *ppResponse = pResponse;
     pResponse = NULL;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_INFO,
+        "xllm.openai_compat",
+        "response complete: model=%s streaming=false live=false attempt=%u status=%s outputs=%u",
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        (unsigned)uAttempt,
+        xllm__openai_response_status_name((*ppResponse)->eStatus),
+        (unsigned)(*ppResponse)->iOutputCount
+    );
+    xllm__openai_trace_response(
+        pRuntime,
+        *ppResponse,
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        pHttpResponse,
+        sRequestId,
+        NULL,
+        XRT_NET_OK,
+        uAttempt,
+        false,
+        false,
+        false
+    );
     iStatus = XRT_NET_OK;
 
 fail:
+    if ( iStatus != XRT_NET_OK ) {
+        int32 iTraceTransportStatus = pHttpResponse ? XRT_NET_OK : (iNetStatus != XRT_NET_OK ? (int32)iNetStatus : (int32)iStatus);
+        int32 iHttpStatus = pHttpResponse ? (int32)pHttpResponse->iStatusCode : (pError ? pError->iHttpStatus : 0);
+        bRetryable = xllm__openai_error_is_retryable(pError ? pError->eCode : XLLM_ERROR_NONE);
+        if ( bRetryable && uAttempt < uMaxAttempts ) {
+            uint32 uDelayMs = xllm__openai_retry_delay_ms(pOptions, uAttempt);
+            xllm__openai_logf(
+                pRuntime,
+                XLLM_LOG_WARN,
+                "xllm.openai_compat",
+                "response failed: model=%s streaming=false live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
+                sModel ? sModel : "",
+                (unsigned)uAttempt,
+                (unsigned)uMaxAttempts,
+                (int)iTraceTransportStatus,
+                (int)iHttpStatus,
+                (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+                (unsigned)uDelayMs
+            );
+            xllm__openai_trace_response(
+                pRuntime,
+                NULL,
+                sModel,
+                pHttpResponse,
+                sRequestId,
+                pError,
+                iTraceTransportStatus,
+                uAttempt,
+                true,
+                false,
+                false
+            );
+            if ( tRoot ) {
+                xvoUnref(tRoot);
+                tRoot = NULL;
+            }
+            if ( pResponse ) {
+                xllm_response_free(pResponse);
+                pResponse = NULL;
+            }
+            if ( pHttpResponse ) {
+                xrtHttpResponseDestroy(pHttpResponse);
+                pHttpResponse = NULL;
+            }
+            sRequestId = NULL;
+            iNetStatus = XRT_NET_ERROR;
+            iStatus = XRT_NET_ERROR;
+            if ( pError ) {
+                xllm_error_reset(pError);
+            }
+            if ( pOptions && pOptions->pCancelToken && xllm_cancel_token_is_cancelled(pOptions->pCancelToken) ) {
+                if ( pError ) {
+                    xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible request cancelled");
+                }
+                iStatus = XRT_NET_CANCELLED;
+            } else {
+                xllm__openai_retry_sleep(uDelayMs);
+                goto retry_execute;
+            }
+        }
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_WARN,
+            "xllm.openai_compat",
+            "response failed: model=%s streaming=false live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
+            sModel ? sModel : "",
+            (unsigned)uAttempt,
+            (unsigned)uMaxAttempts,
+            (int)iTraceTransportStatus,
+            (int)iHttpStatus,
+            (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+            bRetryable ? "true" : "false"
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            NULL,
+            sModel,
+            pHttpResponse,
+            sRequestId,
+            pError,
+            iTraceTransportStatus,
+            uAttempt,
+            bRetryable,
+            false,
+            false
+        );
+    }
     if ( tRoot ) {
         xvoUnref(tRoot);
     }
@@ -3465,6 +5166,7 @@ fail:
     if ( sUrl ) {
         xrtFree(sUrl);
     }
+    xllm__effective_params_reset(&tEffectiveParams);
     xllm__json_builder_reset(&tBody);
     xrtHttpRequestUnit(&tHttpRequest);
     return iStatus;

@@ -52,6 +52,737 @@ static bool xllm__request_requires_multimodal(const xllm_request *pRequest)
     return false;
 }
 
+static const xllm_model_binding *xllm__select_request_binding(
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    bool bNeedsMultimodal,
+    const char **psSelectedModel
+);
+
+static void xllm__generation_params_clear_stops(xllm_generation_params *pParams)
+{
+    size_t i;
+
+    if ( !pParams || !pParams->psStop ) {
+        return;
+    }
+
+    for ( i = 0; i < pParams->iStopCount; ++i ) {
+        xllm__free_cstr((char **)&pParams->psStop[i]);
+    }
+
+    xrtFree((void *)pParams->psStop);
+    pParams->psStop = NULL;
+    pParams->iStopCount = 0u;
+}
+
+static int xllm__generation_params_copy_stops(
+    xllm_generation_params *pParams,
+    const char **psStop,
+    size_t iStopCount
+)
+{
+    const char **psNewStops;
+    size_t i;
+
+    if ( !pParams ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm__generation_params_clear_stops(pParams);
+    if ( !psStop || iStopCount == 0u ) {
+        return XRT_NET_OK;
+    }
+
+    psNewStops = (const char **)xrtCalloc(iStopCount, sizeof(char *));
+    if ( !psNewStops ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < iStopCount; ++i ) {
+        psNewStops[i] = xllm__dup_cstr(psStop[i]);
+        if ( !psNewStops[i] ) {
+            size_t j;
+            for ( j = 0; j < i; ++j ) {
+                xllm__free_cstr((char **)&psNewStops[j]);
+            }
+            xrtFree((void *)psNewStops);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    pParams->psStop = psNewStops;
+    pParams->iStopCount = iStopCount;
+    return XRT_NET_OK;
+}
+
+static int xllm__merge_generation_params(
+    xllm_generation_params *pOut,
+    const xllm_generation_params *pDefaults,
+    const xllm_generation_params *pOverride
+)
+{
+    if ( !pOut || !pDefaults || !pOverride ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    if ( xllm__generation_params_clone(pOut, pDefaults) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pOverride->tTemperature.bSet ) {
+        pOut->tTemperature = pOverride->tTemperature;
+    }
+    if ( pOverride->tTopP.bSet ) {
+        pOut->tTopP = pOverride->tTopP;
+    }
+    if ( pOverride->tMaxOutputTokens.bSet ) {
+        pOut->tMaxOutputTokens = pOverride->tMaxOutputTokens;
+    }
+    if ( pOverride->tSeed.bSet ) {
+        pOut->tSeed = pOverride->tSeed;
+    }
+    if ( pOverride->iStopCount > 0u &&
+         xllm__generation_params_copy_stops(pOut, pOverride->psStop, pOverride->iStopCount) != XRT_NET_OK ) {
+        xllm__generation_params_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__merge_reasoning_options(
+    xllm_reasoning_options *pOut,
+    const xllm_reasoning_options *pDefaults,
+    const xllm_reasoning_options *pOverride
+)
+{
+    if ( !pOut || !pDefaults || !pOverride ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    if ( xllm__reasoning_options_clone(pOut, pDefaults) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pOverride->tEnabled.bSet ) {
+        pOut->tEnabled = pOverride->tEnabled;
+    }
+    if ( pOverride->eLevel != XLLM_REASONING_DEFAULT ) {
+        pOut->eLevel = pOverride->eLevel;
+    }
+    if ( pOverride->tBudgetTokens.bSet ) {
+        pOut->tBudgetTokens = pOverride->tBudgetTokens;
+    }
+    if ( pOverride->tExposeThinking.bSet ) {
+        pOut->tExposeThinking = pOverride->tExposeThinking;
+    }
+    if ( pOverride->tVendorExtra ) {
+        xllm__xvalue_release(&pOut->tVendorExtra);
+        pOut->tVendorExtra = pOverride->tVendorExtra;
+        xllm__xvalue_addref(pOut->tVendorExtra);
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__merge_response_format(
+    xllm_response_format *pOut,
+    const xllm_response_format *pDefaults,
+    const xllm_response_format *pOverride
+)
+{
+    bool bHasOverride;
+
+    if ( !pOut || !pDefaults || !pOverride ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    if ( xllm__response_format_clone(pOut, pDefaults) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    bHasOverride = (pOverride->eKind != XLLM_RESPONSE_TEXT) ||
+                   (pOverride->sSchemaName != NULL) ||
+                   (pOverride->tJsonSchema != NULL) ||
+                   (pOverride->tVendorExtra != NULL);
+    if ( !bHasOverride ) {
+        return XRT_NET_OK;
+    }
+
+    xllm__response_format_reset(pOut);
+    if ( xllm__response_format_clone(pOut, pOverride) != XRT_NET_OK ) {
+        xllm__response_format_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static void xllm__apply_f64_rule(xllm_opt_f64 *pValue, const xllm_float_rule *pRule)
+{
+    if ( !pValue || !pRule ) {
+        return;
+    }
+
+    switch ( pRule->eKind ) {
+        case XLLM_PARAM_RULE_UNSUPPORTED:
+            memset(pValue, 0, sizeof(*pValue));
+            break;
+        case XLLM_PARAM_RULE_FIXED:
+            pValue->bSet = true;
+            pValue->fValue = pRule->fFixed;
+            break;
+        case XLLM_PARAM_RULE_RANGE:
+            if ( pValue->bSet ) {
+                if ( pValue->fValue < pRule->fMin ) {
+                    pValue->fValue = pRule->fMin;
+                }
+                if ( pValue->fValue > pRule->fMax ) {
+                    pValue->fValue = pRule->fMax;
+                }
+            }
+            break;
+        case XLLM_PARAM_RULE_PASSTHROUGH:
+        case XLLM_PARAM_RULE_UNSPECIFIED:
+        default:
+            break;
+    }
+}
+
+static void xllm__apply_u32_rule(xllm_opt_u32 *pValue, const xllm_u32_rule *pRule)
+{
+    if ( !pValue || !pRule ) {
+        return;
+    }
+
+    switch ( pRule->eKind ) {
+        case XLLM_PARAM_RULE_UNSUPPORTED:
+            memset(pValue, 0, sizeof(*pValue));
+            break;
+        case XLLM_PARAM_RULE_FIXED:
+            pValue->bSet = true;
+            pValue->iValue = pRule->uFixed;
+            break;
+        case XLLM_PARAM_RULE_RANGE:
+            if ( pValue->bSet ) {
+                if ( pValue->iValue < pRule->uMin ) {
+                    pValue->iValue = pRule->uMin;
+                }
+                if ( pValue->iValue > pRule->uMax ) {
+                    pValue->iValue = pRule->uMax;
+                }
+            }
+            break;
+        case XLLM_PARAM_RULE_PASSTHROUGH:
+        case XLLM_PARAM_RULE_UNSPECIFIED:
+        default:
+            break;
+    }
+}
+
+static void xllm__apply_generation_param_rules(
+    xllm_generation_params *pGeneration,
+    const xllm_model_binding *pBinding
+)
+{
+    if ( !pGeneration || !pBinding ) {
+        return;
+    }
+
+    xllm__apply_f64_rule(&pGeneration->tTemperature, &pBinding->tCaps.tTemperatureRule);
+    xllm__apply_f64_rule(&pGeneration->tTopP, &pBinding->tCaps.tTopPRule);
+    xllm__apply_u32_rule(&pGeneration->tMaxOutputTokens, &pBinding->tCaps.tMaxOutputTokensRule);
+}
+
+static int xllm__resolve_effective_params(
+    xllm_effective_params *pOut,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    xllm_stream_mode eStreamMode
+)
+{
+    const xllm_model_binding *pBinding;
+    bool bNeedsMultimodal;
+
+    if ( !pOut || !pProfile || !pRequest ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    if ( xllm__merge_generation_params(&pOut->tGeneration, &pProfile->tDefaults.tGeneration, &pRequest->tGeneration) != XRT_NET_OK ) {
+        xllm__effective_params_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__merge_reasoning_options(&pOut->tReasoning, &pProfile->tDefaults.tReasoning, &pRequest->tReasoning) != XRT_NET_OK ) {
+        xllm__effective_params_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__merge_response_format(&pOut->tResponseFormat, &pProfile->tDefaults.tResponseFormat, &pRequest->tResponseFormat) != XRT_NET_OK ) {
+        xllm__effective_params_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    bNeedsMultimodal = xllm__request_requires_multimodal(pRequest);
+    pBinding = xllm__select_request_binding(pProfile, pRequest, bNeedsMultimodal, NULL);
+    xllm__apply_generation_param_rules(&pOut->tGeneration, pBinding);
+    pOut->eStreamMode = eStreamMode;
+    return XRT_NET_OK;
+}
+
+static bool xllm__binding_has_known_caps(const xllm_model_binding *pBinding)
+{
+    const xllm_model_caps *pCaps;
+
+    if ( !pBinding ) {
+        return false;
+    }
+
+    if ( pBinding->eCapMode == XLLM_CAP_MODE_EXACT ) {
+        return true;
+    }
+
+    pCaps = &pBinding->tCaps;
+    return pCaps->uFlags != 0u ||
+           pCaps->iSupportedMimeTypeCount != 0u ||
+           pCaps->uMaxPartsPerMessage != 0u ||
+           pCaps->uMaxImages != 0u ||
+           pCaps->uMaxFiles != 0u ||
+           pCaps->uMaxPartBytes != 0u ||
+           pCaps->tTemperatureRule.eKind != XLLM_PARAM_RULE_UNSPECIFIED ||
+           pCaps->tTopPRule.eKind != XLLM_PARAM_RULE_UNSPECIFIED ||
+           pCaps->tMaxOutputTokensRule.eKind != XLLM_PARAM_RULE_UNSPECIFIED;
+}
+
+static bool xllm__binding_supports_flag(const xllm_model_binding *pBinding, xllm_capability_flags uFlag)
+{
+    if ( !pBinding || !uFlag ) {
+        return true;
+    }
+
+    if ( !xllm__binding_has_known_caps(pBinding) ) {
+        return true;
+    }
+
+    return (pBinding->tCaps.uFlags & uFlag) != 0u;
+}
+
+static bool xllm__binding_supports_any_flag(const xllm_model_binding *pBinding, xllm_capability_flags uFlags)
+{
+    if ( !pBinding || !uFlags ) {
+        return true;
+    }
+
+    if ( !xllm__binding_has_known_caps(pBinding) ) {
+        return true;
+    }
+
+    return (pBinding->tCaps.uFlags & uFlags) != 0u;
+}
+
+static const xllm_model_binding *xllm__select_request_binding(
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    bool bNeedsMultimodal,
+    const char **psSelectedModel
+)
+{
+    const xllm_model_binding *pBinding = NULL;
+
+    if ( psSelectedModel ) {
+        *psSelectedModel = NULL;
+    }
+
+    if ( !pProfile || !pRequest ) {
+        return NULL;
+    }
+
+    switch ( pRequest->eSlot ) {
+        case XLLM_SLOT_MULTIMODAL:
+            pBinding = &pProfile->tModels.tMultimodal;
+            break;
+        case XLLM_SLOT_TEXT:
+            pBinding = pProfile->tModels.tText.sModelId ? &pProfile->tModels.tText : &pProfile->tModels.tMultimodal;
+            break;
+        case XLLM_SLOT_AUTO:
+        default:
+            if ( bNeedsMultimodal ) {
+                pBinding = &pProfile->tModels.tMultimodal;
+            } else {
+                pBinding = pProfile->tModels.tText.sModelId ? &pProfile->tModels.tText : &pProfile->tModels.tMultimodal;
+            }
+            break;
+    }
+
+    if ( psSelectedModel && pBinding ) {
+        *psSelectedModel = pBinding->sModelId;
+    }
+
+    return pBinding;
+}
+
+static void xllm__validation_error_detail(
+    xllm_error *pError,
+    xllm_error_code eCode,
+    const char *sMessage,
+    const char *sSelectedModel,
+    int32 iMessageIndex,
+    int32 iPartIndex,
+    xllm_capability_flags uRequiredCapability,
+    const char *sMimeType
+)
+{
+    xllm__error_set(pError, eCode, sMessage);
+    if ( !pError ) {
+        return;
+    }
+
+    pError->iMessageIndex = iMessageIndex;
+    pError->iPartIndex = iPartIndex;
+    pError->uRequiredCapability = uRequiredCapability;
+    if ( sSelectedModel ) {
+        pError->sSelectedModel = xllm__dup_cstr(sSelectedModel);
+    }
+    if ( sMimeType ) {
+        pError->sMimeType = xllm__dup_cstr(sMimeType);
+    }
+}
+
+static bool xllm__mime_matches_pattern(const char *sMimeType, const char *sPattern)
+{
+    const char *sMimeSlash;
+    const char *sPatternSlash;
+    size_t iMimeTypeLen;
+    size_t iPatternTypeLen;
+
+    if ( !sMimeType || !sPattern ) {
+        return false;
+    }
+
+    if ( strcmp(sMimeType, sPattern) == 0 ) {
+        return true;
+    }
+
+    sMimeSlash = strchr(sMimeType, '/');
+    sPatternSlash = strchr(sPattern, '/');
+    if ( !sMimeSlash || !sPatternSlash ) {
+        return false;
+    }
+
+    iMimeTypeLen = (size_t)(sMimeSlash - sMimeType);
+    iPatternTypeLen = (size_t)(sPatternSlash - sPattern);
+    if ( iPatternTypeLen == 1u &&
+         sPattern[0] == '*' &&
+         strcmp(sPatternSlash + 1, "*") == 0 ) {
+        return true;
+    }
+
+    if ( strcmp(sPatternSlash + 1, "*") == 0 &&
+         iMimeTypeLen == iPatternTypeLen &&
+         strncmp(sMimeType, sPattern, iMimeTypeLen) == 0 ) {
+        return true;
+    }
+
+    return false;
+}
+
+static bool xllm__mime_is_supported(const xllm_model_binding *pBinding, const char *sMimeType)
+{
+    size_t i;
+
+    if ( !pBinding || !sMimeType || !sMimeType[0] ) {
+        return true;
+    }
+
+    if ( pBinding->tCaps.iSupportedMimeTypeCount == 0u ) {
+        return true;
+    }
+
+    for ( i = 0; i < pBinding->tCaps.iSupportedMimeTypeCount; ++i ) {
+        const char *sPattern = pBinding->tCaps.psSupportedMimeTypes[i];
+        if ( sPattern && xllm__mime_matches_pattern(sMimeType, sPattern) ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool xllm__tool_policy_matches_name(const xllm_request *pRequest, const char *sToolName)
+{
+    size_t i;
+
+    if ( !pRequest || !sToolName || !sToolName[0] ) {
+        return false;
+    }
+
+    for ( i = 0; i < pRequest->iToolCount; ++i ) {
+        const xllm_tool_def *pTool = &pRequest->pTools[i];
+        if ( (pTool->sWireName && strcmp(pTool->sWireName, sToolName) == 0) ||
+             (pTool->sToolId && strcmp(pTool->sToolId, sToolName) == 0) ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool xllm__reasoning_requested(const xllm_reasoning_options *pReasoning)
+{
+    if ( !pReasoning ) {
+        return false;
+    }
+
+    return (pReasoning->tEnabled.bSet && pReasoning->tEnabled.bValue) ||
+           pReasoning->eLevel != XLLM_REASONING_DEFAULT ||
+           pReasoning->tBudgetTokens.bSet;
+}
+
+static uint64 xllm__part_payload_size(const xllm_content_part *pPart)
+{
+    if ( !pPart ) {
+        return 0u;
+    }
+
+    if ( pPart->eKind == XLLM_PART_JSON ) {
+        return 0u;
+    }
+
+    switch ( pPart->as.tSource.eKind ) {
+        case XLLM_SOURCE_INLINE_TEXT:
+            return pPart->as.tSource.as.sText ? (uint64)strlen(pPart->as.tSource.as.sText) : 0u;
+        case XLLM_SOURCE_INLINE_BYTES:
+            return (uint64)pPart->as.tSource.as.tBytes.iSize;
+        case XLLM_SOURCE_URL:
+            return pPart->as.tSource.as.sUrl ? (uint64)strlen(pPart->as.tSource.as.sUrl) : 0u;
+        case XLLM_SOURCE_PROVIDER_FILE_ID:
+            return pPart->as.tSource.as.sFileId ? (uint64)strlen(pPart->as.tSource.as.sFileId) : 0u;
+        default:
+            return 0u;
+    }
+}
+
+static bool xllm__part_source_is_valid(const xllm_content_part *pPart)
+{
+    if ( !pPart ) {
+        return false;
+    }
+
+    if ( pPart->eKind == XLLM_PART_JSON ) {
+        return true;
+    }
+
+    switch ( pPart->eKind ) {
+        case XLLM_PART_TEXT:
+            return pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT &&
+                   pPart->as.tSource.as.sText != NULL;
+        case XLLM_PART_IMAGE:
+        case XLLM_PART_FILE:
+        case XLLM_PART_AUDIO:
+        case XLLM_PART_VIDEO:
+            switch ( pPart->as.tSource.eKind ) {
+                case XLLM_SOURCE_INLINE_BYTES:
+                    return pPart->as.tSource.as.tBytes.pData != NULL &&
+                           pPart->as.tSource.as.tBytes.iSize > 0u;
+                case XLLM_SOURCE_URL:
+                    return pPart->as.tSource.as.sUrl != NULL;
+                case XLLM_SOURCE_PROVIDER_FILE_ID:
+                    return pPart->as.tSource.as.sFileId != NULL;
+                default:
+                    return false;
+            }
+        default:
+            return false;
+    }
+}
+
+static int xllm__validate_message_against_binding(
+    const xllm_message *pMessage,
+    int32 iMessageIndex,
+    const xllm_model_binding *pBinding,
+    const char *sSelectedModel,
+    uint32 *puImageCount,
+    uint32 *puFileCount,
+    xllm_error *pError
+)
+{
+    size_t i;
+
+    if ( !pMessage ) {
+        return XRT_NET_OK;
+    }
+
+    if ( pBinding && pBinding->tCaps.uMaxPartsPerMessage != 0u &&
+         pMessage->iPartCount > pBinding->tCaps.uMaxPartsPerMessage ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_TOO_MANY_INPUT_PARTS,
+            "message exceeds model max parts per message",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->eRole == XLLM_ROLE_TOOL && !pMessage->sToolCallId ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "tool message is missing tool_call_id",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->iToolCallCount != 0u && pMessage->eRole != XLLM_ROLE_ASSISTANT ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "tool calls are only allowed on assistant messages",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->eRole == XLLM_ROLE_TOOL &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_TOOL_RESULT_IN) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support tool result input",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            XLLM_CAP_TOOL_RESULT_IN,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->iToolCallCount != 0u &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_TOOL_CALL_OUT) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support tool call messages",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            XLLM_CAP_TOOL_CALL_OUT,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < pMessage->iPartCount; ++i ) {
+        const xllm_content_part *pPart = &pMessage->pParts[i];
+        xllm_capability_flags uRequiredCapability = 0u;
+        uint64 uPayloadSize;
+
+        if ( !xllm__part_source_is_valid(pPart) ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_INVALID_REQUEST,
+                "content part source is invalid",
+                sSelectedModel,
+                iMessageIndex,
+                (int32)i,
+                0u,
+                pPart->eKind == XLLM_PART_JSON ? NULL : pPart->as.tSource.sMimeType
+            );
+            return XRT_NET_ERROR;
+        }
+
+        switch ( pPart->eKind ) {
+            case XLLM_PART_IMAGE:
+                uRequiredCapability = XLLM_CAP_IMAGE_IN;
+                if ( puImageCount ) {
+                    ++(*puImageCount);
+                }
+                break;
+            case XLLM_PART_FILE:
+                uRequiredCapability = XLLM_CAP_FILE_IN;
+                if ( puFileCount ) {
+                    ++(*puFileCount);
+                }
+                break;
+            case XLLM_PART_AUDIO:
+                uRequiredCapability = XLLM_CAP_AUDIO_IN;
+                break;
+            case XLLM_PART_VIDEO:
+                uRequiredCapability = XLLM_CAP_VIDEO_IN;
+                break;
+            case XLLM_PART_TEXT:
+            case XLLM_PART_JSON:
+            default:
+                break;
+        }
+
+        if ( uRequiredCapability != 0u &&
+             !xllm__binding_supports_flag(pBinding, uRequiredCapability) ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
+                "selected model does not support this input type",
+                sSelectedModel,
+                iMessageIndex,
+                (int32)i,
+                uRequiredCapability,
+                pPart->as.tSource.sMimeType
+            );
+            return XRT_NET_ERROR;
+        }
+
+        if ( pPart->eKind != XLLM_PART_TEXT &&
+             pPart->eKind != XLLM_PART_JSON &&
+             !xllm__mime_is_supported(pBinding, pPart->as.tSource.sMimeType) ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_UNSUPPORTED_MIME_TYPE,
+                "mime type is not supported by the selected model",
+                sSelectedModel,
+                iMessageIndex,
+                (int32)i,
+                uRequiredCapability,
+                pPart->as.tSource.sMimeType
+            );
+            return XRT_NET_ERROR;
+        }
+
+        uPayloadSize = xllm__part_payload_size(pPart);
+        if ( pBinding && pBinding->tCaps.uMaxPartBytes != 0u &&
+             uPayloadSize > pBinding->tCaps.uMaxPartBytes ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_INPUT_TOO_LARGE,
+                "content part exceeds model size limit",
+                sSelectedModel,
+                iMessageIndex,
+                (int32)i,
+                uRequiredCapability,
+                pPart->eKind == XLLM_PART_JSON ? NULL : pPart->as.tSource.sMimeType
+            );
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
 static uint32 xllm__estimate_text_tokens(const char *sText)
 {
     size_t iLen;
@@ -225,13 +956,18 @@ XLLM_API int xllm_validate_request(
 {
     const xllm_profile *pProfile;
     const xllm_adapter *pAdapter;
+    const xllm_model_binding *pBinding;
+    const char *sSelectedModel = NULL;
     bool bNeedsMultimodal;
-
-    (void)pOptions;
+    uint32 uImageCount = 0u;
+    uint32 uFileCount = 0u;
+    xllm_effective_params tEffectiveParams;
+    size_t i;
 
     if ( pError ) {
         xllm_error_reset(pError);
     }
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
 
     if ( !pRuntime || !pRequest || !pRequest->sProfileId ) {
         xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "request or profile_id is missing");
@@ -271,6 +1007,240 @@ XLLM_API int xllm_validate_request(
         return XRT_NET_ERROR;
     }
 
+    if ( pRequest->eSlot == XLLM_SLOT_MULTIMODAL &&
+         (!pProfile->tModels.tMultimodal.sModelId || !pProfile->tModels.tMultimodal.sModelId[0]) ) {
+        xllm__error_set(pError, XLLM_ERROR_MISSING_MULTIMODAL_MODEL, "multimodal slot requires a multimodal model binding");
+        return XRT_NET_ERROR;
+    }
+
+    pBinding = xllm__select_request_binding(pProfile, pRequest, bNeedsMultimodal, &sSelectedModel);
+    if ( !pBinding || !sSelectedModel || !sSelectedModel[0] ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_MODEL_NOT_FOUND,
+            "request could not resolve a target model",
+            sSelectedModel,
+            -1,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__resolve_effective_params(
+        &tEffectiveParams,
+        pProfile,
+        pRequest,
+        pOptions ? pOptions->eStreamMode : XLLM_STREAM_AUTO
+    ) != XRT_NET_OK ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_INTERNAL,
+            "failed to resolve effective request parameters",
+            sSelectedModel,
+            -1,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pRequest->iToolCount != 0u &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_TOOL_CALL_OUT) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support tool calling",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_TOOL_CALL_OUT,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pRequest->tToolPolicy.eMode == XLLM_TOOL_CHOICE_REQUIRED && pRequest->iToolCount == 0u ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "tool_choice=required requires at least one tool",
+            sSelectedModel,
+            -1,
+            -1,
+            0u,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pRequest->tToolPolicy.eMode == XLLM_TOOL_CHOICE_NAMED ) {
+        if ( pRequest->iToolCount == 0u || !xllm__tool_policy_matches_name(pRequest, pRequest->tToolPolicy.sToolName) ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_INVALID_REQUEST,
+                "named tool choice does not match any registered tool",
+                sSelectedModel,
+                -1,
+                -1,
+                0u,
+                NULL
+            );
+            xllm__effective_params_reset(&tEffectiveParams);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    if ( pRequest->tToolPolicy.bAllowParallel && pRequest->iToolCount != 0u &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_PARALLEL_TOOL_CALL) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support parallel tool calling",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_PARALLEL_TOOL_CALL,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pOptions && pOptions->eStreamMode == XLLM_STREAM_REQUIRE &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_STREAM) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support streaming",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_STREAM,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT &&
+         !(pOptions && pOptions->bBestEffortStructuredOutput) &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_JSON_OUT) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support structured output",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_JSON_OUT,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__reasoning_requested(&tEffectiveParams.tReasoning) &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_REASONING_CONTROL) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support reasoning controls",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_REASONING_CONTROL,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( tEffectiveParams.tReasoning.tExposeThinking.bSet &&
+         tEffectiveParams.tReasoning.tExposeThinking.bValue &&
+         !xllm__binding_supports_any_flag(pBinding, XLLM_CAP_THINKING_SUMMARY_OUT | XLLM_CAP_THINKING_FULL_OUT) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not expose thinking output",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_THINKING_SUMMARY_OUT | XLLM_CAP_THINKING_FULL_OUT,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < pRequest->iMessageCount; ++i ) {
+        if ( xllm__validate_message_against_binding(
+            &pRequest->pMessages[i],
+            (int32)i,
+            pBinding,
+            sSelectedModel,
+            &uImageCount,
+            &uFileCount,
+            pError
+        ) != XRT_NET_OK ) {
+            xllm__effective_params_reset(&tEffectiveParams);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    for ( i = 0; i < pRequest->iContextBlockCount; ++i ) {
+        size_t j;
+        for ( j = 0; j < pRequest->pContextBlocks[i].iMessageCount; ++j ) {
+            if ( xllm__validate_message_against_binding(
+                &pRequest->pContextBlocks[i].pMessages[j],
+                (int32)j,
+                pBinding,
+                sSelectedModel,
+                &uImageCount,
+                &uFileCount,
+                pError
+            ) != XRT_NET_OK ) {
+                xllm__effective_params_reset(&tEffectiveParams);
+                return XRT_NET_ERROR;
+            }
+        }
+    }
+
+    if ( pBinding && pBinding->tCaps.uMaxImages != 0u && uImageCount > pBinding->tCaps.uMaxImages ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_TOO_MANY_INPUT_PARTS,
+            "image input count exceeds model limit",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_IMAGE_IN,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pBinding && pBinding->tCaps.uMaxFiles != 0u && uFileCount > pBinding->tCaps.uMaxFiles ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_TOO_MANY_INPUT_PARTS,
+            "file input count exceeds model limit",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_FILE_IN,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    xllm__effective_params_reset(&tEffectiveParams);
     return XRT_NET_OK;
 }
 
@@ -362,6 +1332,45 @@ XLLM_API int xllm_turn_set_system_mode(xllm_turn *pTurn, xllm_system_mode eMode)
     }
 
     pTurn->eSystemMode = eMode;
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_turn_set_stop_sequences(xllm_turn *pTurn, const char **psStop, size_t iStopCount)
+{
+    if ( !pTurn ) {
+        return XRT_NET_ERROR;
+    }
+
+    return xllm__generation_params_copy_stops(&pTurn->tGeneration, psStop, iStopCount);
+}
+
+XLLM_API int xllm_turn_set_json_schema_response(
+    xllm_turn *pTurn,
+    const char *sSchemaName,
+    xvalue tJsonSchema,
+    xvalue tVendorExtra
+)
+{
+    char *sSchemaNameCopy = NULL;
+
+    if ( !pTurn || !tJsonSchema ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( sSchemaName ) {
+        sSchemaNameCopy = xllm__dup_cstr(sSchemaName);
+        if ( !sSchemaNameCopy ) {
+            return XRT_NET_ERROR;
+        }
+    }
+
+    xllm__response_format_reset(&pTurn->tResponseFormat);
+    pTurn->tResponseFormat.eKind = XLLM_RESPONSE_JSON_SCHEMA;
+    pTurn->tResponseFormat.sSchemaName = sSchemaNameCopy;
+    pTurn->tResponseFormat.tJsonSchema = tJsonSchema;
+    pTurn->tResponseFormat.tVendorExtra = tVendorExtra;
+    xllm__xvalue_addref(pTurn->tResponseFormat.tJsonSchema);
+    xllm__xvalue_addref(pTurn->tResponseFormat.tVendorExtra);
     return XRT_NET_OK;
 }
 

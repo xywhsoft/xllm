@@ -21,7 +21,19 @@ typedef struct {
     SOCKET hListen;
     uint16 uPort;
     int iRequestCount;
+    int iFixedTemperatureCount;
+    int iUnexpectedTopPCount;
+    int iStopCount;
 } demo_server_state;
+
+typedef struct {
+    int iRequestTraceCount;
+    int iResponseTraceCount;
+} demo_trace_state;
+
+typedef struct {
+    int iOpenAILogCount;
+} demo_log_state;
 
 static uint32 demo_server_thread(ptr pParam)
 {
@@ -54,6 +66,15 @@ static uint32 demo_server_thread(ptr pParam)
         aBuffer[iRecv] = '\0';
         if ( strstr(aBuffer, "Authorization: Bearer test-key") != NULL ) {
             ++pState->iRequestCount;
+        }
+        if ( strstr(aBuffer, "\"temperature\":1") != NULL ) {
+            ++pState->iFixedTemperatureCount;
+        }
+        if ( strstr(aBuffer, "\"top_p\":") != NULL ) {
+            ++pState->iUnexpectedTopPCount;
+        }
+        if ( strstr(aBuffer, "\"stop\":\"<END>\"") != NULL ) {
+            ++pState->iStopCount;
         }
     }
 
@@ -102,6 +123,43 @@ static bool demo_on_event(const xllm_event *pEvent, void *pUserData)
     return true;
 }
 
+static void demo_trace_callback(void *pCtx, xllm_trace_kind eKind, const xvalue *pPayload)
+{
+    demo_trace_state *pState = (demo_trace_state *)pCtx;
+    const char *sPhase;
+    const char *sResponseStatus;
+
+    if ( !pState || !pPayload || !*pPayload ) {
+        return;
+    }
+
+    sPhase = (const char *)xvoTableGetText(*pPayload, (str)"phase", 0u);
+    if ( eKind == XLLM_TRACE_REQUEST && sPhase && strcmp(sPhase, "request") == 0 ) {
+        ++pState->iRequestTraceCount;
+    } else if ( eKind == XLLM_TRACE_RESPONSE && sPhase && strcmp(sPhase, "response") == 0 ) {
+        sResponseStatus = (const char *)xvoTableGetText(*pPayload, (str)"response_status", 0u);
+        if ( sResponseStatus && strcmp(sResponseStatus, "completed") == 0 ) {
+            ++pState->iResponseTraceCount;
+        }
+    }
+}
+
+static void demo_log_callback(void *pCtx, xllm_log_level eLevel, const char *sComponent, const char *sMessage)
+{
+    demo_log_state *pState = (demo_log_state *)pCtx;
+
+    (void)eLevel;
+    (void)sMessage;
+
+    if ( !pState || !sComponent ) {
+        return;
+    }
+
+    if ( strcmp(sComponent, "xllm.openai_compat") == 0 ) {
+        ++pState->iOpenAILogCount;
+    }
+}
+
 int main(void)
 {
 #if defined(_WIN32) || defined(_WIN64)
@@ -118,7 +176,10 @@ int main(void)
     xllm_create_options tCreate;
     xllm_turn tTurn;
     xllm_call_options tCall;
+    demo_trace_state tTrace;
+    demo_log_state tLog;
     char sBaseUrl[128];
+    const char *arrStop[1];
     const char *sText;
     int iEventCount = 0;
     int iStatus = 0;
@@ -133,6 +194,8 @@ int main(void)
     memset(&tServer, 0, sizeof(tServer));
     memset(&tAddr, 0, sizeof(tAddr));
     memset(&tCreate, 0, sizeof(tCreate));
+    memset(&tTrace, 0, sizeof(tTrace));
+    memset(&tLog, 0, sizeof(tLog));
 
     tServer.hListen = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if ( tServer.hListen == INVALID_SOCKET ) {
@@ -167,10 +230,18 @@ int main(void)
         fprintf(stderr, "create runtime failed\n");
         return 7;
     }
+    if ( xllm_runtime_set_trace_callback(pRuntime, demo_trace_callback, &tTrace) != XRT_NET_OK ) {
+        fprintf(stderr, "set trace callback failed\n");
+        return 8;
+    }
+    if ( xllm_runtime_set_log_callback(pRuntime, demo_log_callback, &tLog) != XRT_NET_OK ) {
+        fprintf(stderr, "set log callback failed\n");
+        return 9;
+    }
 
     if ( xllm_register_openai_compat_adapter(pRuntime) != XRT_NET_OK ) {
         fprintf(stderr, "register built-in adapter failed\n");
-        return 8;
+        return 10;
     }
 
     (void)snprintf(sBaseUrl, sizeof(sBaseUrl), "http://127.0.0.1:%u/v1", (unsigned)tServer.uPort);
@@ -182,9 +253,12 @@ int main(void)
     tProfile.tAuth.eKind = XLLM_AUTH_BEARER;
     tProfile.tAuth.sSecret = "test-key";
     tProfile.tModels.tText.sModelId = "gpt-mock";
+    tProfile.tModels.tText.tCaps.tTemperatureRule.eKind = XLLM_PARAM_RULE_FIXED;
+    tProfile.tModels.tText.tCaps.tTemperatureRule.fFixed = 1.0;
+    tProfile.tModels.tText.tCaps.tTopPRule.eKind = XLLM_PARAM_RULE_UNSUPPORTED;
     if ( xllm_register_profile(pRuntime, &tProfile) != XRT_NET_OK ) {
         fprintf(stderr, "register profile failed\n");
-        return 9;
+        return 11;
     }
 
     tCreate.sInitialProfileId = "openai-local";
@@ -192,13 +266,22 @@ int main(void)
     pLlm = xllm_create(pRuntime, &tCreate);
     if ( !pLlm ) {
         fprintf(stderr, "create llm failed\n");
-        return 10;
+        return 12;
     }
 
     xllm_turn_init(&tTurn);
     if ( xllm_turn_add_user_text(&tTurn, "hello openai") != XRT_NET_OK ) {
         fprintf(stderr, "turn add text failed\n");
-        return 11;
+        return 13;
+    }
+    tTurn.tGeneration.tTemperature.bSet = true;
+    tTurn.tGeneration.tTemperature.fValue = 0.2;
+    tTurn.tGeneration.tTopP.bSet = true;
+    tTurn.tGeneration.tTopP.fValue = 0.3;
+    arrStop[0] = "<END>";
+    if ( xllm_turn_set_stop_sequences(&tTurn, arrStop, 1u) != XRT_NET_OK ) {
+        fprintf(stderr, "turn set stop failed\n");
+        return 14;
     }
 
     xllm_call_options_init(&tCall);
@@ -208,7 +291,7 @@ int main(void)
     iStatus = xllm_send(pLlm, &tTurn, &tCall, &pResponse);
     if ( iStatus != XRT_NET_OK ) {
         fprintf(stderr, "send failed: %d\n", iStatus);
-        return 12;
+        return 15;
     }
 
     xrtThreadWait(hServerThread);
@@ -218,15 +301,39 @@ int main(void)
     sText = xllm_response_get_text(pResponse);
     if ( !sText || strcmp(sText, "echo: hello openai") != 0 ) {
         fprintf(stderr, "unexpected response text: %s\n", sText ? sText : "(null)");
-        return 13;
+        return 16;
     }
     if ( iEventCount < 5 ) {
         fprintf(stderr, "unexpected event count: %d\n", iEventCount);
-        return 14;
+        return 17;
     }
     if ( tServer.iRequestCount != 1 ) {
         fprintf(stderr, "unexpected http request count: %d\n", tServer.iRequestCount);
-        return 15;
+        return 18;
+    }
+    if ( tServer.iFixedTemperatureCount != 1 || tServer.iUnexpectedTopPCount != 0 || tServer.iStopCount != 1 ) {
+        fprintf(
+            stderr,
+            "unexpected normalized request body counters: temp=%d top_p=%d stop=%d\n",
+            tServer.iFixedTemperatureCount,
+            tServer.iUnexpectedTopPCount,
+            tServer.iStopCount
+        );
+        return 19;
+    }
+    if ( !pResponse->tEffectiveParams.tGeneration.tTemperature.bSet ||
+         pResponse->tEffectiveParams.tGeneration.tTemperature.fValue != 1.0 ||
+         pResponse->tEffectiveParams.tGeneration.tTopP.bSet ) {
+        fprintf(stderr, "unexpected effective params normalization result\n");
+        return 20;
+    }
+    if ( tTrace.iRequestTraceCount < 1 || tTrace.iResponseTraceCount < 1 ) {
+        fprintf(stderr, "unexpected trace counts: request=%d response=%d\n", tTrace.iRequestTraceCount, tTrace.iResponseTraceCount);
+        return 21;
+    }
+    if ( tLog.iOpenAILogCount < 2 ) {
+        fprintf(stderr, "unexpected openai log count: %d\n", tLog.iOpenAILogCount);
+        return 22;
     }
 
     printf("ok: %s\n", sText);

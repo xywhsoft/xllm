@@ -28,8 +28,15 @@ struct xllm {
 
 struct xllm_session {
     xllm_runtime *pRuntime;
+    xmutex pMutex;
     char *sProfileId;
     char *sSystemPrompt;
+    char *sSessionSummary;
+    xllm_message *pHistory;
+    size_t iHistoryCount;
+    size_t iHistoryCapacity;
+    uint32 uCommittedTurns;
+    uint32 uSummaryTurns;
     xllm_session_options tOptions;
 };
 
@@ -42,6 +49,11 @@ struct xllm_cancel_token {
 struct xllm_session_state {
     char *sProfileId;
     char *sSystemPrompt;
+    char *sSessionSummary;
+    xllm_message *pHistory;
+    size_t iHistoryCount;
+    uint32 uCommittedTurns;
+    uint32 uSummaryTurns;
     xvalue tVendorExtra;
 };
 
@@ -630,6 +642,19 @@ static int xllm__response_format_clone(xllm_response_format *pOut, const xllm_re
     return XRT_NET_OK;
 }
 
+static void xllm__effective_params_reset(xllm_effective_params *pParams)
+{
+    if ( !pParams ) {
+        return;
+    }
+
+    xllm__generation_params_reset(&pParams->tGeneration);
+    xllm__reasoning_options_reset(&pParams->tReasoning);
+    xllm__response_format_reset(&pParams->tResponseFormat);
+    xllm__xvalue_release(&pParams->tVendorExtra);
+    memset(pParams, 0, sizeof(*pParams));
+}
+
 static void xllm__request_release(xllm_request *pRequest)
 {
     if ( !pRequest ) {
@@ -703,6 +728,48 @@ static void xllm__turn_release(xllm_turn *pTurn)
     xllm__reasoning_options_reset(&pTurn->tReasoning);
     xllm__xvalue_release(&pTurn->tVendorExtra);
     memset(pTurn, 0, sizeof(*pTurn));
+}
+
+static int xllm__turn_clone(xllm_turn *pOut, const xllm_turn *pIn)
+{
+    if ( !pOut || !pIn ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    pOut->eSlot = pIn->eSlot;
+    pOut->eSystemMode = pIn->eSystemMode;
+    pOut->sSystemPrompt = xllm__dup_cstr(pIn->sSystemPrompt);
+    pOut->tToolPolicy = pIn->tToolPolicy;
+    pOut->tVendorExtra = pIn->tVendorExtra;
+    xllm__xvalue_addref(pOut->tVendorExtra);
+
+    if ( xllm__message_array_clone(&pOut->pMessages, &pOut->iMessageCount, pIn->pMessages, pIn->iMessageCount) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__context_block_array_clone(&pOut->pContextBlocks, &pOut->iContextBlockCount, pIn->pContextBlocks, pIn->iContextBlockCount) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__tool_def_array_clone(&pOut->pTools, &pOut->iToolCount, pIn->pTools, pIn->iToolCount) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__generation_params_clone(&pOut->tGeneration, &pIn->tGeneration) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__response_format_clone(&pOut->tResponseFormat, &pIn->tResponseFormat) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__reasoning_options_clone(&pOut->tReasoning, &pIn->tReasoning) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
 }
 
 static void xllm__tool_exec_result_release(xllm_tool_exec_result *pResult)

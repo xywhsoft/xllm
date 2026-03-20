@@ -30,6 +30,17 @@ typedef struct {
     int iEndCount;
 } demo_stream_event_state;
 
+typedef struct {
+    int iRequestTraceCount;
+    int iResponseTraceCount;
+    int iStreamPayloadTraceCount;
+    int iStreamFinalizeTraceCount;
+} demo_stream_trace_state;
+
+typedef struct {
+    int iOpenAILogCount;
+} demo_stream_log_state;
+
 static bool demo_send_all(SOCKET hSocket, const char *sData, size_t iLen)
 {
     size_t iSent = 0u;
@@ -164,6 +175,47 @@ static bool demo_stream_on_event(const xllm_event *pEvent, void *pUserData)
     return true;
 }
 
+static void demo_stream_trace_callback(void *pCtx, xllm_trace_kind eKind, const xvalue *pPayload)
+{
+    demo_stream_trace_state *pState = (demo_stream_trace_state *)pCtx;
+    const char *sPhase;
+    const char *sResponseStatus;
+
+    if ( !pState || !pPayload || !*pPayload ) {
+        return;
+    }
+
+    sPhase = (const char *)xvoTableGetText(*pPayload, (str)"phase", 0u);
+    if ( eKind == XLLM_TRACE_REQUEST && sPhase && strcmp(sPhase, "request") == 0 ) {
+        ++pState->iRequestTraceCount;
+    } else if ( eKind == XLLM_TRACE_RESPONSE && sPhase && strcmp(sPhase, "response") == 0 ) {
+        sResponseStatus = (const char *)xvoTableGetText(*pPayload, (str)"response_status", 0u);
+        if ( sResponseStatus && strcmp(sResponseStatus, "completed") == 0 ) {
+            ++pState->iResponseTraceCount;
+        }
+    } else if ( eKind == XLLM_TRACE_STREAM && sPhase && strcmp(sPhase, "payload") == 0 ) {
+        ++pState->iStreamPayloadTraceCount;
+    } else if ( eKind == XLLM_TRACE_STREAM && sPhase && strcmp(sPhase, "finalize") == 0 ) {
+        ++pState->iStreamFinalizeTraceCount;
+    }
+}
+
+static void demo_stream_log_callback(void *pCtx, xllm_log_level eLevel, const char *sComponent, const char *sMessage)
+{
+    demo_stream_log_state *pState = (demo_stream_log_state *)pCtx;
+
+    (void)eLevel;
+    (void)sMessage;
+
+    if ( !pState || !sComponent ) {
+        return;
+    }
+
+    if ( strcmp(sComponent, "xllm.openai_compat") == 0 ) {
+        ++pState->iOpenAILogCount;
+    }
+}
+
 int main(void)
 {
 #if defined(_WIN32) || defined(_WIN64)
@@ -171,6 +223,8 @@ int main(void)
 #endif
     demo_stream_server_state tServer;
     demo_stream_event_state tEvents;
+    demo_stream_trace_state tTrace;
+    demo_stream_log_state tLog;
     struct sockaddr_in tAddr;
     socklen_t iAddrLen = sizeof(tAddr);
     xthread hServerThread = NULL;
@@ -194,6 +248,8 @@ int main(void)
 
     memset(&tServer, 0, sizeof(tServer));
     memset(&tEvents, 0, sizeof(tEvents));
+    memset(&tTrace, 0, sizeof(tTrace));
+    memset(&tLog, 0, sizeof(tLog));
     memset(&tAddr, 0, sizeof(tAddr));
     memset(&tCreate, 0, sizeof(tCreate));
 
@@ -230,9 +286,17 @@ int main(void)
         fprintf(stderr, "create runtime failed\n");
         return 7;
     }
+    if ( xllm_runtime_set_trace_callback(pRuntime, demo_stream_trace_callback, &tTrace) != XRT_NET_OK ) {
+        fprintf(stderr, "set trace callback failed\n");
+        return 8;
+    }
+    if ( xllm_runtime_set_log_callback(pRuntime, demo_stream_log_callback, &tLog) != XRT_NET_OK ) {
+        fprintf(stderr, "set log callback failed\n");
+        return 9;
+    }
     if ( xllm_register_openai_compat_adapter(pRuntime) != XRT_NET_OK ) {
         fprintf(stderr, "register built-in adapter failed\n");
-        return 8;
+        return 10;
     }
 
     (void)snprintf(sBaseUrl, sizeof(sBaseUrl), "http://127.0.0.1:%u/v1", (unsigned)tServer.uPort);
@@ -246,20 +310,20 @@ int main(void)
     tProfile.tModels.tText.sModelId = "gpt-mock";
     if ( xllm_register_profile(pRuntime, &tProfile) != XRT_NET_OK ) {
         fprintf(stderr, "register profile failed\n");
-        return 9;
+        return 11;
     }
 
     tCreate.sInitialProfileId = "openai-stream-local";
     pLlm = xllm_create(pRuntime, &tCreate);
     if ( !pLlm ) {
         fprintf(stderr, "create llm failed\n");
-        return 10;
+        return 12;
     }
 
     xllm_turn_init(&tTurn);
     if ( xllm_turn_add_user_text(&tTurn, "hello stream") != XRT_NET_OK ) {
         fprintf(stderr, "turn add text failed\n");
-        return 11;
+        return 13;
     }
 
     xllm_call_options_init(&tCall);
@@ -270,7 +334,7 @@ int main(void)
     iStatus = xllm_send(pLlm, &tTurn, &tCall, &pResponse);
     if ( iStatus != XRT_NET_OK ) {
         fprintf(stderr, "send failed: %d\n", iStatus);
-        return 12;
+        return 14;
     }
 
     xrtThreadWait(hServerThread);
@@ -280,23 +344,41 @@ int main(void)
     sText = xllm_response_get_text(pResponse);
     if ( !sText || strcmp(sText, "echo: hello stream") != 0 ) {
         fprintf(stderr, "unexpected response text: %s\n", sText ? sText : "(null)");
-        return 13;
+        return 15;
     }
     if ( tEvents.iTextDeltaCount < 3 ) {
         fprintf(stderr, "unexpected text delta count: %d\n", tEvents.iTextDeltaCount);
-        return 14;
+        return 16;
     }
     if ( tEvents.iEndCount != 1 ) {
         fprintf(stderr, "unexpected end event count: %d\n", tEvents.iEndCount);
-        return 15;
+        return 17;
     }
     if ( tServer.iAuthedRequestCount != 1 || tServer.iStreamRequestCount != 1 ) {
         fprintf(stderr, "unexpected request counters: auth=%d stream=%d\n", tServer.iAuthedRequestCount, tServer.iStreamRequestCount);
-        return 16;
+        return 18;
     }
     if ( pResponse->tUsage.uInputTokens != 8u || pResponse->tUsage.uOutputTokens != 4u ) {
         fprintf(stderr, "unexpected usage: in=%u out=%u\n", pResponse->tUsage.uInputTokens, pResponse->tUsage.uOutputTokens);
-        return 17;
+        return 19;
+    }
+    if ( tTrace.iRequestTraceCount < 1 ||
+         tTrace.iResponseTraceCount < 1 ||
+         tTrace.iStreamPayloadTraceCount < 1 ||
+         tTrace.iStreamFinalizeTraceCount < 1 ) {
+        fprintf(
+            stderr,
+            "unexpected trace counts: request=%d response=%d payload=%d finalize=%d\n",
+            tTrace.iRequestTraceCount,
+            tTrace.iResponseTraceCount,
+            tTrace.iStreamPayloadTraceCount,
+            tTrace.iStreamFinalizeTraceCount
+        );
+        return 20;
+    }
+    if ( tLog.iOpenAILogCount < 2 ) {
+        fprintf(stderr, "unexpected openai log count: %d\n", tLog.iOpenAILogCount);
+        return 21;
     }
 
     printf("ok: %s\n", sText);

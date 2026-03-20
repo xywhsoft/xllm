@@ -967,6 +967,13 @@ XLLM_API int xllm_set_tool_executor_async(xllm *pLlm, const xllm_tool_executor_a
 
 XLLM_API int xllm_turn_set_system_prompt(xllm_turn *pTurn, const char *sText);
 XLLM_API int xllm_turn_set_system_mode(xllm_turn *pTurn, xllm_system_mode eMode);
+XLLM_API int xllm_turn_set_stop_sequences(xllm_turn *pTurn, const char **psStop, size_t iStopCount);
+XLLM_API int xllm_turn_set_json_schema_response(
+    xllm_turn *pTurn,
+    const char *sSchemaName,
+    xvalue tJsonSchema,
+    xvalue tVendorExtra
+);
 XLLM_API int xllm_turn_add_user_text(xllm_turn *pTurn, const char *sText);
 XLLM_API int xllm_turn_add_image_file(xllm_turn *pTurn, const char *sPath, const char *sMimeType);
 XLLM_API int xllm_turn_add_file(xllm_turn *pTurn, const char *sPath, const char *sMimeType);
@@ -1110,6 +1117,7 @@ XLLM_API void xllm_error_free(xllm_error *pError);
 
 struct xllm_runtime {
     xllm_runtime_options tOptions;
+    xnetengine *pNetEngine;
     xllm_adapter *pAdapters;
     size_t iAdapterCount;
     size_t iAdapterCapacity;
@@ -1131,8 +1139,15 @@ struct xllm {
 
 struct xllm_session {
     xllm_runtime *pRuntime;
+    xmutex pMutex;
     char *sProfileId;
     char *sSystemPrompt;
+    char *sSessionSummary;
+    xllm_message *pHistory;
+    size_t iHistoryCount;
+    size_t iHistoryCapacity;
+    uint32 uCommittedTurns;
+    uint32 uSummaryTurns;
     xllm_session_options tOptions;
 };
 
@@ -1145,6 +1160,11 @@ struct xllm_cancel_token {
 struct xllm_session_state {
     char *sProfileId;
     char *sSystemPrompt;
+    char *sSessionSummary;
+    xllm_message *pHistory;
+    size_t iHistoryCount;
+    uint32 uCommittedTurns;
+    uint32 uSummaryTurns;
     xvalue tVendorExtra;
 };
 
@@ -1733,6 +1753,19 @@ static int xllm__response_format_clone(xllm_response_format *pOut, const xllm_re
     return XRT_NET_OK;
 }
 
+static void xllm__effective_params_reset(xllm_effective_params *pParams)
+{
+    if ( !pParams ) {
+        return;
+    }
+
+    xllm__generation_params_reset(&pParams->tGeneration);
+    xllm__reasoning_options_reset(&pParams->tReasoning);
+    xllm__response_format_reset(&pParams->tResponseFormat);
+    xllm__xvalue_release(&pParams->tVendorExtra);
+    memset(pParams, 0, sizeof(*pParams));
+}
+
 static void xllm__request_release(xllm_request *pRequest)
 {
     if ( !pRequest ) {
@@ -1806,6 +1839,48 @@ static void xllm__turn_release(xllm_turn *pTurn)
     xllm__reasoning_options_reset(&pTurn->tReasoning);
     xllm__xvalue_release(&pTurn->tVendorExtra);
     memset(pTurn, 0, sizeof(*pTurn));
+}
+
+static int xllm__turn_clone(xllm_turn *pOut, const xllm_turn *pIn)
+{
+    if ( !pOut || !pIn ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    pOut->eSlot = pIn->eSlot;
+    pOut->eSystemMode = pIn->eSystemMode;
+    pOut->sSystemPrompt = xllm__dup_cstr(pIn->sSystemPrompt);
+    pOut->tToolPolicy = pIn->tToolPolicy;
+    pOut->tVendorExtra = pIn->tVendorExtra;
+    xllm__xvalue_addref(pOut->tVendorExtra);
+
+    if ( xllm__message_array_clone(&pOut->pMessages, &pOut->iMessageCount, pIn->pMessages, pIn->iMessageCount) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__context_block_array_clone(&pOut->pContextBlocks, &pOut->iContextBlockCount, pIn->pContextBlocks, pIn->iContextBlockCount) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__tool_def_array_clone(&pOut->pTools, &pOut->iToolCount, pIn->pTools, pIn->iToolCount) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__generation_params_clone(&pOut->tGeneration, &pIn->tGeneration) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__response_format_clone(&pOut->tResponseFormat, &pIn->tResponseFormat) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__reasoning_options_clone(&pOut->tReasoning, &pIn->tReasoning) != XRT_NET_OK ) {
+        xllm__turn_release(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
 }
 
 static void xllm__tool_exec_result_release(xllm_tool_exec_result *pResult)
@@ -2802,6 +2877,7 @@ static int32 xllm__async_chat_task_co_fn(ptr pArg, xfuture_result *pOut)
 XLLM_API int xllm_runtime_create(const xllm_runtime_options *pOptions, xllm_runtime **ppRuntime)
 {
     xllm_runtime *pRuntime;
+    xnetengineconfig tNetEngineConfig;
 
     if ( !ppRuntime ) {
         return XRT_NET_ERROR;
@@ -2823,6 +2899,16 @@ XLLM_API int xllm_runtime_create(const xllm_runtime_options *pOptions, xllm_runt
         pRuntime->tOptions.tAllocator.pfnMalloc = xllm__default_malloc;
         pRuntime->tOptions.tAllocator.pfnRealloc = xllm__default_realloc;
         pRuntime->tOptions.tAllocator.pfnFree = xllm__default_free;
+    }
+
+    xrtNetEngineConfigInit(&tNetEngineConfig);
+    tNetEngineConfig.iWorkerCount = 1u;
+    pRuntime->pNetEngine = xrtNetEngineCreate(&tNetEngineConfig);
+    if ( pRuntime->pNetEngine ) {
+        if ( xrtNetEngineStart(pRuntime->pNetEngine) != XRT_NET_OK ) {
+            xrtNetEngineDestroy(pRuntime->pNetEngine);
+            pRuntime->pNetEngine = NULL;
+        }
     }
 
     *ppRuntime = pRuntime;
@@ -2849,6 +2935,10 @@ XLLM_API void xllm_runtime_destroy(xllm_runtime *pRuntime)
     }
     if ( pRuntime->pProfiles ) {
         xrtFree(pRuntime->pProfiles);
+    }
+    if ( pRuntime->pNetEngine ) {
+        xrtNetEngineDestroy(pRuntime->pNetEngine);
+        pRuntime->pNetEngine = NULL;
     }
     xllm__runtime_options_reset(&pRuntime->tOptions);
     xrtFree(pRuntime);
@@ -3132,6 +3222,737 @@ static bool xllm__request_requires_multimodal(const xllm_request *pRequest)
     return false;
 }
 
+static const xllm_model_binding *xllm__select_request_binding(
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    bool bNeedsMultimodal,
+    const char **psSelectedModel
+);
+
+static void xllm__generation_params_clear_stops(xllm_generation_params *pParams)
+{
+    size_t i;
+
+    if ( !pParams || !pParams->psStop ) {
+        return;
+    }
+
+    for ( i = 0; i < pParams->iStopCount; ++i ) {
+        xllm__free_cstr((char **)&pParams->psStop[i]);
+    }
+
+    xrtFree((void *)pParams->psStop);
+    pParams->psStop = NULL;
+    pParams->iStopCount = 0u;
+}
+
+static int xllm__generation_params_copy_stops(
+    xllm_generation_params *pParams,
+    const char **psStop,
+    size_t iStopCount
+)
+{
+    const char **psNewStops;
+    size_t i;
+
+    if ( !pParams ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm__generation_params_clear_stops(pParams);
+    if ( !psStop || iStopCount == 0u ) {
+        return XRT_NET_OK;
+    }
+
+    psNewStops = (const char **)xrtCalloc(iStopCount, sizeof(char *));
+    if ( !psNewStops ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < iStopCount; ++i ) {
+        psNewStops[i] = xllm__dup_cstr(psStop[i]);
+        if ( !psNewStops[i] ) {
+            size_t j;
+            for ( j = 0; j < i; ++j ) {
+                xllm__free_cstr((char **)&psNewStops[j]);
+            }
+            xrtFree((void *)psNewStops);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    pParams->psStop = psNewStops;
+    pParams->iStopCount = iStopCount;
+    return XRT_NET_OK;
+}
+
+static int xllm__merge_generation_params(
+    xllm_generation_params *pOut,
+    const xllm_generation_params *pDefaults,
+    const xllm_generation_params *pOverride
+)
+{
+    if ( !pOut || !pDefaults || !pOverride ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    if ( xllm__generation_params_clone(pOut, pDefaults) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pOverride->tTemperature.bSet ) {
+        pOut->tTemperature = pOverride->tTemperature;
+    }
+    if ( pOverride->tTopP.bSet ) {
+        pOut->tTopP = pOverride->tTopP;
+    }
+    if ( pOverride->tMaxOutputTokens.bSet ) {
+        pOut->tMaxOutputTokens = pOverride->tMaxOutputTokens;
+    }
+    if ( pOverride->tSeed.bSet ) {
+        pOut->tSeed = pOverride->tSeed;
+    }
+    if ( pOverride->iStopCount > 0u &&
+         xllm__generation_params_copy_stops(pOut, pOverride->psStop, pOverride->iStopCount) != XRT_NET_OK ) {
+        xllm__generation_params_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__merge_reasoning_options(
+    xllm_reasoning_options *pOut,
+    const xllm_reasoning_options *pDefaults,
+    const xllm_reasoning_options *pOverride
+)
+{
+    if ( !pOut || !pDefaults || !pOverride ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    if ( xllm__reasoning_options_clone(pOut, pDefaults) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pOverride->tEnabled.bSet ) {
+        pOut->tEnabled = pOverride->tEnabled;
+    }
+    if ( pOverride->eLevel != XLLM_REASONING_DEFAULT ) {
+        pOut->eLevel = pOverride->eLevel;
+    }
+    if ( pOverride->tBudgetTokens.bSet ) {
+        pOut->tBudgetTokens = pOverride->tBudgetTokens;
+    }
+    if ( pOverride->tExposeThinking.bSet ) {
+        pOut->tExposeThinking = pOverride->tExposeThinking;
+    }
+    if ( pOverride->tVendorExtra ) {
+        xllm__xvalue_release(&pOut->tVendorExtra);
+        pOut->tVendorExtra = pOverride->tVendorExtra;
+        xllm__xvalue_addref(pOut->tVendorExtra);
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__merge_response_format(
+    xllm_response_format *pOut,
+    const xllm_response_format *pDefaults,
+    const xllm_response_format *pOverride
+)
+{
+    bool bHasOverride;
+
+    if ( !pOut || !pDefaults || !pOverride ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    if ( xllm__response_format_clone(pOut, pDefaults) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    bHasOverride = (pOverride->eKind != XLLM_RESPONSE_TEXT) ||
+                   (pOverride->sSchemaName != NULL) ||
+                   (pOverride->tJsonSchema != NULL) ||
+                   (pOverride->tVendorExtra != NULL);
+    if ( !bHasOverride ) {
+        return XRT_NET_OK;
+    }
+
+    xllm__response_format_reset(pOut);
+    if ( xllm__response_format_clone(pOut, pOverride) != XRT_NET_OK ) {
+        xllm__response_format_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static void xllm__apply_f64_rule(xllm_opt_f64 *pValue, const xllm_float_rule *pRule)
+{
+    if ( !pValue || !pRule ) {
+        return;
+    }
+
+    switch ( pRule->eKind ) {
+        case XLLM_PARAM_RULE_UNSUPPORTED:
+            memset(pValue, 0, sizeof(*pValue));
+            break;
+        case XLLM_PARAM_RULE_FIXED:
+            pValue->bSet = true;
+            pValue->fValue = pRule->fFixed;
+            break;
+        case XLLM_PARAM_RULE_RANGE:
+            if ( pValue->bSet ) {
+                if ( pValue->fValue < pRule->fMin ) {
+                    pValue->fValue = pRule->fMin;
+                }
+                if ( pValue->fValue > pRule->fMax ) {
+                    pValue->fValue = pRule->fMax;
+                }
+            }
+            break;
+        case XLLM_PARAM_RULE_PASSTHROUGH:
+        case XLLM_PARAM_RULE_UNSPECIFIED:
+        default:
+            break;
+    }
+}
+
+static void xllm__apply_u32_rule(xllm_opt_u32 *pValue, const xllm_u32_rule *pRule)
+{
+    if ( !pValue || !pRule ) {
+        return;
+    }
+
+    switch ( pRule->eKind ) {
+        case XLLM_PARAM_RULE_UNSUPPORTED:
+            memset(pValue, 0, sizeof(*pValue));
+            break;
+        case XLLM_PARAM_RULE_FIXED:
+            pValue->bSet = true;
+            pValue->iValue = pRule->uFixed;
+            break;
+        case XLLM_PARAM_RULE_RANGE:
+            if ( pValue->bSet ) {
+                if ( pValue->iValue < pRule->uMin ) {
+                    pValue->iValue = pRule->uMin;
+                }
+                if ( pValue->iValue > pRule->uMax ) {
+                    pValue->iValue = pRule->uMax;
+                }
+            }
+            break;
+        case XLLM_PARAM_RULE_PASSTHROUGH:
+        case XLLM_PARAM_RULE_UNSPECIFIED:
+        default:
+            break;
+    }
+}
+
+static void xllm__apply_generation_param_rules(
+    xllm_generation_params *pGeneration,
+    const xllm_model_binding *pBinding
+)
+{
+    if ( !pGeneration || !pBinding ) {
+        return;
+    }
+
+    xllm__apply_f64_rule(&pGeneration->tTemperature, &pBinding->tCaps.tTemperatureRule);
+    xllm__apply_f64_rule(&pGeneration->tTopP, &pBinding->tCaps.tTopPRule);
+    xllm__apply_u32_rule(&pGeneration->tMaxOutputTokens, &pBinding->tCaps.tMaxOutputTokensRule);
+}
+
+static int xllm__resolve_effective_params(
+    xllm_effective_params *pOut,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    xllm_stream_mode eStreamMode
+)
+{
+    const xllm_model_binding *pBinding;
+    bool bNeedsMultimodal;
+
+    if ( !pOut || !pProfile || !pRequest ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    if ( xllm__merge_generation_params(&pOut->tGeneration, &pProfile->tDefaults.tGeneration, &pRequest->tGeneration) != XRT_NET_OK ) {
+        xllm__effective_params_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__merge_reasoning_options(&pOut->tReasoning, &pProfile->tDefaults.tReasoning, &pRequest->tReasoning) != XRT_NET_OK ) {
+        xllm__effective_params_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__merge_response_format(&pOut->tResponseFormat, &pProfile->tDefaults.tResponseFormat, &pRequest->tResponseFormat) != XRT_NET_OK ) {
+        xllm__effective_params_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    bNeedsMultimodal = xllm__request_requires_multimodal(pRequest);
+    pBinding = xllm__select_request_binding(pProfile, pRequest, bNeedsMultimodal, NULL);
+    xllm__apply_generation_param_rules(&pOut->tGeneration, pBinding);
+    pOut->eStreamMode = eStreamMode;
+    return XRT_NET_OK;
+}
+
+static bool xllm__binding_has_known_caps(const xllm_model_binding *pBinding)
+{
+    const xllm_model_caps *pCaps;
+
+    if ( !pBinding ) {
+        return false;
+    }
+
+    if ( pBinding->eCapMode == XLLM_CAP_MODE_EXACT ) {
+        return true;
+    }
+
+    pCaps = &pBinding->tCaps;
+    return pCaps->uFlags != 0u ||
+           pCaps->iSupportedMimeTypeCount != 0u ||
+           pCaps->uMaxPartsPerMessage != 0u ||
+           pCaps->uMaxImages != 0u ||
+           pCaps->uMaxFiles != 0u ||
+           pCaps->uMaxPartBytes != 0u ||
+           pCaps->tTemperatureRule.eKind != XLLM_PARAM_RULE_UNSPECIFIED ||
+           pCaps->tTopPRule.eKind != XLLM_PARAM_RULE_UNSPECIFIED ||
+           pCaps->tMaxOutputTokensRule.eKind != XLLM_PARAM_RULE_UNSPECIFIED;
+}
+
+static bool xllm__binding_supports_flag(const xllm_model_binding *pBinding, xllm_capability_flags uFlag)
+{
+    if ( !pBinding || !uFlag ) {
+        return true;
+    }
+
+    if ( !xllm__binding_has_known_caps(pBinding) ) {
+        return true;
+    }
+
+    return (pBinding->tCaps.uFlags & uFlag) != 0u;
+}
+
+static bool xllm__binding_supports_any_flag(const xllm_model_binding *pBinding, xllm_capability_flags uFlags)
+{
+    if ( !pBinding || !uFlags ) {
+        return true;
+    }
+
+    if ( !xllm__binding_has_known_caps(pBinding) ) {
+        return true;
+    }
+
+    return (pBinding->tCaps.uFlags & uFlags) != 0u;
+}
+
+static const xllm_model_binding *xllm__select_request_binding(
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    bool bNeedsMultimodal,
+    const char **psSelectedModel
+)
+{
+    const xllm_model_binding *pBinding = NULL;
+
+    if ( psSelectedModel ) {
+        *psSelectedModel = NULL;
+    }
+
+    if ( !pProfile || !pRequest ) {
+        return NULL;
+    }
+
+    switch ( pRequest->eSlot ) {
+        case XLLM_SLOT_MULTIMODAL:
+            pBinding = &pProfile->tModels.tMultimodal;
+            break;
+        case XLLM_SLOT_TEXT:
+            pBinding = pProfile->tModels.tText.sModelId ? &pProfile->tModels.tText : &pProfile->tModels.tMultimodal;
+            break;
+        case XLLM_SLOT_AUTO:
+        default:
+            if ( bNeedsMultimodal ) {
+                pBinding = &pProfile->tModels.tMultimodal;
+            } else {
+                pBinding = pProfile->tModels.tText.sModelId ? &pProfile->tModels.tText : &pProfile->tModels.tMultimodal;
+            }
+            break;
+    }
+
+    if ( psSelectedModel && pBinding ) {
+        *psSelectedModel = pBinding->sModelId;
+    }
+
+    return pBinding;
+}
+
+static void xllm__validation_error_detail(
+    xllm_error *pError,
+    xllm_error_code eCode,
+    const char *sMessage,
+    const char *sSelectedModel,
+    int32 iMessageIndex,
+    int32 iPartIndex,
+    xllm_capability_flags uRequiredCapability,
+    const char *sMimeType
+)
+{
+    xllm__error_set(pError, eCode, sMessage);
+    if ( !pError ) {
+        return;
+    }
+
+    pError->iMessageIndex = iMessageIndex;
+    pError->iPartIndex = iPartIndex;
+    pError->uRequiredCapability = uRequiredCapability;
+    if ( sSelectedModel ) {
+        pError->sSelectedModel = xllm__dup_cstr(sSelectedModel);
+    }
+    if ( sMimeType ) {
+        pError->sMimeType = xllm__dup_cstr(sMimeType);
+    }
+}
+
+static bool xllm__mime_matches_pattern(const char *sMimeType, const char *sPattern)
+{
+    const char *sMimeSlash;
+    const char *sPatternSlash;
+    size_t iMimeTypeLen;
+    size_t iPatternTypeLen;
+
+    if ( !sMimeType || !sPattern ) {
+        return false;
+    }
+
+    if ( strcmp(sMimeType, sPattern) == 0 ) {
+        return true;
+    }
+
+    sMimeSlash = strchr(sMimeType, '/');
+    sPatternSlash = strchr(sPattern, '/');
+    if ( !sMimeSlash || !sPatternSlash ) {
+        return false;
+    }
+
+    iMimeTypeLen = (size_t)(sMimeSlash - sMimeType);
+    iPatternTypeLen = (size_t)(sPatternSlash - sPattern);
+    if ( iPatternTypeLen == 1u &&
+         sPattern[0] == '*' &&
+         strcmp(sPatternSlash + 1, "*") == 0 ) {
+        return true;
+    }
+
+    if ( strcmp(sPatternSlash + 1, "*") == 0 &&
+         iMimeTypeLen == iPatternTypeLen &&
+         strncmp(sMimeType, sPattern, iMimeTypeLen) == 0 ) {
+        return true;
+    }
+
+    return false;
+}
+
+static bool xllm__mime_is_supported(const xllm_model_binding *pBinding, const char *sMimeType)
+{
+    size_t i;
+
+    if ( !pBinding || !sMimeType || !sMimeType[0] ) {
+        return true;
+    }
+
+    if ( pBinding->tCaps.iSupportedMimeTypeCount == 0u ) {
+        return true;
+    }
+
+    for ( i = 0; i < pBinding->tCaps.iSupportedMimeTypeCount; ++i ) {
+        const char *sPattern = pBinding->tCaps.psSupportedMimeTypes[i];
+        if ( sPattern && xllm__mime_matches_pattern(sMimeType, sPattern) ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool xllm__tool_policy_matches_name(const xllm_request *pRequest, const char *sToolName)
+{
+    size_t i;
+
+    if ( !pRequest || !sToolName || !sToolName[0] ) {
+        return false;
+    }
+
+    for ( i = 0; i < pRequest->iToolCount; ++i ) {
+        const xllm_tool_def *pTool = &pRequest->pTools[i];
+        if ( (pTool->sWireName && strcmp(pTool->sWireName, sToolName) == 0) ||
+             (pTool->sToolId && strcmp(pTool->sToolId, sToolName) == 0) ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool xllm__reasoning_requested(const xllm_reasoning_options *pReasoning)
+{
+    if ( !pReasoning ) {
+        return false;
+    }
+
+    return (pReasoning->tEnabled.bSet && pReasoning->tEnabled.bValue) ||
+           pReasoning->eLevel != XLLM_REASONING_DEFAULT ||
+           pReasoning->tBudgetTokens.bSet;
+}
+
+static uint64 xllm__part_payload_size(const xllm_content_part *pPart)
+{
+    if ( !pPart ) {
+        return 0u;
+    }
+
+    if ( pPart->eKind == XLLM_PART_JSON ) {
+        return 0u;
+    }
+
+    switch ( pPart->as.tSource.eKind ) {
+        case XLLM_SOURCE_INLINE_TEXT:
+            return pPart->as.tSource.as.sText ? (uint64)strlen(pPart->as.tSource.as.sText) : 0u;
+        case XLLM_SOURCE_INLINE_BYTES:
+            return (uint64)pPart->as.tSource.as.tBytes.iSize;
+        case XLLM_SOURCE_URL:
+            return pPart->as.tSource.as.sUrl ? (uint64)strlen(pPart->as.tSource.as.sUrl) : 0u;
+        case XLLM_SOURCE_PROVIDER_FILE_ID:
+            return pPart->as.tSource.as.sFileId ? (uint64)strlen(pPart->as.tSource.as.sFileId) : 0u;
+        default:
+            return 0u;
+    }
+}
+
+static bool xllm__part_source_is_valid(const xllm_content_part *pPart)
+{
+    if ( !pPart ) {
+        return false;
+    }
+
+    if ( pPart->eKind == XLLM_PART_JSON ) {
+        return true;
+    }
+
+    switch ( pPart->eKind ) {
+        case XLLM_PART_TEXT:
+            return pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT &&
+                   pPart->as.tSource.as.sText != NULL;
+        case XLLM_PART_IMAGE:
+        case XLLM_PART_FILE:
+        case XLLM_PART_AUDIO:
+        case XLLM_PART_VIDEO:
+            switch ( pPart->as.tSource.eKind ) {
+                case XLLM_SOURCE_INLINE_BYTES:
+                    return pPart->as.tSource.as.tBytes.pData != NULL &&
+                           pPart->as.tSource.as.tBytes.iSize > 0u;
+                case XLLM_SOURCE_URL:
+                    return pPart->as.tSource.as.sUrl != NULL;
+                case XLLM_SOURCE_PROVIDER_FILE_ID:
+                    return pPart->as.tSource.as.sFileId != NULL;
+                default:
+                    return false;
+            }
+        default:
+            return false;
+    }
+}
+
+static int xllm__validate_message_against_binding(
+    const xllm_message *pMessage,
+    int32 iMessageIndex,
+    const xllm_model_binding *pBinding,
+    const char *sSelectedModel,
+    uint32 *puImageCount,
+    uint32 *puFileCount,
+    xllm_error *pError
+)
+{
+    size_t i;
+
+    if ( !pMessage ) {
+        return XRT_NET_OK;
+    }
+
+    if ( pBinding && pBinding->tCaps.uMaxPartsPerMessage != 0u &&
+         pMessage->iPartCount > pBinding->tCaps.uMaxPartsPerMessage ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_TOO_MANY_INPUT_PARTS,
+            "message exceeds model max parts per message",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->eRole == XLLM_ROLE_TOOL && !pMessage->sToolCallId ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "tool message is missing tool_call_id",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->iToolCallCount != 0u && pMessage->eRole != XLLM_ROLE_ASSISTANT ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "tool calls are only allowed on assistant messages",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->eRole == XLLM_ROLE_TOOL &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_TOOL_RESULT_IN) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support tool result input",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            XLLM_CAP_TOOL_RESULT_IN,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->iToolCallCount != 0u &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_TOOL_CALL_OUT) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support tool call messages",
+            sSelectedModel,
+            iMessageIndex,
+            -1,
+            XLLM_CAP_TOOL_CALL_OUT,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < pMessage->iPartCount; ++i ) {
+        const xllm_content_part *pPart = &pMessage->pParts[i];
+        xllm_capability_flags uRequiredCapability = 0u;
+        uint64 uPayloadSize;
+
+        if ( !xllm__part_source_is_valid(pPart) ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_INVALID_REQUEST,
+                "content part source is invalid",
+                sSelectedModel,
+                iMessageIndex,
+                (int32)i,
+                0u,
+                pPart->eKind == XLLM_PART_JSON ? NULL : pPart->as.tSource.sMimeType
+            );
+            return XRT_NET_ERROR;
+        }
+
+        switch ( pPart->eKind ) {
+            case XLLM_PART_IMAGE:
+                uRequiredCapability = XLLM_CAP_IMAGE_IN;
+                if ( puImageCount ) {
+                    ++(*puImageCount);
+                }
+                break;
+            case XLLM_PART_FILE:
+                uRequiredCapability = XLLM_CAP_FILE_IN;
+                if ( puFileCount ) {
+                    ++(*puFileCount);
+                }
+                break;
+            case XLLM_PART_AUDIO:
+                uRequiredCapability = XLLM_CAP_AUDIO_IN;
+                break;
+            case XLLM_PART_VIDEO:
+                uRequiredCapability = XLLM_CAP_VIDEO_IN;
+                break;
+            case XLLM_PART_TEXT:
+            case XLLM_PART_JSON:
+            default:
+                break;
+        }
+
+        if ( uRequiredCapability != 0u &&
+             !xllm__binding_supports_flag(pBinding, uRequiredCapability) ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
+                "selected model does not support this input type",
+                sSelectedModel,
+                iMessageIndex,
+                (int32)i,
+                uRequiredCapability,
+                pPart->as.tSource.sMimeType
+            );
+            return XRT_NET_ERROR;
+        }
+
+        if ( pPart->eKind != XLLM_PART_TEXT &&
+             pPart->eKind != XLLM_PART_JSON &&
+             !xllm__mime_is_supported(pBinding, pPart->as.tSource.sMimeType) ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_UNSUPPORTED_MIME_TYPE,
+                "mime type is not supported by the selected model",
+                sSelectedModel,
+                iMessageIndex,
+                (int32)i,
+                uRequiredCapability,
+                pPart->as.tSource.sMimeType
+            );
+            return XRT_NET_ERROR;
+        }
+
+        uPayloadSize = xllm__part_payload_size(pPart);
+        if ( pBinding && pBinding->tCaps.uMaxPartBytes != 0u &&
+             uPayloadSize > pBinding->tCaps.uMaxPartBytes ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_INPUT_TOO_LARGE,
+                "content part exceeds model size limit",
+                sSelectedModel,
+                iMessageIndex,
+                (int32)i,
+                uRequiredCapability,
+                pPart->eKind == XLLM_PART_JSON ? NULL : pPart->as.tSource.sMimeType
+            );
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
 static uint32 xllm__estimate_text_tokens(const char *sText)
 {
     size_t iLen;
@@ -3305,13 +4126,18 @@ XLLM_API int xllm_validate_request(
 {
     const xllm_profile *pProfile;
     const xllm_adapter *pAdapter;
+    const xllm_model_binding *pBinding;
+    const char *sSelectedModel = NULL;
     bool bNeedsMultimodal;
-
-    (void)pOptions;
+    uint32 uImageCount = 0u;
+    uint32 uFileCount = 0u;
+    xllm_effective_params tEffectiveParams;
+    size_t i;
 
     if ( pError ) {
         xllm_error_reset(pError);
     }
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
 
     if ( !pRuntime || !pRequest || !pRequest->sProfileId ) {
         xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "request or profile_id is missing");
@@ -3351,6 +4177,240 @@ XLLM_API int xllm_validate_request(
         return XRT_NET_ERROR;
     }
 
+    if ( pRequest->eSlot == XLLM_SLOT_MULTIMODAL &&
+         (!pProfile->tModels.tMultimodal.sModelId || !pProfile->tModels.tMultimodal.sModelId[0]) ) {
+        xllm__error_set(pError, XLLM_ERROR_MISSING_MULTIMODAL_MODEL, "multimodal slot requires a multimodal model binding");
+        return XRT_NET_ERROR;
+    }
+
+    pBinding = xllm__select_request_binding(pProfile, pRequest, bNeedsMultimodal, &sSelectedModel);
+    if ( !pBinding || !sSelectedModel || !sSelectedModel[0] ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_MODEL_NOT_FOUND,
+            "request could not resolve a target model",
+            sSelectedModel,
+            -1,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__resolve_effective_params(
+        &tEffectiveParams,
+        pProfile,
+        pRequest,
+        pOptions ? pOptions->eStreamMode : XLLM_STREAM_AUTO
+    ) != XRT_NET_OK ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_INTERNAL,
+            "failed to resolve effective request parameters",
+            sSelectedModel,
+            -1,
+            -1,
+            0u,
+            NULL
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pRequest->iToolCount != 0u &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_TOOL_CALL_OUT) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support tool calling",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_TOOL_CALL_OUT,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pRequest->tToolPolicy.eMode == XLLM_TOOL_CHOICE_REQUIRED && pRequest->iToolCount == 0u ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "tool_choice=required requires at least one tool",
+            sSelectedModel,
+            -1,
+            -1,
+            0u,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pRequest->tToolPolicy.eMode == XLLM_TOOL_CHOICE_NAMED ) {
+        if ( pRequest->iToolCount == 0u || !xllm__tool_policy_matches_name(pRequest, pRequest->tToolPolicy.sToolName) ) {
+            xllm__validation_error_detail(
+                pError,
+                XLLM_ERROR_INVALID_REQUEST,
+                "named tool choice does not match any registered tool",
+                sSelectedModel,
+                -1,
+                -1,
+                0u,
+                NULL
+            );
+            xllm__effective_params_reset(&tEffectiveParams);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    if ( pRequest->tToolPolicy.bAllowParallel && pRequest->iToolCount != 0u &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_PARALLEL_TOOL_CALL) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support parallel tool calling",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_PARALLEL_TOOL_CALL,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pOptions && pOptions->eStreamMode == XLLM_STREAM_REQUIRE &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_STREAM) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support streaming",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_STREAM,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT &&
+         !(pOptions && pOptions->bBestEffortStructuredOutput) &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_JSON_OUT) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support structured output",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_JSON_OUT,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__reasoning_requested(&tEffectiveParams.tReasoning) &&
+         !xllm__binding_supports_flag(pBinding, XLLM_CAP_REASONING_CONTROL) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not support reasoning controls",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_REASONING_CONTROL,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( tEffectiveParams.tReasoning.tExposeThinking.bSet &&
+         tEffectiveParams.tReasoning.tExposeThinking.bValue &&
+         !xllm__binding_supports_any_flag(pBinding, XLLM_CAP_THINKING_SUMMARY_OUT | XLLM_CAP_THINKING_FULL_OUT) ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+            "selected model does not expose thinking output",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_THINKING_SUMMARY_OUT | XLLM_CAP_THINKING_FULL_OUT,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < pRequest->iMessageCount; ++i ) {
+        if ( xllm__validate_message_against_binding(
+            &pRequest->pMessages[i],
+            (int32)i,
+            pBinding,
+            sSelectedModel,
+            &uImageCount,
+            &uFileCount,
+            pError
+        ) != XRT_NET_OK ) {
+            xllm__effective_params_reset(&tEffectiveParams);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    for ( i = 0; i < pRequest->iContextBlockCount; ++i ) {
+        size_t j;
+        for ( j = 0; j < pRequest->pContextBlocks[i].iMessageCount; ++j ) {
+            if ( xllm__validate_message_against_binding(
+                &pRequest->pContextBlocks[i].pMessages[j],
+                (int32)j,
+                pBinding,
+                sSelectedModel,
+                &uImageCount,
+                &uFileCount,
+                pError
+            ) != XRT_NET_OK ) {
+                xllm__effective_params_reset(&tEffectiveParams);
+                return XRT_NET_ERROR;
+            }
+        }
+    }
+
+    if ( pBinding && pBinding->tCaps.uMaxImages != 0u && uImageCount > pBinding->tCaps.uMaxImages ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_TOO_MANY_INPUT_PARTS,
+            "image input count exceeds model limit",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_IMAGE_IN,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pBinding && pBinding->tCaps.uMaxFiles != 0u && uFileCount > pBinding->tCaps.uMaxFiles ) {
+        xllm__validation_error_detail(
+            pError,
+            XLLM_ERROR_TOO_MANY_INPUT_PARTS,
+            "file input count exceeds model limit",
+            sSelectedModel,
+            -1,
+            -1,
+            XLLM_CAP_FILE_IN,
+            NULL
+        );
+        xllm__effective_params_reset(&tEffectiveParams);
+        return XRT_NET_ERROR;
+    }
+
+    xllm__effective_params_reset(&tEffectiveParams);
     return XRT_NET_OK;
 }
 
@@ -3442,6 +4502,45 @@ XLLM_API int xllm_turn_set_system_mode(xllm_turn *pTurn, xllm_system_mode eMode)
     }
 
     pTurn->eSystemMode = eMode;
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_turn_set_stop_sequences(xllm_turn *pTurn, const char **psStop, size_t iStopCount)
+{
+    if ( !pTurn ) {
+        return XRT_NET_ERROR;
+    }
+
+    return xllm__generation_params_copy_stops(&pTurn->tGeneration, psStop, iStopCount);
+}
+
+XLLM_API int xllm_turn_set_json_schema_response(
+    xllm_turn *pTurn,
+    const char *sSchemaName,
+    xvalue tJsonSchema,
+    xvalue tVendorExtra
+)
+{
+    char *sSchemaNameCopy = NULL;
+
+    if ( !pTurn || !tJsonSchema ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( sSchemaName ) {
+        sSchemaNameCopy = xllm__dup_cstr(sSchemaName);
+        if ( !sSchemaNameCopy ) {
+            return XRT_NET_ERROR;
+        }
+    }
+
+    xllm__response_format_reset(&pTurn->tResponseFormat);
+    pTurn->tResponseFormat.eKind = XLLM_RESPONSE_JSON_SCHEMA;
+    pTurn->tResponseFormat.sSchemaName = sSchemaNameCopy;
+    pTurn->tResponseFormat.tJsonSchema = tJsonSchema;
+    pTurn->tResponseFormat.tVendorExtra = tVendorExtra;
+    xllm__xvalue_addref(pTurn->tResponseFormat.tJsonSchema);
+    xllm__xvalue_addref(pTurn->tResponseFormat.tVendorExtra);
     return XRT_NET_OK;
 }
 
@@ -3611,19 +4710,6 @@ static void xllm__output_item_free(xllm_output_item *pOutput)
     memset(pOutput, 0, sizeof(*pOutput));
 }
 
-static void xllm__effective_params_reset(xllm_effective_params *pParams)
-{
-    if ( !pParams ) {
-        return;
-    }
-
-    xllm__generation_params_reset(&pParams->tGeneration);
-    xllm__reasoning_options_reset(&pParams->tReasoning);
-    xllm__response_format_reset(&pParams->tResponseFormat);
-    xllm__xvalue_release(&pParams->tVendorExtra);
-    memset(pParams, 0, sizeof(*pParams));
-}
-
 XLLM_API const char *xllm_response_get_text(const xllm_response *pResponse)
 {
     size_t i;
@@ -3782,6 +4868,24 @@ XLLM_API void xllm_response_free(xllm_response *pResponse)
 
 /* ===== end: D:/Git/xllm/src/xllm_session/xllm_session.h ===== */
 
+#include <stdarg.h>
+
+typedef struct {
+    xllm *pLlm;
+    xllm_turn tTurn;
+    xllm_call_options tOptions;
+    bool bHasOptions;
+} xllm__send_async_task;
+
+typedef struct {
+    xllm_session *pSession;
+    xllm_turn tTurn;
+    xllm_call_options tOptions;
+    bool bHasOptions;
+} xllm__session_async_chat_task;
+
+#define XLLM__AUTO_TOOL_LOOP_MAX_ROUNDS 8u
+
 static int xllm__session_options_clone(xllm_session_options *pOut, const xllm_session_options *pIn)
 {
     if ( !pOut || !pIn ) {
@@ -3811,12 +4915,2295 @@ static void xllm__session_options_reset(xllm_session_options *pOptions)
     memset(pOptions, 0, sizeof(*pOptions));
 }
 
+typedef struct {
+    char *sText;
+    size_t iLength;
+    size_t iCapacity;
+    size_t iMaxLength;
+    bool bTruncated;
+} xllm__text_builder;
+
+typedef struct {
+    bool bRemoteSummaryAttempted;
+    bool bRemoteSummarySucceeded;
+    bool bLocalFallbackUsed;
+    xllm_compact_strategy eStrategy;
+    uint32 uKeepRecentTurns;
+    uint32 uRemovedTurns;
+    uint32 uSummaryTurnsBefore;
+    uint32 uSummaryTurnsAfter;
+    uint32 uInputTokensBefore;
+    uint32 uInputTokensAfter;
+    uint32 uHistoryTurnsAfter;
+    const char *sSummaryProfileId;
+} xllm__session_compact_trace_state;
+
+static const char *xllm__kSessionSummarySystemPrompt =
+    "You maintain a rolling session summary for a chat assistant.\n"
+    "Merge the previous summary with the newly compacted conversation.\n"
+    "Keep only durable facts, user preferences, unresolved tasks, tool state, and concise recent context.\n"
+    "Do not invent missing information.\n"
+    "Return plain text only using exactly these sections:\n"
+    "Facts:\n"
+    "Open items:\n"
+    "Tool state:\n"
+    "Recent context:\n";
+
+static void xllm__text_builder_init(xllm__text_builder *pBuilder, size_t iMaxLength)
+{
+    if ( !pBuilder ) {
+        return;
+    }
+
+    memset(pBuilder, 0, sizeof(*pBuilder));
+    pBuilder->iMaxLength = iMaxLength;
+}
+
+static void xllm__text_builder_reset(xllm__text_builder *pBuilder)
+{
+    if ( !pBuilder ) {
+        return;
+    }
+
+    xrtFree(pBuilder->sText);
+    memset(pBuilder, 0, sizeof(*pBuilder));
+}
+
+static void xllm__trace_table_set_text(xvalue tPayload, const char *sKey, const char *sValue)
+{
+    if ( tPayload && sKey && sValue ) {
+        xvoTableSetText(tPayload, (str)sKey, 0u, (str)sValue, 0u, TRUE);
+    }
+}
+
+static void xllm__trace_table_set_bool(xvalue tPayload, const char *sKey, bool bValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetBool(tPayload, (str)sKey, 0u, bValue);
+    }
+}
+
+static void xllm__trace_table_set_u32(xvalue tPayload, const char *sKey, uint32 uValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetInt(tPayload, (str)sKey, 0u, (int64)uValue);
+    }
+}
+
+static void xllm__trace_table_set_i32(xvalue tPayload, const char *sKey, int32 iValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetInt(tPayload, (str)sKey, 0u, (int64)iValue);
+    }
+}
+
+static void xllm__session_logf(
+    xllm_session *pSession,
+    xllm_log_level eLevel,
+    const char *sComponent,
+    const char *sFormat,
+    ...
+)
+{
+    char sBuffer[512];
+    va_list tArgs;
+
+    if ( !pSession || !pSession->pRuntime || !pSession->pRuntime->tOptions.pfnLog || !sComponent || !sFormat ) {
+        return;
+    }
+
+    va_start(tArgs, sFormat);
+    (void)vsnprintf(sBuffer, sizeof(sBuffer), sFormat, tArgs);
+    va_end(tArgs);
+    sBuffer[sizeof(sBuffer) - 1u] = '\0';
+
+    pSession->pRuntime->tOptions.pfnLog(
+        pSession->pRuntime->tOptions.pLogCtx,
+        eLevel,
+        sComponent,
+        sBuffer
+    );
+}
+
+static void xllm__llm_logf(
+    xllm *pLlm,
+    xllm_log_level eLevel,
+    const char *sComponent,
+    const char *sFormat,
+    ...
+)
+{
+    char sBuffer[512];
+    va_list tArgs;
+
+    if ( !pLlm || !pLlm->pRuntime || !pLlm->pRuntime->tOptions.pfnLog || !sComponent || !sFormat ) {
+        return;
+    }
+
+    va_start(tArgs, sFormat);
+    (void)vsnprintf(sBuffer, sizeof(sBuffer), sFormat, tArgs);
+    va_end(tArgs);
+    sBuffer[sizeof(sBuffer) - 1u] = '\0';
+
+    pLlm->pRuntime->tOptions.pfnLog(
+        pLlm->pRuntime->tOptions.pLogCtx,
+        eLevel,
+        sComponent,
+        sBuffer
+    );
+}
+
+static void xllm__session_trace_emit(xllm_session *pSession, xllm_trace_kind eKind, xvalue tPayload)
+{
+    if ( pSession &&
+         pSession->pRuntime &&
+         pSession->pRuntime->tOptions.pfnTrace &&
+         tPayload ) {
+        pSession->pRuntime->tOptions.pfnTrace(
+            pSession->pRuntime->tOptions.pTraceCtx,
+            eKind,
+            &tPayload
+        );
+    }
+    xllm__xvalue_release(&tPayload);
+}
+
+static void xllm__session_trace_auto_compact_check(
+    xllm_session *pSession,
+    bool bTriggered,
+    uint32 uCommittedTurns,
+    uint32 uKeepRecentTurns,
+    uint32 uInputTokens,
+    uint32 uTargetInputTokens,
+    uint32 uCompactTriggerTurns,
+    double fCompactTriggerRatio
+)
+{
+    xvalue tPayload;
+
+    if ( !pSession || !pSession->pRuntime || !pSession->pRuntime->tOptions.pfnTrace ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__trace_table_set_text(tPayload, "phase", "auto_check");
+    xllm__trace_table_set_bool(tPayload, "triggered", bTriggered);
+    xllm__trace_table_set_u32(tPayload, "committed_turns", uCommittedTurns);
+    xllm__trace_table_set_u32(tPayload, "keep_recent_turns", uKeepRecentTurns);
+    xllm__trace_table_set_u32(tPayload, "input_tokens", uInputTokens);
+    xllm__trace_table_set_u32(tPayload, "target_input_tokens", uTargetInputTokens);
+    xllm__trace_table_set_u32(tPayload, "trigger_turns", uCompactTriggerTurns);
+    if ( tPayload ) {
+        xvoTableSetFloat(tPayload, (str)"trigger_ratio", 0u, fCompactTriggerRatio);
+    }
+    xllm__session_trace_emit(pSession, XLLM_TRACE_COMPACT, tPayload);
+}
+
+static const char *xllm__compact_strategy_name(xllm_compact_strategy eStrategy)
+{
+    switch ( eStrategy ) {
+        case XLLM_COMPACT_TRUNCATE:
+            return "truncate";
+        case XLLM_COMPACT_SUMMARIZE:
+            return "summarize";
+        case XLLM_COMPACT_CUSTOM:
+            return "custom";
+        default:
+            return "unknown";
+    }
+}
+
+static void xllm__session_trace_compact_result(
+    xllm_session *pSession,
+    const xllm__session_compact_trace_state *pState,
+    const xllm_compact_result *pResult
+)
+{
+    xvalue tPayload;
+
+    if ( !pSession || !pState || !pResult ||
+         !pSession->pRuntime || !pSession->pRuntime->tOptions.pfnTrace ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__trace_table_set_text(tPayload, "phase", "compact_result");
+    xllm__trace_table_set_text(tPayload, "strategy", xllm__compact_strategy_name(pState->eStrategy));
+    xllm__trace_table_set_text(
+        tPayload,
+        "summary_source",
+        pState->bRemoteSummarySucceeded ? "remote" : (pState->bLocalFallbackUsed ? "local_fallback" : "none")
+    );
+    if ( pState->sSummaryProfileId ) {
+        xllm__trace_table_set_text(tPayload, "summary_profile_id", pState->sSummaryProfileId);
+    }
+    xllm__trace_table_set_bool(tPayload, "compacted", pResult->bCompacted);
+    xllm__trace_table_set_bool(tPayload, "summarized", pResult->bSummarized);
+    xllm__trace_table_set_bool(tPayload, "remote_summary_attempted", pState->bRemoteSummaryAttempted);
+    xllm__trace_table_set_bool(tPayload, "remote_summary_succeeded", pState->bRemoteSummarySucceeded);
+    xllm__trace_table_set_bool(tPayload, "local_fallback_used", pState->bLocalFallbackUsed);
+    xllm__trace_table_set_u32(tPayload, "keep_recent_turns", pState->uKeepRecentTurns);
+    xllm__trace_table_set_u32(tPayload, "removed_turns", pState->uRemovedTurns);
+    xllm__trace_table_set_u32(tPayload, "summary_turns_before", pState->uSummaryTurnsBefore);
+    xllm__trace_table_set_u32(tPayload, "summary_turns_after", pState->uSummaryTurnsAfter);
+    xllm__trace_table_set_u32(tPayload, "history_turns_after", pState->uHistoryTurnsAfter);
+    xllm__trace_table_set_u32(tPayload, "input_tokens_before", pState->uInputTokensBefore);
+    xllm__trace_table_set_u32(tPayload, "input_tokens_after", pState->uInputTokensAfter);
+    xllm__session_trace_emit(pSession, XLLM_TRACE_COMPACT, tPayload);
+}
+
+static const char *xllm__response_status_name(xllm_response_status eStatus)
+{
+    switch ( eStatus ) {
+        case XLLM_STATUS_COMPLETED:
+            return "completed";
+        case XLLM_STATUS_INCOMPLETE:
+            return "incomplete";
+        case XLLM_STATUS_TOOL_CALL_REQUIRED:
+            return "tool_call_required";
+        case XLLM_STATUS_REFUSED:
+            return "refused";
+        case XLLM_STATUS_CONTENT_FILTERED:
+            return "content_filtered";
+        case XLLM_STATUS_CANCELLED:
+            return "cancelled";
+        case XLLM_STATUS_ERRORED:
+            return "errored";
+        default:
+            return "unknown";
+    }
+}
+
+static void xllm__tool_loop_trace_emit(xllm *pLlm, xvalue tPayload)
+{
+    if ( pLlm &&
+         pLlm->pRuntime &&
+         pLlm->pRuntime->tOptions.pfnTrace &&
+         tPayload ) {
+        pLlm->pRuntime->tOptions.pfnTrace(
+            pLlm->pRuntime->tOptions.pTraceCtx,
+            XLLM_TRACE_TOOL_LOOP,
+            &tPayload
+        );
+    }
+    xllm__xvalue_release(&tPayload);
+}
+
+static void xllm__tool_loop_trace_round_response(
+    xllm *pLlm,
+    uint32 uRound,
+    const xllm_response *pResponse,
+    uint32 uToolCallCount
+)
+{
+    xvalue tPayload;
+
+    if ( !pLlm || !pLlm->pRuntime || !pLlm->pRuntime->tOptions.pfnTrace || !pResponse ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__trace_table_set_text(tPayload, "phase", "round_response");
+    xllm__trace_table_set_u32(tPayload, "round", uRound);
+    xllm__trace_table_set_text(tPayload, "response_status", xllm__response_status_name(pResponse->eStatus));
+    xllm__trace_table_set_u32(tPayload, "tool_call_count", uToolCallCount);
+    if ( pResponse->sId ) {
+        xllm__trace_table_set_text(tPayload, "response_id", pResponse->sId);
+    }
+    if ( pResponse->sFinishReason ) {
+        xllm__trace_table_set_text(tPayload, "finish_reason", pResponse->sFinishReason);
+    }
+    xllm__tool_loop_trace_emit(pLlm, tPayload);
+}
+
+static void xllm__tool_loop_trace_tool_result(
+    xllm *pLlm,
+    uint32 uRound,
+    const xllm_output_tool_call *pToolCall,
+    const xllm_tool_def *pToolDef,
+    int32 iExecStatus,
+    const xllm_tool_exec_result *pResult
+)
+{
+    xvalue tPayload;
+
+    if ( !pLlm || !pLlm->pRuntime || !pLlm->pRuntime->tOptions.pfnTrace ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__trace_table_set_text(tPayload, "phase", "tool_result");
+    xllm__trace_table_set_u32(tPayload, "round", uRound);
+    xllm__trace_table_set_i32(tPayload, "exec_status", iExecStatus);
+    if ( pToolCall ) {
+        if ( pToolCall->sCallId ) {
+            xllm__trace_table_set_text(tPayload, "call_id", pToolCall->sCallId);
+        }
+        if ( pToolCall->sToolId ) {
+            xllm__trace_table_set_text(tPayload, "tool_id", pToolCall->sToolId);
+        }
+        if ( pToolCall->sToolName ) {
+            xllm__trace_table_set_text(tPayload, "tool_name", pToolCall->sToolName);
+        }
+    }
+    if ( pToolDef ) {
+        if ( pToolDef->sToolId ) {
+            xllm__trace_table_set_text(tPayload, "resolved_tool_id", pToolDef->sToolId);
+        }
+        if ( pToolDef->sWireName ) {
+            xllm__trace_table_set_text(tPayload, "resolved_wire_name", pToolDef->sWireName);
+        }
+    }
+    if ( pResult ) {
+        xllm__trace_table_set_u32(tPayload, "result_part_count", (uint32)pResult->iPartCount);
+    }
+    xllm__tool_loop_trace_emit(pLlm, tPayload);
+}
+
+static void xllm__tool_loop_trace_stop(
+    xllm *pLlm,
+    uint32 uRoundsCompleted,
+    const char *sReason,
+    int32 iChatStatus,
+    const xllm_response *pResponse,
+    uint32 uToolCallCount
+)
+{
+    xvalue tPayload;
+
+    if ( !pLlm || !pLlm->pRuntime || !pLlm->pRuntime->tOptions.pfnTrace ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__trace_table_set_text(tPayload, "phase", "stop");
+    xllm__trace_table_set_u32(tPayload, "rounds_completed", uRoundsCompleted);
+    xllm__trace_table_set_i32(tPayload, "chat_status", iChatStatus);
+    xllm__trace_table_set_u32(tPayload, "tool_call_count", uToolCallCount);
+    if ( sReason ) {
+        xllm__trace_table_set_text(tPayload, "reason", sReason);
+    }
+    if ( pResponse ) {
+        xllm__trace_table_set_text(tPayload, "response_status", xllm__response_status_name(pResponse->eStatus));
+        if ( pResponse->sId ) {
+            xllm__trace_table_set_text(tPayload, "response_id", pResponse->sId);
+        }
+    }
+    xllm__tool_loop_trace_emit(pLlm, tPayload);
+}
+
+static int xllm__text_builder_reserve(xllm__text_builder *pBuilder, size_t iNeed)
+{
+    char *sNewText;
+    size_t iNewCapacity;
+
+    if ( !pBuilder ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( iNeed <= pBuilder->iCapacity ) {
+        return XRT_NET_OK;
+    }
+
+    iNewCapacity = pBuilder->iCapacity ? pBuilder->iCapacity : 128u;
+    while ( iNewCapacity < iNeed ) {
+        iNewCapacity *= 2u;
+    }
+
+    sNewText = (char *)xrtRealloc(pBuilder->sText, iNewCapacity);
+    if ( !sNewText ) {
+        return XRT_NET_ERROR;
+    }
+
+    pBuilder->sText = sNewText;
+    pBuilder->iCapacity = iNewCapacity;
+    return XRT_NET_OK;
+}
+
+static int xllm__text_builder_append_n(xllm__text_builder *pBuilder, const char *sText, size_t iTextLen)
+{
+    size_t iWritable;
+
+    if ( !pBuilder || (!sText && iTextLen != 0u) ) {
+        return XRT_NET_ERROR;
+    }
+    if ( iTextLen == 0u || pBuilder->bTruncated ) {
+        return XRT_NET_OK;
+    }
+
+    iWritable = iTextLen;
+    if ( pBuilder->iMaxLength != 0u && pBuilder->iLength + iWritable > pBuilder->iMaxLength ) {
+        if ( pBuilder->iLength >= pBuilder->iMaxLength ) {
+            pBuilder->bTruncated = true;
+            return XRT_NET_OK;
+        }
+        iWritable = pBuilder->iMaxLength - pBuilder->iLength;
+        pBuilder->bTruncated = true;
+    }
+
+    if ( xllm__text_builder_reserve(pBuilder, pBuilder->iLength + iWritable + 1u) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    memcpy(pBuilder->sText + pBuilder->iLength, sText, iWritable);
+    pBuilder->iLength += iWritable;
+    pBuilder->sText[pBuilder->iLength] = '\0';
+    return XRT_NET_OK;
+}
+
+static int xllm__text_builder_append_cstr(xllm__text_builder *pBuilder, const char *sText)
+{
+    if ( !sText ) {
+        return XRT_NET_OK;
+    }
+    return xllm__text_builder_append_n(pBuilder, sText, strlen(sText));
+}
+
+static int xllm__text_builder_append_char(xllm__text_builder *pBuilder, char ch)
+{
+    return xllm__text_builder_append_n(pBuilder, &ch, 1u);
+}
+
+static int xllm__text_builder_append_snippet(xllm__text_builder *pBuilder, const char *sText, size_t iMaxChars)
+{
+    size_t iRead = 0u;
+
+    if ( !pBuilder || !sText ) {
+        return XRT_NET_OK;
+    }
+
+    while ( sText[iRead] != '\0' && iRead < iMaxChars ) {
+        char ch = sText[iRead++];
+        if ( ch == '\r' || ch == '\n' || ch == '\t' ) {
+            ch = ' ';
+        }
+        if ( xllm__text_builder_append_char(pBuilder, ch) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+    }
+
+    if ( sText[iRead] != '\0' && !pBuilder->bTruncated ) {
+        (void)xllm__text_builder_append_cstr(pBuilder, "...");
+    }
+
+    return XRT_NET_OK;
+}
+
+static char *xllm__dup_trimmed_cstr(const char *sText)
+{
+    const char *sBegin;
+    const char *sEnd;
+    size_t iLen;
+    char *sCopy;
+
+    if ( !sText ) {
+        return NULL;
+    }
+
+    sBegin = sText;
+    while ( *sBegin != '\0' && (*sBegin == ' ' || *sBegin == '\r' || *sBegin == '\n' || *sBegin == '\t') ) {
+        ++sBegin;
+    }
+
+    sEnd = sText + strlen(sText);
+    while ( sEnd > sBegin &&
+            (sEnd[-1] == ' ' || sEnd[-1] == '\r' || sEnd[-1] == '\n' || sEnd[-1] == '\t') ) {
+        --sEnd;
+    }
+
+    iLen = (size_t)(sEnd - sBegin);
+    sCopy = (char *)xrtCalloc(iLen + 1u, sizeof(char));
+    if ( !sCopy ) {
+        return NULL;
+    }
+
+    if ( iLen != 0u ) {
+        memcpy(sCopy, sBegin, iLen);
+    }
+    sCopy[iLen] = '\0';
+    return sCopy;
+}
+
 static const xllm_call_options *xllm__resolve_call_options(
     const xllm_call_options *pDefaultOptions,
     const xllm_call_options *pCallOptions
 )
 {
     return pCallOptions ? pCallOptions : pDefaultOptions;
+}
+
+static int xllm__request_insert_owned_messages(
+    xllm_request *pRequest,
+    size_t iInsertAt,
+    xllm_message *pOwnedMessages,
+    size_t iOwnedCount
+);
+
+static const xllm_tool_def *xllm__request_find_tool_def(
+    const xllm_request *pRequest,
+    const xllm_output_tool_call *pToolCall
+)
+{
+    size_t i;
+
+    if ( !pRequest || !pToolCall ) {
+        return NULL;
+    }
+
+    for ( i = 0; i < pRequest->iToolCount; ++i ) {
+        const xllm_tool_def *pTool = &pRequest->pTools[i];
+        const char *sWireName = pTool->sWireName ? pTool->sWireName : pTool->sToolId;
+
+        if ( pToolCall->sToolId && pTool->sToolId && strcmp(pToolCall->sToolId, pTool->sToolId) == 0 ) {
+            return pTool;
+        }
+        if ( pToolCall->sToolName && pTool->sToolId && strcmp(pToolCall->sToolName, pTool->sToolId) == 0 ) {
+            return pTool;
+        }
+        if ( pToolCall->sToolName && sWireName && strcmp(pToolCall->sToolName, sWireName) == 0 ) {
+            return pTool;
+        }
+    }
+
+    return NULL;
+}
+
+static int xllm__tool_exec_result_ensure_default_part(xllm_tool_exec_result *pResult)
+{
+    if ( !pResult ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pResult->iPartCount != 0u || pResult->pParts ) {
+        return XRT_NET_OK;
+    }
+
+    pResult->pParts = (xllm_content_part *)xrtCalloc(1u, sizeof(xllm_content_part));
+    if ( !pResult->pParts ) {
+        return XRT_NET_ERROR;
+    }
+
+    pResult->iPartCount = 1u;
+    pResult->pParts[0].eKind = XLLM_PART_TEXT;
+    pResult->pParts[0].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+    pResult->pParts[0].as.tSource.sMimeType = xllm__dup_cstr("text/plain");
+    pResult->pParts[0].as.tSource.as.sText = xllm__dup_cstr("");
+    if ( !pResult->pParts[0].as.tSource.sMimeType ||
+         !pResult->pParts[0].as.tSource.as.sText ) {
+        xllm__tool_exec_result_release(pResult);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__tool_loop_build_assistant_message(
+    xllm_message *pOut,
+    const xllm_response *pResponse
+)
+{
+    size_t i;
+    size_t iToolCount = 0u;
+    size_t iWrite = 0u;
+
+    if ( !pOut || !pResponse ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    pOut->eRole = XLLM_ROLE_ASSISTANT;
+
+    for ( i = 0; i < pResponse->iOutputCount; ++i ) {
+        if ( pResponse->pOutputs[i].eKind == XLLM_OUTPUT_TOOL_CALL ) {
+            ++iToolCount;
+        }
+    }
+
+    if ( iToolCount == 0u ) {
+        return XRT_NET_ERROR;
+    }
+
+    pOut->pToolCalls = (xllm_tool_call *)xrtCalloc(iToolCount, sizeof(xllm_tool_call));
+    if ( !pOut->pToolCalls ) {
+        return XRT_NET_ERROR;
+    }
+
+    pOut->iToolCallCount = iToolCount;
+    for ( i = 0; i < pResponse->iOutputCount; ++i ) {
+        const xllm_output_item *pOutput = &pResponse->pOutputs[i];
+        xllm_tool_call *pToolCall;
+
+        if ( pOutput->eKind != XLLM_OUTPUT_TOOL_CALL ) {
+            continue;
+        }
+
+        pToolCall = &pOut->pToolCalls[iWrite++];
+        pToolCall->sCallId = xllm__dup_cstr(pOutput->as.tToolCall.sCallId);
+        pToolCall->sToolId = xllm__dup_cstr(pOutput->as.tToolCall.sToolId);
+        pToolCall->sToolName = xllm__dup_cstr(
+            pOutput->as.tToolCall.sToolName ? pOutput->as.tToolCall.sToolName : pOutput->as.tToolCall.sToolId
+        );
+        pToolCall->sArgumentsJson = xllm__dup_cstr(pOutput->as.tToolCall.sArgumentsJson);
+        pToolCall->tContinuation = pOutput->as.tToolCall.tContinuation;
+        pToolCall->tVendorExtra = pOutput->as.tToolCall.tVendorExtra;
+        xllm__xvalue_addref(pToolCall->tContinuation);
+        xllm__xvalue_addref(pToolCall->tVendorExtra);
+        if ( (pOutput->as.tToolCall.sCallId && !pToolCall->sCallId) ||
+             (pOutput->as.tToolCall.sToolId && !pToolCall->sToolId) ||
+             ((pOutput->as.tToolCall.sToolName || pOutput->as.tToolCall.sToolId) && !pToolCall->sToolName) ||
+             (pOutput->as.tToolCall.sArgumentsJson && !pToolCall->sArgumentsJson) ) {
+            xllm__message_free(pOut);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__tool_loop_build_tool_message(
+    xllm_message *pOut,
+    const xllm_output_tool_call *pToolCall,
+    const xllm_tool_exec_result *pResult
+)
+{
+    size_t i;
+
+    if ( !pOut || !pToolCall || !pResult ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    pOut->eRole = XLLM_ROLE_TOOL;
+    pOut->sToolCallId = xllm__dup_cstr(pToolCall->sCallId);
+    pOut->sToolName = xllm__dup_cstr(pToolCall->sToolName ? pToolCall->sToolName : pToolCall->sToolId);
+    pOut->tVendorExtra = pResult->tVendorExtra;
+    xllm__xvalue_addref(pOut->tVendorExtra);
+    if ( (pToolCall->sCallId && !pOut->sToolCallId) ||
+         ((pToolCall->sToolName || pToolCall->sToolId) && !pOut->sToolName) ) {
+        xllm__message_free(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    pOut->pParts = (xllm_content_part *)xrtCalloc(pResult->iPartCount, sizeof(xllm_content_part));
+    if ( !pOut->pParts ) {
+        xllm__message_free(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    pOut->iPartCount = pResult->iPartCount;
+    for ( i = 0; i < pResult->iPartCount; ++i ) {
+        if ( xllm__content_part_clone(&pOut->pParts[i], &pResult->pParts[i]) != XRT_NET_OK ) {
+            xllm__message_free(pOut);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__request_append_owned_messages(
+    xllm_request *pRequest,
+    xllm_message *pOwnedMessages,
+    size_t iOwnedCount
+)
+{
+    return xllm__request_insert_owned_messages(
+        pRequest,
+        pRequest ? pRequest->iMessageCount : 0u,
+        pOwnedMessages,
+        iOwnedCount
+    );
+}
+
+static int xllm__tool_loop_append_round_messages(
+    xllm_request *pRequest,
+    const xllm_response *pResponse,
+    const xllm_output_tool_call *const *ppToolCalls,
+    const xllm_tool_exec_result *pResults,
+    size_t iToolCount
+)
+{
+    xllm_message *pOwnedMessages;
+    size_t i;
+
+    if ( !pRequest || !pResponse || !ppToolCalls || (!pResults && iToolCount != 0u) ) {
+        return XRT_NET_ERROR;
+    }
+
+    pOwnedMessages = (xllm_message *)xrtCalloc(iToolCount + 1u, sizeof(xllm_message));
+    if ( !pOwnedMessages ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__tool_loop_build_assistant_message(&pOwnedMessages[0], pResponse) != XRT_NET_OK ) {
+        xllm__message_array_free(pOwnedMessages, iToolCount + 1u);
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < iToolCount; ++i ) {
+        if ( xllm__tool_loop_build_tool_message(&pOwnedMessages[i + 1u], ppToolCalls[i], &pResults[i]) != XRT_NET_OK ) {
+            xllm__message_array_free(pOwnedMessages, iToolCount + 1u);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return xllm__request_append_owned_messages(pRequest, pOwnedMessages, iToolCount + 1u);
+}
+
+static bool xllm__tool_loop_can_run(const xllm *pLlm)
+{
+    return pLlm && pLlm->bHasToolExecutor && pLlm->tToolExecutor.pfnExecute;
+}
+
+static int xllm__tool_loop_execute_sync(
+    xllm *pLlm,
+    const xllm_tool_exec_request *pExecRequest,
+    xllm_tool_exec_result *pExecResult
+)
+{
+    xllm_error tError;
+    int32 iStatus;
+
+    if ( !pLlm || !pExecRequest || !pExecResult || !xllm__tool_loop_can_run(pLlm) ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm_error_init(&tError);
+    memset(pExecResult, 0, sizeof(*pExecResult));
+    iStatus = pLlm->tToolExecutor.pfnExecute(
+        pLlm->tToolExecutor.pCtx,
+        pExecRequest,
+        pExecResult,
+        &tError
+    );
+    xllm_error_free(&tError);
+    if ( iStatus != XRT_NET_OK ) {
+        xllm__tool_exec_result_release(pExecResult);
+        return iStatus;
+    }
+
+    if ( xllm__tool_exec_result_ensure_default_part(pExecResult) != XRT_NET_OK ) {
+        xllm__tool_exec_result_release(pExecResult);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__send_with_tool_loop(
+    xllm *pLlm,
+    xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse
+)
+{
+    xllm_response *pCurrent = NULL;
+    uint32 uRounds = 0u;
+    int32 iStatus;
+
+    if ( !pLlm || !pRequest || !ppResponse ) {
+        return XRT_NET_ERROR;
+    }
+
+    *ppResponse = NULL;
+
+    for (;;) {
+        size_t i;
+        size_t iToolCount = 0u;
+        const xllm_output_tool_call **ppToolCalls = NULL;
+        xllm_tool_exec_result *pResults = NULL;
+        bool bAutoLoopReady = true;
+        const char *sStopReason = NULL;
+        int32 iExecStatus = XRT_NET_OK;
+
+        iStatus = xllm_chat(pLlm->pRuntime, pRequest, pOptions, &pCurrent);
+        if ( iStatus != XRT_NET_OK ) {
+            xllm__llm_logf(
+                pLlm,
+                XLLM_LOG_WARN,
+                "xllm.tool_loop",
+                "tool loop aborted: chat error status=%d completed_rounds=%u",
+                iStatus,
+                (unsigned)uRounds
+            );
+            xllm__tool_loop_trace_stop(pLlm, uRounds, "chat_error", iStatus, NULL, 0u);
+            return iStatus;
+        }
+
+        iToolCount = pCurrent ? (uint32)xllm_response_get_tool_call_count(pCurrent) : 0u;
+        if ( pCurrent ) {
+            xllm__llm_logf(
+                pLlm,
+                XLLM_LOG_DEBUG,
+                "xllm.tool_loop",
+                "round=%u response_status=%s tool_calls=%u",
+                (unsigned)(uRounds + 1u),
+                xllm__response_status_name(pCurrent->eStatus),
+                (unsigned)iToolCount
+            );
+            xllm__tool_loop_trace_round_response(pLlm, uRounds + 1u, pCurrent, (uint32)iToolCount);
+        }
+
+        if ( !pCurrent ||
+             pCurrent->eStatus != XLLM_STATUS_TOOL_CALL_REQUIRED ||
+             !xllm__tool_loop_can_run(pLlm) ||
+             uRounds >= XLLM__AUTO_TOOL_LOOP_MAX_ROUNDS ) {
+            if ( !pCurrent ) {
+                sStopReason = "null_response";
+            } else if ( pCurrent->eStatus != XLLM_STATUS_TOOL_CALL_REQUIRED ) {
+                sStopReason = "response_final";
+            } else if ( !xllm__tool_loop_can_run(pLlm) ) {
+                sStopReason = "executor_unavailable";
+            } else {
+                sStopReason = "max_rounds";
+            }
+            xllm__llm_logf(
+                pLlm,
+                pCurrent && pCurrent->eStatus != XLLM_STATUS_TOOL_CALL_REQUIRED ? XLLM_LOG_INFO : XLLM_LOG_DEBUG,
+                "xllm.tool_loop",
+                "tool loop stop: reason=%s completed_rounds=%u",
+                sStopReason,
+                (unsigned)uRounds
+            );
+            xllm__tool_loop_trace_stop(pLlm, uRounds, sStopReason, iStatus, pCurrent, (uint32)iToolCount);
+            *ppResponse = pCurrent;
+            return XRT_NET_OK;
+        }
+
+        if ( iToolCount == 0u ) {
+            xllm__llm_logf(
+                pLlm,
+                XLLM_LOG_WARN,
+                "xllm.tool_loop",
+                "tool loop stop: empty tool call list at round=%u",
+                (unsigned)(uRounds + 1u)
+            );
+            xllm__tool_loop_trace_stop(pLlm, uRounds, "empty_tool_calls", iStatus, pCurrent, 0u);
+            *ppResponse = pCurrent;
+            return XRT_NET_OK;
+        }
+
+        ppToolCalls = (const xllm_output_tool_call **)xrtCalloc(iToolCount, sizeof(*ppToolCalls));
+        pResults = (xllm_tool_exec_result *)xrtCalloc(iToolCount, sizeof(*pResults));
+        if ( !ppToolCalls || !pResults ) {
+            xrtFree(ppToolCalls);
+            xrtFree(pResults);
+            xllm__llm_logf(
+                pLlm,
+                XLLM_LOG_ERROR,
+                "xllm.tool_loop",
+                "tool loop stop: allocation failed for %u tool call(s)",
+                (unsigned)iToolCount
+            );
+            xllm__tool_loop_trace_stop(pLlm, uRounds, "allocation_failed", iStatus, pCurrent, (uint32)iToolCount);
+            *ppResponse = pCurrent;
+            return XRT_NET_OK;
+        }
+
+        for ( i = 0; i < iToolCount; ++i ) {
+            const xllm_output_tool_call *pToolCall = xllm_response_get_tool_call(pCurrent, i);
+            const xllm_tool_def *pToolDef;
+            xllm_tool_exec_request tExecRequest;
+
+            if ( !pToolCall ) {
+                bAutoLoopReady = false;
+                sStopReason = "tool_call_missing";
+                break;
+            }
+
+            pToolDef = xllm__request_find_tool_def(pRequest, pToolCall);
+            if ( !pToolDef || pToolDef->eKind != XLLM_TOOL_CLIENT ) {
+                bAutoLoopReady = false;
+                sStopReason = "tool_unavailable";
+                xllm__llm_logf(
+                    pLlm,
+                    XLLM_LOG_WARN,
+                    "xllm.tool_loop",
+                    "tool loop cannot resolve client executor for call_id=%s tool=%s",
+                    pToolCall->sCallId ? pToolCall->sCallId : "(null)",
+                    pToolCall->sToolName ? pToolCall->sToolName : "(null)"
+                );
+                xllm__tool_loop_trace_tool_result(
+                    pLlm,
+                    uRounds + 1u,
+                    pToolCall,
+                    pToolDef,
+                    XRT_NET_ERROR,
+                    NULL
+                );
+                break;
+            }
+
+            memset(&tExecRequest, 0, sizeof(tExecRequest));
+            tExecRequest.sToolId = pToolDef->sToolId ? pToolDef->sToolId : pToolCall->sToolId;
+            tExecRequest.sWireName = pToolDef->sWireName ? pToolDef->sWireName : pToolCall->sToolName;
+            tExecRequest.sCallId = pToolCall->sCallId;
+            tExecRequest.sArgumentsJson = pToolCall->sArgumentsJson;
+            tExecRequest.tContinuation = pToolCall->tContinuation;
+            tExecRequest.tVendorExtra = pToolCall->tVendorExtra;
+
+            iExecStatus = xllm__tool_loop_execute_sync(pLlm, &tExecRequest, &pResults[i]);
+            xllm__llm_logf(
+                pLlm,
+                iExecStatus == XRT_NET_OK ? XLLM_LOG_DEBUG : XLLM_LOG_WARN,
+                "xllm.tool_loop",
+                "tool execute: round=%u tool=%s call_id=%s status=%d",
+                (unsigned)(uRounds + 1u),
+                tExecRequest.sToolId ? tExecRequest.sToolId : "(null)",
+                tExecRequest.sCallId ? tExecRequest.sCallId : "(null)",
+                iExecStatus
+            );
+            xllm__tool_loop_trace_tool_result(
+                pLlm,
+                uRounds + 1u,
+                pToolCall,
+                pToolDef,
+                iExecStatus,
+                iExecStatus == XRT_NET_OK ? &pResults[i] : NULL
+            );
+            if ( iExecStatus != XRT_NET_OK ) {
+                bAutoLoopReady = false;
+                sStopReason = "tool_exec_failed";
+                break;
+            }
+
+            ppToolCalls[i] = pToolCall;
+        }
+
+        if ( !bAutoLoopReady ) {
+            for ( i = 0; i < iToolCount; ++i ) {
+                xllm__tool_exec_result_release(&pResults[i]);
+            }
+            xrtFree(ppToolCalls);
+            xrtFree(pResults);
+            xllm__llm_logf(
+                pLlm,
+                XLLM_LOG_WARN,
+                "xllm.tool_loop",
+                "tool loop stop: reason=%s completed_rounds=%u",
+                sStopReason ? sStopReason : "tool_loop_aborted",
+                (unsigned)uRounds
+            );
+            xllm__tool_loop_trace_stop(
+                pLlm,
+                uRounds,
+                sStopReason ? sStopReason : "tool_loop_aborted",
+                iStatus,
+                pCurrent,
+                (uint32)iToolCount
+            );
+            *ppResponse = pCurrent;
+            return XRT_NET_OK;
+        }
+        if ( xllm__tool_loop_append_round_messages(pRequest, pCurrent, ppToolCalls, pResults, iToolCount) != XRT_NET_OK ) {
+            for ( i = 0; i < iToolCount; ++i ) {
+                xllm__tool_exec_result_release(&pResults[i]);
+            }
+            xrtFree(ppToolCalls);
+            xrtFree(pResults);
+            xllm__llm_logf(
+                pLlm,
+                XLLM_LOG_WARN,
+                "xllm.tool_loop",
+                "tool loop stop: append failed for round=%u",
+                (unsigned)(uRounds + 1u)
+            );
+            xllm__tool_loop_trace_stop(pLlm, uRounds, "append_failed", iStatus, pCurrent, (uint32)iToolCount);
+            *ppResponse = pCurrent;
+            return XRT_NET_OK;
+        }
+
+        for ( i = 0; i < iToolCount; ++i ) {
+            xllm__tool_exec_result_release(&pResults[i]);
+        }
+        xrtFree(ppToolCalls);
+        xrtFree(pResults);
+        xllm__llm_logf(
+            pLlm,
+            XLLM_LOG_DEBUG,
+            "xllm.tool_loop",
+            "tool loop continue: completed round=%u with %u tool result(s)",
+            (unsigned)(uRounds + 1u),
+            (unsigned)iToolCount
+        );
+        xllm_response_free(pCurrent);
+        pCurrent = NULL;
+        ++uRounds;
+    }
+}
+
+static void xllm__session_lock(xllm_session *pSession)
+{
+    if ( pSession && pSession->pMutex ) {
+        xrtMutexLock(pSession->pMutex);
+    }
+}
+
+static void xllm__session_unlock(xllm_session *pSession)
+{
+    if ( pSession && pSession->pMutex ) {
+        xrtMutexUnlock(pSession->pMutex);
+    }
+}
+
+static void xllm__session_history_reset_locked(xllm_session *pSession)
+{
+    if ( !pSession ) {
+        return;
+    }
+
+    xllm__message_array_free(pSession->pHistory, pSession->iHistoryCount);
+    pSession->pHistory = NULL;
+    pSession->iHistoryCount = 0u;
+    pSession->iHistoryCapacity = 0u;
+    pSession->uCommittedTurns = 0u;
+}
+
+static void xllm__session_summary_reset_locked(xllm_session *pSession)
+{
+    if ( !pSession ) {
+        return;
+    }
+
+    xllm__free_cstr(&pSession->sSessionSummary);
+    pSession->uSummaryTurns = 0u;
+}
+
+static void xllm__session_reset_locked(xllm_session *pSession)
+{
+    if ( !pSession ) {
+        return;
+    }
+
+    xllm__session_history_reset_locked(pSession);
+    xllm__session_summary_reset_locked(pSession);
+}
+
+static uint32 xllm__session_history_count_turns(
+    const xllm_message *pHistory,
+    size_t iHistoryCount
+)
+{
+    uint32 uTurns = 0u;
+    size_t i;
+
+    for ( i = 0; i < iHistoryCount; ++i ) {
+        if ( pHistory[i].eRole == XLLM_ROLE_USER ) {
+            ++uTurns;
+        }
+    }
+
+    return uTurns;
+}
+
+static uint32 xllm__session_history_count_turns_prefix(
+    const xllm_message *pHistory,
+    size_t iHistoryCount,
+    size_t iPrefixCount
+)
+{
+    if ( iPrefixCount > iHistoryCount ) {
+        iPrefixCount = iHistoryCount;
+    }
+    return xllm__session_history_count_turns(pHistory, iPrefixCount);
+}
+
+static size_t xllm__session_history_keep_start_index(
+    const xllm_message *pHistory,
+    size_t iHistoryCount,
+    uint32 uKeepRecentTurns
+)
+{
+    uint32 uSeenTurns = 0u;
+    size_t i;
+
+    if ( !pHistory || iHistoryCount == 0u ) {
+        return 0u;
+    }
+
+    if ( uKeepRecentTurns == 0u ) {
+        return iHistoryCount;
+    }
+
+    for ( i = iHistoryCount; i > 0u; --i ) {
+        if ( pHistory[i - 1u].eRole == XLLM_ROLE_USER ) {
+            ++uSeenTurns;
+            if ( uSeenTurns == uKeepRecentTurns ) {
+                return i - 1u;
+            }
+        }
+    }
+
+    return 0u;
+}
+
+static int xllm__session_append_history_clone_locked(xllm_session *pSession, const xllm_message *pMessage)
+{
+    xllm_message tCopy;
+
+    if ( !pSession || !pMessage ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tCopy, 0, sizeof(tCopy));
+    if ( xllm__message_clone(&tCopy, pMessage) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__append_buffer(
+            (void **)&pSession->pHistory,
+            sizeof(tCopy),
+            &pSession->iHistoryCount,
+            &pSession->iHistoryCapacity,
+            &tCopy
+         ) != XRT_NET_OK ) {
+        xllm__message_free(&tCopy);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__session_append_history_array_locked(
+    xllm_session *pSession,
+    const xllm_message *pMessages,
+    size_t iMessageCount
+)
+{
+    size_t i;
+
+    if ( !pSession || (!pMessages && iMessageCount != 0u) ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < iMessageCount; ++i ) {
+        if ( xllm__session_append_history_clone_locked(pSession, &pMessages[i]) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__session_append_response_message_locked(
+    xllm_session *pSession,
+    const xllm_output_message *pOutput
+)
+{
+    xllm_message tMessage;
+    size_t i;
+
+    if ( !pSession || !pOutput ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tMessage, 0, sizeof(tMessage));
+    tMessage.eRole = XLLM_ROLE_ASSISTANT;
+    if ( pOutput->iPartCount != 0u ) {
+        tMessage.pParts = (xllm_content_part *)xrtCalloc(pOutput->iPartCount, sizeof(xllm_content_part));
+        if ( !tMessage.pParts ) {
+            return XRT_NET_ERROR;
+        }
+        tMessage.iPartCount = pOutput->iPartCount;
+        for ( i = 0; i < pOutput->iPartCount; ++i ) {
+            if ( xllm__content_part_clone(&tMessage.pParts[i], &pOutput->pParts[i]) != XRT_NET_OK ) {
+                xllm__message_free(&tMessage);
+                return XRT_NET_ERROR;
+            }
+        }
+    }
+
+    if ( xllm__append_buffer(
+            (void **)&pSession->pHistory,
+            sizeof(tMessage),
+            &pSession->iHistoryCount,
+            &pSession->iHistoryCapacity,
+            &tMessage
+         ) != XRT_NET_OK ) {
+        xllm__message_free(&tMessage);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__session_append_response_tool_call_locked(
+    xllm_session *pSession,
+    const xllm_output_tool_call *pOutput
+)
+{
+    xllm_message tMessage;
+
+    if ( !pSession || !pOutput ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tMessage, 0, sizeof(tMessage));
+    tMessage.eRole = XLLM_ROLE_ASSISTANT;
+    tMessage.pToolCalls = (xllm_tool_call *)xrtCalloc(1, sizeof(xllm_tool_call));
+    if ( !tMessage.pToolCalls ) {
+        return XRT_NET_ERROR;
+    }
+
+    tMessage.iToolCallCount = 1u;
+    tMessage.pToolCalls[0].sCallId = xllm__dup_cstr(pOutput->sCallId);
+    tMessage.pToolCalls[0].sToolId = xllm__dup_cstr(pOutput->sToolId);
+    tMessage.pToolCalls[0].sToolName = xllm__dup_cstr(pOutput->sToolName);
+    tMessage.pToolCalls[0].sArgumentsJson = xllm__dup_cstr(pOutput->sArgumentsJson);
+    tMessage.pToolCalls[0].tContinuation = pOutput->tContinuation;
+    tMessage.pToolCalls[0].tVendorExtra = pOutput->tVendorExtra;
+    xllm__xvalue_addref(tMessage.pToolCalls[0].tContinuation);
+    xllm__xvalue_addref(tMessage.pToolCalls[0].tVendorExtra);
+
+    if ( xllm__append_buffer(
+            (void **)&pSession->pHistory,
+            sizeof(tMessage),
+            &pSession->iHistoryCount,
+            &pSession->iHistoryCapacity,
+            &tMessage
+         ) != XRT_NET_OK ) {
+        xllm__message_free(&tMessage);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__session_append_response_refusal_locked(
+    xllm_session *pSession,
+    const xllm_output_refusal *pOutput
+)
+{
+    xllm_message tMessage;
+
+    if ( !pSession || !pOutput || !pOutput->sText ) {
+        return XRT_NET_OK;
+    }
+
+    memset(&tMessage, 0, sizeof(tMessage));
+    tMessage.eRole = XLLM_ROLE_ASSISTANT;
+    tMessage.pParts = (xllm_content_part *)xrtCalloc(1, sizeof(xllm_content_part));
+    if ( !tMessage.pParts ) {
+        return XRT_NET_ERROR;
+    }
+
+    tMessage.iPartCount = 1u;
+    tMessage.pParts[0].eKind = XLLM_PART_TEXT;
+    tMessage.pParts[0].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+    tMessage.pParts[0].as.tSource.sMimeType = xllm__dup_cstr("text/plain");
+    tMessage.pParts[0].as.tSource.as.sText = xllm__dup_cstr(pOutput->sText);
+    if ( !tMessage.pParts[0].as.tSource.as.sText ) {
+        xllm__message_free(&tMessage);
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__append_buffer(
+            (void **)&pSession->pHistory,
+            sizeof(tMessage),
+            &pSession->iHistoryCount,
+            &pSession->iHistoryCapacity,
+            &tMessage
+         ) != XRT_NET_OK ) {
+        xllm__message_free(&tMessage);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__session_commit_response_locked(xllm_session *pSession, const xllm_response *pResponse)
+{
+    size_t i;
+
+    if ( !pSession || !pResponse ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < pResponse->iOutputCount; ++i ) {
+        const xllm_output_item *pOutput = &pResponse->pOutputs[i];
+        switch ( pOutput->eKind ) {
+            case XLLM_OUTPUT_MESSAGE:
+                if ( xllm__session_append_response_message_locked(pSession, &pOutput->as.tMessage) != XRT_NET_OK ) {
+                    return XRT_NET_ERROR;
+                }
+                break;
+            case XLLM_OUTPUT_TOOL_CALL:
+                if ( xllm__session_append_response_tool_call_locked(pSession, &pOutput->as.tToolCall) != XRT_NET_OK ) {
+                    return XRT_NET_ERROR;
+                }
+                break;
+            case XLLM_OUTPUT_REFUSAL:
+                if ( xllm__session_append_response_refusal_locked(pSession, &pOutput->as.tRefusal) != XRT_NET_OK ) {
+                    return XRT_NET_ERROR;
+                }
+                break;
+            case XLLM_OUTPUT_THINKING:
+            default:
+                break;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
+static size_t xllm__request_leading_system_count(const xllm_request *pRequest)
+{
+    size_t i = 0u;
+
+    if ( !pRequest ) {
+        return 0u;
+    }
+
+    while ( i < pRequest->iMessageCount && pRequest->pMessages[i].eRole == XLLM_ROLE_SYSTEM ) {
+        ++i;
+    }
+
+    return i;
+}
+
+static int xllm__request_insert_owned_messages(
+    xllm_request *pRequest,
+    size_t iInsertAt,
+    xllm_message *pOwnedMessages,
+    size_t iOwnedCount
+)
+{
+    xllm_message *pNewMessages;
+    size_t i;
+
+    if ( !pRequest ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( !pOwnedMessages || iOwnedCount == 0u ) {
+        return XRT_NET_OK;
+    }
+
+    if ( iInsertAt > pRequest->iMessageCount ) {
+        iInsertAt = pRequest->iMessageCount;
+    }
+
+    pNewMessages = (xllm_message *)xrtCalloc(pRequest->iMessageCount + iOwnedCount, sizeof(xllm_message));
+    if ( !pNewMessages ) {
+        xllm__message_array_free(pOwnedMessages, iOwnedCount);
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < iInsertAt; ++i ) {
+        pNewMessages[i] = pRequest->pMessages[i];
+        memset(&pRequest->pMessages[i], 0, sizeof(xllm_message));
+    }
+    for ( i = 0; i < iOwnedCount; ++i ) {
+        pNewMessages[iInsertAt + i] = pOwnedMessages[i];
+        memset(&pOwnedMessages[i], 0, sizeof(xllm_message));
+    }
+    for ( i = iInsertAt; i < pRequest->iMessageCount; ++i ) {
+        pNewMessages[iOwnedCount + i] = pRequest->pMessages[i];
+        memset(&pRequest->pMessages[i], 0, sizeof(xllm_message));
+    }
+
+    xrtFree(pRequest->pMessages);
+    xrtFree(pOwnedMessages);
+    pRequest->pMessages = pNewMessages;
+    pRequest->iMessageCount += iOwnedCount;
+    return XRT_NET_OK;
+}
+
+static int xllm__summary_append_part_snippet(xllm__text_builder *pBuilder, const xllm_content_part *pPart)
+{
+    if ( !pBuilder || !pPart ) {
+        return XRT_NET_ERROR;
+    }
+
+    switch ( pPart->eKind ) {
+        case XLLM_PART_TEXT:
+        case XLLM_PART_JSON:
+            if ( pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT && pPart->as.tSource.as.sText ) {
+                return xllm__text_builder_append_snippet(pBuilder, pPart->as.tSource.as.sText, 120u);
+            }
+            return xllm__text_builder_append_cstr(pBuilder, pPart->eKind == XLLM_PART_JSON ? "[json]" : "[text]");
+        case XLLM_PART_IMAGE:
+            return xllm__text_builder_append_cstr(pBuilder, "[image]");
+        case XLLM_PART_FILE:
+            return xllm__text_builder_append_cstr(pBuilder, "[file]");
+        case XLLM_PART_AUDIO:
+            return xllm__text_builder_append_cstr(pBuilder, "[audio]");
+        case XLLM_PART_VIDEO:
+            return xllm__text_builder_append_cstr(pBuilder, "[video]");
+        default:
+            return xllm__text_builder_append_cstr(pBuilder, "[part]");
+    }
+}
+
+static int xllm__summary_append_message_line(xllm__text_builder *pBuilder, const xllm_message *pMessage)
+{
+    size_t i;
+    bool bHasContent = false;
+
+    if ( !pBuilder || !pMessage ) {
+        return XRT_NET_ERROR;
+    }
+
+    switch ( pMessage->eRole ) {
+        case XLLM_ROLE_SYSTEM:
+            if ( xllm__text_builder_append_cstr(pBuilder, "system: ") != XRT_NET_OK ) return XRT_NET_ERROR;
+            break;
+        case XLLM_ROLE_USER:
+            if ( xllm__text_builder_append_cstr(pBuilder, "user: ") != XRT_NET_OK ) return XRT_NET_ERROR;
+            break;
+        case XLLM_ROLE_ASSISTANT:
+            if ( xllm__text_builder_append_cstr(pBuilder, "assistant: ") != XRT_NET_OK ) return XRT_NET_ERROR;
+            break;
+        case XLLM_ROLE_TOOL:
+            if ( xllm__text_builder_append_cstr(pBuilder, "tool: ") != XRT_NET_OK ) return XRT_NET_ERROR;
+            break;
+        default:
+            if ( xllm__text_builder_append_cstr(pBuilder, "message: ") != XRT_NET_OK ) return XRT_NET_ERROR;
+            break;
+    }
+
+    if ( pMessage->eRole == XLLM_ROLE_TOOL && pMessage->sToolCallId ) {
+        if ( xllm__text_builder_append_cstr(pBuilder, "call_id=") != XRT_NET_OK ||
+             xllm__text_builder_append_snippet(pBuilder, pMessage->sToolCallId, 48u) != XRT_NET_OK ||
+             xllm__text_builder_append_cstr(pBuilder, " ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+    }
+
+    for ( i = 0; i < pMessage->iToolCallCount; ++i ) {
+        const xllm_tool_call *pToolCall = &pMessage->pToolCalls[i];
+
+        if ( bHasContent && xllm__text_builder_append_cstr(pBuilder, " | ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__text_builder_append_cstr(pBuilder, "tool_call ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__text_builder_append_snippet(
+                pBuilder,
+                pToolCall->sToolName ? pToolCall->sToolName : pToolCall->sToolId,
+                48u
+             ) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( pToolCall->sArgumentsJson ) {
+            if ( xllm__text_builder_append_cstr(pBuilder, "(") != XRT_NET_OK ||
+                 xllm__text_builder_append_snippet(pBuilder, pToolCall->sArgumentsJson, 96u) != XRT_NET_OK ||
+                 xllm__text_builder_append_cstr(pBuilder, ")") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+        bHasContent = true;
+    }
+
+    for ( i = 0; i < pMessage->iPartCount; ++i ) {
+        if ( bHasContent && xllm__text_builder_append_cstr(pBuilder, " | ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__summary_append_part_snippet(pBuilder, &pMessage->pParts[i]) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        bHasContent = true;
+    }
+
+    if ( !bHasContent && xllm__text_builder_append_cstr(pBuilder, "(empty)") != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    return xllm__text_builder_append_cstr(pBuilder, "\n");
+}
+
+static char *xllm__session_build_rolling_summary(
+    const char *sPreviousSummary,
+    const xllm_message *pMessages,
+    size_t iMessageCount
+)
+{
+    xllm__text_builder tBuilder;
+    size_t i;
+
+    xllm__text_builder_init(&tBuilder, 4096u);
+
+    if ( sPreviousSummary && sPreviousSummary[0] != '\0' ) {
+        if ( xllm__text_builder_append_cstr(&tBuilder, "Previous summary:\n") != XRT_NET_OK ||
+             xllm__text_builder_append_snippet(&tBuilder, sPreviousSummary, 1536u) != XRT_NET_OK ||
+             xllm__text_builder_append_cstr(&tBuilder, "\n\n") != XRT_NET_OK ) {
+            xllm__text_builder_reset(&tBuilder);
+            return NULL;
+        }
+    }
+
+    if ( pMessages && iMessageCount != 0u ) {
+        if ( xllm__text_builder_append_cstr(&tBuilder, "Recently compacted turns:\n") != XRT_NET_OK ) {
+            xllm__text_builder_reset(&tBuilder);
+            return NULL;
+        }
+        for ( i = 0; i < iMessageCount; ++i ) {
+            if ( xllm__summary_append_message_line(&tBuilder, &pMessages[i]) != XRT_NET_OK ) {
+                xllm__text_builder_reset(&tBuilder);
+                return NULL;
+            }
+        }
+    }
+
+    if ( !tBuilder.sText ) {
+        return xllm__dup_cstr("");
+    }
+
+    return tBuilder.sText;
+}
+
+static char *xllm__session_build_summary_prompt_text(
+    const char *sPreviousSummary,
+    const xllm_message *pMessages,
+    size_t iMessageCount
+)
+{
+    xllm__text_builder tBuilder;
+    size_t i;
+
+    xllm__text_builder_init(&tBuilder, 12288u);
+    if ( xllm__text_builder_append_cstr(&tBuilder, "Update the rolling session summary.\n\n") != XRT_NET_OK ||
+         xllm__text_builder_append_cstr(&tBuilder, "Previous summary:\n") != XRT_NET_OK ) {
+        xllm__text_builder_reset(&tBuilder);
+        return NULL;
+    }
+
+    if ( sPreviousSummary && sPreviousSummary[0] != '\0' ) {
+        if ( xllm__text_builder_append_cstr(&tBuilder, sPreviousSummary) != XRT_NET_OK ) {
+            xllm__text_builder_reset(&tBuilder);
+            return NULL;
+        }
+    } else if ( xllm__text_builder_append_cstr(&tBuilder, "(none)") != XRT_NET_OK ) {
+        xllm__text_builder_reset(&tBuilder);
+        return NULL;
+    }
+
+    if ( xllm__text_builder_append_cstr(&tBuilder, "\n\nNewly compacted conversation:\n") != XRT_NET_OK ) {
+        xllm__text_builder_reset(&tBuilder);
+        return NULL;
+    }
+
+    if ( pMessages && iMessageCount != 0u ) {
+        for ( i = 0; i < iMessageCount; ++i ) {
+            if ( xllm__summary_append_message_line(&tBuilder, &pMessages[i]) != XRT_NET_OK ) {
+                xllm__text_builder_reset(&tBuilder);
+                return NULL;
+            }
+        }
+    } else if ( xllm__text_builder_append_cstr(&tBuilder, "(none)\n") != XRT_NET_OK ) {
+        xllm__text_builder_reset(&tBuilder);
+        return NULL;
+    }
+
+    if ( xllm__text_builder_append_cstr(&tBuilder, "\nWrite the updated summary now.\n") != XRT_NET_OK ) {
+        xllm__text_builder_reset(&tBuilder);
+        return NULL;
+    }
+
+    if ( !tBuilder.sText ) {
+        return xllm__dup_cstr("");
+    }
+
+    return tBuilder.sText;
+}
+
+static char *xllm__session_try_model_summary_locked(
+    xllm_session *pSession,
+    const char *sPreviousSummary,
+    const xllm_message *pMessages,
+    size_t iMessageCount,
+    xllm__session_compact_trace_state *pTraceState
+)
+{
+    const char *sSummaryProfileId;
+    xllm_turn tTurn;
+    xllm_request tRequest;
+    xllm_call_options tCallOptions;
+    xllm_response *pResponse = NULL;
+    char *sPromptText = NULL;
+    char *sSummaryText = NULL;
+    int32 iStatus;
+
+    if ( !pSession || !pSession->pRuntime ) {
+        return NULL;
+    }
+
+    sSummaryProfileId = pSession->tOptions.sSummarizerProfileId;
+    if ( !sSummaryProfileId ||
+         !xllm__runtime_find_profile(pSession->pRuntime, sSummaryProfileId) ) {
+        sSummaryProfileId = pSession->sProfileId;
+    }
+    if ( !sSummaryProfileId ||
+         !xllm__runtime_find_profile(pSession->pRuntime, sSummaryProfileId) ) {
+        return NULL;
+    }
+    if ( pTraceState ) {
+        pTraceState->bRemoteSummaryAttempted = true;
+        pTraceState->sSummaryProfileId = sSummaryProfileId;
+    }
+
+    sPromptText = xllm__session_build_summary_prompt_text(
+        sPreviousSummary,
+        pMessages,
+        iMessageCount
+    );
+    if ( !sPromptText ) {
+        return NULL;
+    }
+
+    xllm_turn_init(&tTurn);
+    xllm_request_init(&tRequest);
+    xllm_call_options_init(&tCallOptions);
+    tTurn.eSlot = XLLM_SLOT_TEXT;
+    tTurn.eSystemMode = XLLM_SYSTEM_REPLACE;
+    tTurn.tGeneration.tTemperature.bSet = true;
+    tTurn.tGeneration.tTemperature.fValue = 0.1;
+    tTurn.tGeneration.tMaxOutputTokens.bSet = true;
+    tTurn.tGeneration.tMaxOutputTokens.iValue = 512u;
+    tTurn.tReasoning.tEnabled.bSet = true;
+    tTurn.tReasoning.tEnabled.bValue = false;
+    tCallOptions.eStreamMode = XLLM_STREAM_OFF;
+
+    iStatus = xllm_turn_set_system_prompt(&tTurn, xllm__kSessionSummarySystemPrompt);
+    if ( iStatus == XRT_NET_OK ) {
+        iStatus = xllm_turn_add_user_text(&tTurn, sPromptText);
+    }
+    if ( iStatus == XRT_NET_OK ) {
+        iStatus = xllm__build_request_from_turn(&tRequest, sSummaryProfileId, NULL, &tTurn);
+    }
+    if ( iStatus == XRT_NET_OK ) {
+        iStatus = xllm_chat(pSession->pRuntime, &tRequest, &tCallOptions, &pResponse);
+    }
+    if ( iStatus == XRT_NET_OK &&
+         pResponse &&
+         pResponse->eStatus != XLLM_STATUS_CANCELLED &&
+         pResponse->eStatus != XLLM_STATUS_ERRORED &&
+         pResponse->eStatus != XLLM_STATUS_TOOL_CALL_REQUIRED ) {
+        sSummaryText = xllm__dup_trimmed_cstr(xllm_response_get_text(pResponse));
+        if ( sSummaryText && sSummaryText[0] == '\0' ) {
+            xllm__free_cstr(&sSummaryText);
+        }
+        if ( sSummaryText && pTraceState ) {
+            pTraceState->bRemoteSummarySucceeded = true;
+        }
+    }
+
+    xllm_response_free(pResponse);
+    xllm_request_reset(&tRequest);
+    xllm_turn_reset(&tTurn);
+    xllm__free_cstr(&sPromptText);
+    return sSummaryText;
+}
+
+static int xllm__session_build_summary_message_array(
+    const char *sSummary,
+    uint32 uSummaryTurns,
+    xllm_message **ppMessages,
+    size_t *piMessageCount
+)
+{
+    xllm_message *pMessages;
+    char sPrefix[96];
+    xllm__text_builder tBuilder;
+
+    if ( !ppMessages || !piMessageCount ) {
+        return XRT_NET_ERROR;
+    }
+
+    *ppMessages = NULL;
+    *piMessageCount = 0u;
+    if ( !sSummary || sSummary[0] == '\0' ) {
+        return XRT_NET_OK;
+    }
+
+    pMessages = (xllm_message *)xrtCalloc(1u, sizeof(xllm_message));
+    if ( !pMessages ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm__text_builder_init(&tBuilder, 0u);
+    if ( snprintf(sPrefix, sizeof(sPrefix), "Session summary (%u turns):\n", (unsigned)uSummaryTurns) <= 0 ||
+         xllm__text_builder_append_cstr(&tBuilder, sPrefix) != XRT_NET_OK ||
+         xllm__text_builder_append_cstr(&tBuilder, sSummary) != XRT_NET_OK ) {
+        xllm__text_builder_reset(&tBuilder);
+        xrtFree(pMessages);
+        return XRT_NET_ERROR;
+    }
+
+    pMessages[0].eRole = XLLM_ROLE_SYSTEM;
+    pMessages[0].pParts = (xllm_content_part *)xrtCalloc(1u, sizeof(xllm_content_part));
+    if ( !pMessages[0].pParts ) {
+        xllm__text_builder_reset(&tBuilder);
+        xrtFree(pMessages);
+        return XRT_NET_ERROR;
+    }
+
+    pMessages[0].iPartCount = 1u;
+    pMessages[0].pParts[0].eKind = XLLM_PART_TEXT;
+    pMessages[0].pParts[0].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+    pMessages[0].pParts[0].as.tSource.sMimeType = xllm__dup_cstr("text/plain");
+    pMessages[0].pParts[0].as.tSource.as.sText = tBuilder.sText;
+    if ( !pMessages[0].pParts[0].as.tSource.sMimeType || !pMessages[0].pParts[0].as.tSource.as.sText ) {
+        tBuilder.sText = NULL;
+        xllm__text_builder_reset(&tBuilder);
+        xllm__message_array_free(pMessages, 1u);
+        return XRT_NET_ERROR;
+    }
+
+    tBuilder.sText = NULL;
+    xllm__text_builder_reset(&tBuilder);
+    *ppMessages = pMessages;
+    *piMessageCount = 1u;
+    return XRT_NET_OK;
+}
+
+static int xllm__session_build_request_snapshot(
+    xllm_session *pSession,
+    const xllm_turn_request *pTurn,
+    xllm_request *pOut
+)
+{
+    xllm_message *pHistorySnapshot = NULL;
+    xllm_message *pSummaryMessages = NULL;
+    size_t iHistoryCount = 0u;
+    size_t iSummaryMessageCount = 0u;
+    char *sProfileId = NULL;
+    char *sSystemPrompt = NULL;
+    char *sSessionSummary = NULL;
+    uint32 uSummaryTurns = 0u;
+    int32 iStatus;
+
+    if ( !pSession || !pTurn || !pOut ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm_request_init(pOut);
+
+    xllm__session_lock(pSession);
+    sProfileId = xllm__dup_cstr(pSession->sProfileId);
+    sSystemPrompt = xllm__dup_cstr(pSession->sSystemPrompt);
+    sSessionSummary = xllm__dup_cstr(pSession->sSessionSummary);
+    uSummaryTurns = pSession->uSummaryTurns;
+    if ( sProfileId &&
+         xllm__message_array_clone(&pHistorySnapshot, &iHistoryCount, pSession->pHistory, pSession->iHistoryCount) != XRT_NET_OK ) {
+        xllm__session_unlock(pSession);
+        xllm__free_cstr(&sProfileId);
+        xllm__free_cstr(&sSystemPrompt);
+        xllm__free_cstr(&sSessionSummary);
+        return XRT_NET_ERROR;
+    }
+    xllm__session_unlock(pSession);
+
+    if ( !sProfileId ) {
+        xllm__message_array_free(pHistorySnapshot, iHistoryCount);
+        xllm__free_cstr(&sSystemPrompt);
+        xllm__free_cstr(&sSessionSummary);
+        return XRT_NET_ERROR;
+    }
+
+    iStatus = xllm__build_request_from_turn(pOut, sProfileId, sSystemPrompt, pTurn);
+    xllm__free_cstr(&sProfileId);
+    xllm__free_cstr(&sSystemPrompt);
+    if ( iStatus != XRT_NET_OK ) {
+        xllm__message_array_free(pHistorySnapshot, iHistoryCount);
+        xllm__free_cstr(&sSessionSummary);
+        return iStatus;
+    }
+
+    if ( xllm__session_build_summary_message_array(
+            sSessionSummary,
+            uSummaryTurns,
+            &pSummaryMessages,
+            &iSummaryMessageCount
+         ) != XRT_NET_OK ) {
+        xllm__free_cstr(&sSessionSummary);
+        xllm__message_array_free(pHistorySnapshot, iHistoryCount);
+        xllm_request_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+    xllm__free_cstr(&sSessionSummary);
+
+    if ( xllm__request_insert_owned_messages(
+            pOut,
+            xllm__request_leading_system_count(pOut),
+            pHistorySnapshot,
+            iHistoryCount
+         ) != XRT_NET_OK ) {
+        xllm__message_array_free(pSummaryMessages, iSummaryMessageCount);
+        xllm_request_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__request_insert_owned_messages(
+            pOut,
+            xllm__request_leading_system_count(pOut),
+            pSummaryMessages,
+            iSummaryMessageCount
+         ) != XRT_NET_OK ) {
+        xllm_request_reset(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static uint32 xllm__session_snapshot_input_tokens(xllm_session *pSession)
+{
+    xllm_turn tTurn;
+    xllm_request tRequest;
+    xllm_token_count_result tTokens;
+    uint32 uInputTokens = 0u;
+
+    if ( !pSession ) {
+        return 0u;
+    }
+
+    xllm_turn_init(&tTurn);
+    if ( xllm__session_build_request_snapshot(pSession, &tTurn, &tRequest) == XRT_NET_OK ) {
+        memset(&tTokens, 0, sizeof(tTokens));
+        if ( xllm_count_tokens(pSession->pRuntime, &tRequest, &tTokens, NULL) == XRT_NET_OK ) {
+            uInputTokens = tTokens.uInputTokens;
+        }
+        xllm_request_reset(&tRequest);
+    }
+    xllm_turn_reset(&tTurn);
+    return uInputTokens;
+}
+
+static int xllm__session_snapshot_budget(
+    xllm_session *pSession,
+    uint32 *puInputTokens,
+    uint32 *puTargetInputTokens
+)
+{
+    xllm_turn tTurn;
+    xllm_request tRequest;
+    xllm_token_count_result tTokens;
+    const xllm_profile *pProfile;
+    const xllm_model_binding *pBinding = NULL;
+    uint32 uReservedOutputTokens = 0u;
+    int32 iStatus;
+
+    if ( puInputTokens ) {
+        *puInputTokens = 0u;
+    }
+    if ( puTargetInputTokens ) {
+        *puTargetInputTokens = 0u;
+    }
+    if ( !pSession ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm__session_lock(pSession);
+    uReservedOutputTokens = pSession->tOptions.uReserveOutputTokens;
+    xllm__session_unlock(pSession);
+
+    xllm_turn_init(&tTurn);
+    iStatus = xllm__session_build_request_snapshot(pSession, &tTurn, &tRequest);
+    if ( iStatus != XRT_NET_OK ) {
+        xllm_turn_reset(&tTurn);
+        return iStatus;
+    }
+
+    memset(&tTokens, 0, sizeof(tTokens));
+    iStatus = xllm_count_tokens(pSession->pRuntime, &tRequest, &tTokens, NULL);
+    if ( iStatus != XRT_NET_OK ) {
+        xllm_request_reset(&tRequest);
+        xllm_turn_reset(&tTurn);
+        return iStatus;
+    }
+
+    if ( puInputTokens ) {
+        *puInputTokens = tTokens.uInputTokens;
+    }
+
+    pProfile = xllm__runtime_find_profile(pSession->pRuntime, tRequest.sProfileId);
+    if ( pProfile ) {
+        pBinding = xllm__request_requires_multimodal(&tRequest)
+            ? &pProfile->tModels.tMultimodal
+            : &pProfile->tModels.tText;
+    }
+
+    if ( uReservedOutputTokens == 0u ) {
+        uReservedOutputTokens = tTokens.uEstimatedOutputReserve;
+    }
+    if ( uReservedOutputTokens == 0u && pBinding ) {
+        uReservedOutputTokens = pBinding->tCaps.uRecommendedOutputReserve;
+    }
+    if ( uReservedOutputTokens == 0u && pBinding ) {
+        uReservedOutputTokens = pBinding->tCaps.uMaxOutputTokens;
+    }
+    if ( uReservedOutputTokens == 0u ) {
+        uReservedOutputTokens = 1024u;
+    }
+
+    if ( puTargetInputTokens && pBinding ) {
+        if ( pBinding->tCaps.uMaxInputTokens != 0u ) {
+            *puTargetInputTokens = pBinding->tCaps.uMaxInputTokens;
+        } else if ( pBinding->tCaps.uMaxContextTokens > uReservedOutputTokens ) {
+            *puTargetInputTokens = pBinding->tCaps.uMaxContextTokens - uReservedOutputTokens;
+        } else if ( pBinding->tCaps.uMaxContextTokens != 0u && uReservedOutputTokens == 0u ) {
+            *puTargetInputTokens = pBinding->tCaps.uMaxContextTokens;
+        }
+    }
+
+    xllm_request_reset(&tRequest);
+    xllm_turn_reset(&tTurn);
+    return XRT_NET_OK;
+}
+
+static bool xllm__session_should_auto_compact(xllm_session *pSession)
+{
+    bool bEnableAutoCompact;
+    bool bTriggered;
+    double fCompactTriggerRatio;
+    uint32 uCompactTriggerTurns;
+    uint32 uKeepRecentTurns;
+    uint32 uCommittedTurns;
+    uint32 uInputTokens = 0u;
+    uint32 uTargetInputTokens = 0u;
+
+    if ( !pSession ) {
+        return false;
+    }
+
+    xllm__session_lock(pSession);
+    bEnableAutoCompact = pSession->tOptions.bEnableAutoCompact;
+    fCompactTriggerRatio = pSession->tOptions.fCompactTriggerRatio;
+    uCompactTriggerTurns = pSession->tOptions.uCompactTriggerTurns;
+    uKeepRecentTurns = pSession->tOptions.uKeepRecentTurns;
+    uCommittedTurns = pSession->uCommittedTurns;
+    xllm__session_unlock(pSession);
+
+    if ( !bEnableAutoCompact || uCommittedTurns == 0u ) {
+        xllm__session_trace_auto_compact_check(
+            pSession,
+            false,
+            uCommittedTurns,
+            uKeepRecentTurns,
+            0u,
+            0u,
+            uCompactTriggerTurns,
+            fCompactTriggerRatio
+        );
+        return false;
+    }
+    if ( uCompactTriggerTurns != 0u && uCommittedTurns < uCompactTriggerTurns ) {
+        xllm__session_trace_auto_compact_check(
+            pSession,
+            false,
+            uCommittedTurns,
+            uKeepRecentTurns,
+            0u,
+            0u,
+            uCompactTriggerTurns,
+            fCompactTriggerRatio
+        );
+        return false;
+    }
+    if ( uKeepRecentTurns != 0u && uCommittedTurns <= uKeepRecentTurns ) {
+        xllm__session_trace_auto_compact_check(
+            pSession,
+            false,
+            uCommittedTurns,
+            uKeepRecentTurns,
+            0u,
+            0u,
+            uCompactTriggerTurns,
+            fCompactTriggerRatio
+        );
+        return false;
+    }
+
+    if ( xllm__session_snapshot_budget(pSession, &uInputTokens, &uTargetInputTokens) != XRT_NET_OK ) {
+        xllm__session_trace_auto_compact_check(
+            pSession,
+            false,
+            uCommittedTurns,
+            uKeepRecentTurns,
+            uInputTokens,
+            uTargetInputTokens,
+            uCompactTriggerTurns,
+            fCompactTriggerRatio
+        );
+        return false;
+    }
+    if ( uTargetInputTokens == 0u ) {
+        xllm__session_trace_auto_compact_check(
+            pSession,
+            false,
+            uCommittedTurns,
+            uKeepRecentTurns,
+            uInputTokens,
+            uTargetInputTokens,
+            uCompactTriggerTurns,
+            fCompactTriggerRatio
+        );
+        return false;
+    }
+
+    if ( fCompactTriggerRatio <= 0.0 || fCompactTriggerRatio > 1.0 ) {
+        fCompactTriggerRatio = 0.85;
+    }
+
+    bTriggered = (double)uInputTokens >= ((double)uTargetInputTokens * fCompactTriggerRatio);
+    if ( bTriggered ) {
+        xllm__session_logf(
+            pSession,
+            XLLM_LOG_DEBUG,
+            "xllm.session",
+            "auto compact triggered: committed_turns=%u input_tokens=%u target_input_tokens=%u ratio=%.2f",
+            (unsigned)uCommittedTurns,
+            (unsigned)uInputTokens,
+            (unsigned)uTargetInputTokens,
+            fCompactTriggerRatio
+        );
+    }
+    xllm__session_trace_auto_compact_check(
+        pSession,
+        bTriggered,
+        uCommittedTurns,
+        uKeepRecentTurns,
+        uInputTokens,
+        uTargetInputTokens,
+        uCompactTriggerTurns,
+        fCompactTriggerRatio
+    );
+    return bTriggered;
+}
+
+static int xllm__session_commit_turn(
+    xllm_session *pSession,
+    const xllm_turn_request *pTurn,
+    const xllm_response *pResponse
+)
+{
+    int32 iStatus = XRT_NET_OK;
+
+    if ( !pSession || !pTurn || !pResponse ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm__session_lock(pSession);
+    if ( xllm__session_append_history_array_locked(pSession, pTurn->pMessages, pTurn->iMessageCount) != XRT_NET_OK ||
+         xllm__session_commit_response_locked(pSession, pResponse) != XRT_NET_OK ) {
+        iStatus = XRT_NET_ERROR;
+    } else {
+        ++pSession->uCommittedTurns;
+    }
+    xllm__session_unlock(pSession);
+    return iStatus;
+}
+
+static xllm__send_async_task *xllm__send_async_task_create(
+    xllm *pLlm,
+    const xllm_turn *pTurn,
+    const xllm_call_options *pOptions
+)
+{
+    xllm__send_async_task *pTask;
+
+    if ( !pLlm || !pTurn ) {
+        return NULL;
+    }
+
+    pTask = (xllm__send_async_task *)xrtCalloc(1, sizeof(*pTask));
+    if ( !pTask ) {
+        return NULL;
+    }
+
+    pTask->pLlm = pLlm;
+    if ( xllm__turn_clone(&pTask->tTurn, pTurn) != XRT_NET_OK ) {
+        xrtFree(pTask);
+        return NULL;
+    }
+
+    if ( pOptions ) {
+        if ( xllm__call_options_clone(&pTask->tOptions, pOptions) != XRT_NET_OK ) {
+            xllm_turn_reset(&pTask->tTurn);
+            xrtFree(pTask);
+            return NULL;
+        }
+        pTask->bHasOptions = true;
+    }
+
+    return pTask;
+}
+
+static void xllm__send_async_task_destroy(xllm__send_async_task *pTask)
+{
+    if ( !pTask ) {
+        return;
+    }
+
+    xllm_turn_reset(&pTask->tTurn);
+    if ( pTask->bHasOptions ) {
+        xllm__call_options_reset(&pTask->tOptions);
+    }
+    xrtFree(pTask);
+}
+
+static int32 xllm__send_async_task_run(xllm__send_async_task *pTask, xfuture_result *pOut)
+{
+    xllm_response *pResponse = NULL;
+    int32 iStatus;
+
+    if ( !pTask ) {
+        return xllm__async_future_result_error(pOut, XRT_NET_ERROR, "xllm send async task is null");
+    }
+
+    iStatus = xllm_send(
+        pTask->pLlm,
+        &pTask->tTurn,
+        pTask->bHasOptions ? &pTask->tOptions : NULL,
+        &pResponse
+    );
+
+    if ( iStatus == XRT_NET_OK ) {
+        memset(pOut, 0, sizeof(*pOut));
+        pOut->iStatus = XRT_NET_OK;
+        pOut->pValue = pResponse;
+    } else {
+        if ( pResponse ) {
+            xllm_response_free(pResponse);
+        }
+        (void)xllm__async_future_result_error(pOut, iStatus, "xllm async send failed");
+    }
+
+    xllm__send_async_task_destroy(pTask);
+    return pOut ? pOut->iStatus : iStatus;
+}
+
+static int32 xllm__send_async_task_thread_fn(ptr pArg, xfuture_result *pOut)
+{
+    return xllm__send_async_task_run((xllm__send_async_task *)pArg, pOut);
+}
+
+static int32 xllm__send_async_task_engine_fn(xnetworker *pWorker, ptr pArg, xfuture_result *pOut)
+{
+    (void)pWorker;
+    return xllm__send_async_task_run((xllm__send_async_task *)pArg, pOut);
+}
+
+static int32 xllm__send_async_task_co_fn(ptr pArg, xfuture_result *pOut)
+{
+    return xllm__send_async_task_run((xllm__send_async_task *)pArg, pOut);
+}
+
+static xllm__session_async_chat_task *xllm__session_async_chat_task_create(
+    xllm_session *pSession,
+    const xllm_turn_request *pTurn,
+    const xllm_call_options *pOptions
+)
+{
+    xllm__session_async_chat_task *pTask;
+
+    if ( !pSession || !pTurn ) {
+        return NULL;
+    }
+
+    pTask = (xllm__session_async_chat_task *)xrtCalloc(1, sizeof(*pTask));
+    if ( !pTask ) {
+        return NULL;
+    }
+
+    pTask->pSession = pSession;
+    if ( xllm__turn_clone(&pTask->tTurn, pTurn) != XRT_NET_OK ) {
+        xrtFree(pTask);
+        return NULL;
+    }
+
+    if ( pOptions ) {
+        if ( xllm__call_options_clone(&pTask->tOptions, pOptions) != XRT_NET_OK ) {
+            xllm_turn_reset(&pTask->tTurn);
+            xrtFree(pTask);
+            return NULL;
+        }
+        pTask->bHasOptions = true;
+    }
+
+    return pTask;
+}
+
+static void xllm__session_async_chat_task_destroy(xllm__session_async_chat_task *pTask)
+{
+    if ( !pTask ) {
+        return;
+    }
+
+    xllm_turn_reset(&pTask->tTurn);
+    if ( pTask->bHasOptions ) {
+        xllm__call_options_reset(&pTask->tOptions);
+    }
+    xrtFree(pTask);
+}
+
+static int32 xllm__session_async_chat_task_run(xllm__session_async_chat_task *pTask, xfuture_result *pOut)
+{
+    xllm_response *pResponse = NULL;
+    int32 iStatus;
+
+    if ( !pTask ) {
+        return xllm__async_future_result_error(pOut, XRT_NET_ERROR, "xllm session async task is null");
+    }
+
+    iStatus = xllm_session_chat(
+        pTask->pSession,
+        &pTask->tTurn,
+        pTask->bHasOptions ? &pTask->tOptions : NULL,
+        &pResponse
+    );
+
+    if ( iStatus == XRT_NET_OK ) {
+        memset(pOut, 0, sizeof(*pOut));
+        pOut->iStatus = XRT_NET_OK;
+        pOut->pValue = pResponse;
+    } else {
+        if ( pResponse ) {
+            xllm_response_free(pResponse);
+        }
+        (void)xllm__async_future_result_error(pOut, iStatus, "xllm session async chat failed");
+    }
+
+    xllm__session_async_chat_task_destroy(pTask);
+    return pOut ? pOut->iStatus : iStatus;
+}
+
+static int32 xllm__session_async_chat_task_thread_fn(ptr pArg, xfuture_result *pOut)
+{
+    return xllm__session_async_chat_task_run((xllm__session_async_chat_task *)pArg, pOut);
+}
+
+static int32 xllm__session_async_chat_task_engine_fn(xnetworker *pWorker, ptr pArg, xfuture_result *pOut)
+{
+    (void)pWorker;
+    return xllm__session_async_chat_task_run((xllm__session_async_chat_task *)pArg, pOut);
+}
+
+static int32 xllm__session_async_chat_task_co_fn(ptr pArg, xfuture_result *pOut)
+{
+    return xllm__session_async_chat_task_run((xllm__session_async_chat_task *)pArg, pOut);
 }
 
 XLLM_API xllm *xllm_create(xllm_runtime *pRuntime, const xllm_create_options *pOptions)
@@ -3964,8 +7351,8 @@ XLLM_API int xllm_send(
         return iStatus;
     }
 
-    iStatus = xllm_chat(
-        pLlm->pRuntime,
+    iStatus = xllm__send_with_tool_loop(
+        pLlm,
         &tRequest,
         xllm__resolve_call_options(&pLlm->tDefaultCallOptions, pOptions),
         ppResponse
@@ -3980,25 +7367,23 @@ XLLM_API xfuture *xllm_send_async_thread(
     const xllm_call_options *pOptions
 )
 {
-    xllm_request tRequest;
+    xllm__send_async_task *pTask;
     xfuture *pFuture;
 
     if ( !pLlm || !pTurn || !pLlm->sProfileId ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm send arguments are invalid");
     }
 
-    xllm_request_init(&tRequest);
-    if ( xllm__build_request_from_turn(&tRequest, pLlm->sProfileId, pLlm->sSystemPrompt, pTurn) != XRT_NET_OK ) {
-        xllm_request_reset(&tRequest);
+    pTask = xllm__send_async_task_create(pLlm, pTurn, pOptions);
+    if ( !pTask ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build request");
     }
 
-    pFuture = xllm_chat_async_thread(
-        pLlm->pRuntime,
-        &tRequest,
-        xllm__resolve_call_options(&pLlm->tDefaultCallOptions, pOptions)
-    );
-    xllm_request_reset(&tRequest);
+    pFuture = xTaskRunThread(xllm__send_async_task_thread_fn, pTask, 0u);
+    if ( !pFuture ) {
+        xllm__send_async_task_destroy(pTask);
+        return xllm__make_error_future(XRT_NET_ERROR, "xllm async send task create failed");
+    }
     return pFuture;
 }
 
@@ -4010,27 +7395,23 @@ XLLM_API xfuture *xllm_send_async_engine(
     const xllm_call_options *pOptions
 )
 {
-    xllm_request tRequest;
+    xllm__send_async_task *pTask;
     xfuture *pFuture;
 
     if ( !pLlm || !pTurn || !pLlm->sProfileId ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm send arguments are invalid");
     }
 
-    xllm_request_init(&tRequest);
-    if ( xllm__build_request_from_turn(&tRequest, pLlm->sProfileId, pLlm->sSystemPrompt, pTurn) != XRT_NET_OK ) {
-        xllm_request_reset(&tRequest);
+    pTask = xllm__send_async_task_create(pLlm, pTurn, pOptions);
+    if ( !pTask ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build request");
     }
 
-    pFuture = xllm_chat_async_engine(
-        pLlm->pRuntime,
-        pEngine,
-        uAffinityKey,
-        &tRequest,
-        xllm__resolve_call_options(&pLlm->tDefaultCallOptions, pOptions)
-    );
-    xllm_request_reset(&tRequest);
+    pFuture = xTaskRunEngine(pEngine, uAffinityKey, xllm__send_async_task_engine_fn, pTask);
+    if ( !pFuture ) {
+        xllm__send_async_task_destroy(pTask);
+        return xllm__make_error_future(XRT_NET_ERROR, "xllm async engine send task create failed");
+    }
     return pFuture;
 }
 
@@ -4042,27 +7423,23 @@ XLLM_API xfuture *xllm_send_async_co(
     size_t iStackSize
 )
 {
-    xllm_request tRequest;
+    xllm__send_async_task *pTask;
     xfuture *pFuture;
 
     if ( !pLlm || !pTurn || !pLlm->sProfileId ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm send arguments are invalid");
     }
 
-    xllm_request_init(&tRequest);
-    if ( xllm__build_request_from_turn(&tRequest, pLlm->sProfileId, pLlm->sSystemPrompt, pTurn) != XRT_NET_OK ) {
-        xllm_request_reset(&tRequest);
+    pTask = xllm__send_async_task_create(pLlm, pTurn, pOptions);
+    if ( !pTask ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build request");
     }
 
-    pFuture = xllm_chat_async_co(
-        pLlm->pRuntime,
-        pSched,
-        &tRequest,
-        xllm__resolve_call_options(&pLlm->tDefaultCallOptions, pOptions),
-        iStackSize
-    );
-    xllm_request_reset(&tRequest);
+    pFuture = xTaskRunCo(pSched, xllm__send_async_task_co_fn, pTask, iStackSize);
+    if ( !pFuture ) {
+        xllm__send_async_task_destroy(pTask);
+        return xllm__make_error_future(XRT_NET_ERROR, "xllm async coroutine send task create failed");
+    }
     return pFuture;
 }
 
@@ -4085,9 +7462,15 @@ XLLM_API int xllm_session_create(
     }
 
     pSession->pRuntime = pRuntime;
+    pSession->pMutex = xrtMutexCreate();
+    if ( !pSession->pMutex ) {
+        xrtFree(pSession);
+        return XRT_NET_ERROR;
+    }
     xllm_session_options_init(&pSession->tOptions);
     if ( pOptions ) {
         if ( xllm__session_options_clone(&pSession->tOptions, pOptions) != XRT_NET_OK ) {
+            xrtMutexDestroy(pSession->pMutex);
             xrtFree(pSession);
             return XRT_NET_ERROR;
         }
@@ -4110,9 +7493,13 @@ XLLM_API void xllm_session_destroy(xllm_session *pSession)
         return;
     }
 
+    xllm__session_reset_locked(pSession);
     xllm__free_cstr(&pSession->sProfileId);
     xllm__free_cstr(&pSession->sSystemPrompt);
     xllm__session_options_reset(&pSession->tOptions);
+    if ( pSession->pMutex ) {
+        xrtMutexDestroy(pSession->pMutex);
+    }
     xrtFree(pSession);
 }
 
@@ -4138,7 +7525,14 @@ XLLM_API int xllm_session_set_system_prompt(xllm_session *pSession, const char *
 
 XLLM_API int xllm_session_clear_history(xllm_session *pSession)
 {
-    return pSession ? XRT_NET_OK : XRT_NET_ERROR;
+    if ( !pSession ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm__session_lock(pSession);
+    xllm__session_reset_locked(pSession);
+    xllm__session_unlock(pSession);
+    return XRT_NET_OK;
 }
 
 XLLM_API int xllm_session_compact(
@@ -4147,13 +7541,163 @@ XLLM_API int xllm_session_compact(
     xllm_compact_result *pResult
 )
 {
-    (void)pOptions;
+    xllm_message *pNewHistory = NULL;
+    size_t iNewHistoryCount = 0u;
+    xllm_compact_strategy eStrategy;
+    uint32 uKeepRecentTurns;
+    uint32 uRemovedTurns = 0u;
+    uint32 uNewSummaryTurns = 0u;
+    size_t iKeepStart;
+    char *sOldSummary = NULL;
+    char *sNewSummary = NULL;
+    xllm__session_compact_trace_state tTraceState;
 
     if ( !pSession || !pResult ) {
         return XRT_NET_ERROR;
     }
 
     memset(pResult, 0, sizeof(*pResult));
+    memset(&tTraceState, 0, sizeof(tTraceState));
+
+    pResult->uInputTokensBefore = xllm__session_snapshot_input_tokens(pSession);
+    tTraceState.uInputTokensBefore = pResult->uInputTokensBefore;
+
+    xllm__session_lock(pSession);
+    eStrategy = pOptions ? pOptions->eStrategy : pSession->tOptions.eCompactStrategy;
+    if ( eStrategy == XLLM_COMPACT_CUSTOM ) {
+        eStrategy = pSession->tOptions.eCompactStrategy;
+    }
+    if ( pOptions && pOptions->eMode == XLLM_COMPACT_TRUNCATE_ONLY ) {
+        eStrategy = XLLM_COMPACT_TRUNCATE;
+    }
+    uKeepRecentTurns = pSession->tOptions.uKeepRecentTurns ? pSession->tOptions.uKeepRecentTurns : 4u;
+    if ( pOptions && pOptions->eMode == XLLM_COMPACT_SUMMARIZE_OLDER_THAN_TURN ) {
+        if ( pOptions->uOlderThanTurn >= pSession->uCommittedTurns ) {
+            uKeepRecentTurns = 0u;
+        } else {
+            uKeepRecentTurns = pSession->uCommittedTurns - pOptions->uOlderThanTurn;
+        }
+    }
+    tTraceState.eStrategy = eStrategy;
+    tTraceState.uKeepRecentTurns = uKeepRecentTurns;
+    tTraceState.uSummaryTurnsBefore = pSession->uSummaryTurns;
+
+    iKeepStart = xllm__session_history_keep_start_index(
+        pSession->pHistory,
+        pSession->iHistoryCount,
+        uKeepRecentTurns
+    );
+    uRemovedTurns = xllm__session_history_count_turns_prefix(pSession->pHistory, pSession->iHistoryCount, iKeepStart);
+    tTraceState.uRemovedTurns = uRemovedTurns;
+    if ( iKeepStart > 0u && iKeepStart < pSession->iHistoryCount ) {
+        if ( eStrategy == XLLM_COMPACT_SUMMARIZE ) {
+            sOldSummary = xllm__dup_cstr(pSession->sSessionSummary);
+            if ( pSession->uSummaryTurns > 0u ) {
+                uNewSummaryTurns = pSession->uSummaryTurns;
+            }
+            /* Hold the session lock so compaction sees a stable history snapshot while the
+             * optional model-based summarizer runs. */
+            sNewSummary = xllm__session_try_model_summary_locked(
+                pSession,
+                sOldSummary,
+                pSession->pHistory,
+                iKeepStart,
+                &tTraceState
+            );
+            if ( !sNewSummary ) {
+                sNewSummary = xllm__session_build_rolling_summary(
+                    sOldSummary,
+                    pSession->pHistory,
+                    iKeepStart
+                );
+                if ( sNewSummary ) {
+                    tTraceState.bLocalFallbackUsed = true;
+                }
+            }
+            xllm__free_cstr(&sOldSummary);
+        }
+        if ( xllm__message_array_clone(
+                &pNewHistory,
+                &iNewHistoryCount,
+                pSession->pHistory + iKeepStart,
+                pSession->iHistoryCount - iKeepStart
+             ) == XRT_NET_OK ) {
+            xllm__session_history_reset_locked(pSession);
+            pSession->pHistory = pNewHistory;
+            pSession->iHistoryCount = iNewHistoryCount;
+            pSession->iHistoryCapacity = iNewHistoryCount;
+            pSession->uCommittedTurns = xllm__session_history_count_turns(pSession->pHistory, pSession->iHistoryCount);
+            if ( eStrategy == XLLM_COMPACT_SUMMARIZE && sNewSummary ) {
+                xllm__free_cstr(&pSession->sSessionSummary);
+                pSession->sSessionSummary = sNewSummary;
+                sNewSummary = NULL;
+                pSession->uSummaryTurns = uNewSummaryTurns + uRemovedTurns;
+                pResult->bSummarized = true;
+            }
+            pResult->bCompacted = true;
+            tTraceState.uHistoryTurnsAfter = pSession->uCommittedTurns;
+        }
+    } else if ( iKeepStart >= pSession->iHistoryCount && pSession->iHistoryCount > 0u ) {
+        if ( eStrategy == XLLM_COMPACT_SUMMARIZE ) {
+            sOldSummary = xllm__dup_cstr(pSession->sSessionSummary);
+            if ( pSession->uSummaryTurns > 0u ) {
+                uNewSummaryTurns = pSession->uSummaryTurns;
+            }
+            sNewSummary = xllm__session_try_model_summary_locked(
+                pSession,
+                sOldSummary,
+                pSession->pHistory,
+                pSession->iHistoryCount,
+                &tTraceState
+            );
+            if ( !sNewSummary ) {
+                sNewSummary = xllm__session_build_rolling_summary(
+                    sOldSummary,
+                    pSession->pHistory,
+                    pSession->iHistoryCount
+                );
+                if ( sNewSummary ) {
+                    tTraceState.bLocalFallbackUsed = true;
+                }
+            }
+            xllm__free_cstr(&sOldSummary);
+        }
+        xllm__session_history_reset_locked(pSession);
+        if ( eStrategy == XLLM_COMPACT_SUMMARIZE && sNewSummary ) {
+            xllm__free_cstr(&pSession->sSessionSummary);
+            pSession->sSessionSummary = sNewSummary;
+            sNewSummary = NULL;
+            pSession->uSummaryTurns = uNewSummaryTurns + uRemovedTurns;
+            pResult->bSummarized = true;
+        }
+        pResult->bCompacted = true;
+        tTraceState.uHistoryTurnsAfter = pSession->uCommittedTurns;
+    }
+    tTraceState.uSummaryTurnsAfter = pSession->uSummaryTurns;
+    xllm__session_unlock(pSession);
+    xllm__free_cstr(&sOldSummary);
+    xllm__free_cstr(&sNewSummary);
+
+    pResult->uInputTokensAfter = xllm__session_snapshot_input_tokens(pSession);
+    tTraceState.uInputTokensAfter = pResult->uInputTokensAfter;
+    if ( !pResult->bCompacted ) {
+        pResult->uInputTokensAfter = pResult->uInputTokensBefore;
+        tTraceState.uInputTokensAfter = pResult->uInputTokensAfter;
+    }
+    xllm__session_logf(
+        pSession,
+        pResult->bCompacted ? XLLM_LOG_INFO : XLLM_LOG_DEBUG,
+        "xllm.session",
+        "compact result: compacted=%s summarized=%s strategy=%s removed_turns=%u input_before=%u input_after=%u summary_source=%s",
+        pResult->bCompacted ? "true" : "false",
+        pResult->bSummarized ? "true" : "false",
+        xllm__compact_strategy_name(tTraceState.eStrategy),
+        (unsigned)tTraceState.uRemovedTurns,
+        (unsigned)tTraceState.uInputTokensBefore,
+        (unsigned)tTraceState.uInputTokensAfter,
+        tTraceState.bRemoteSummarySucceeded ? "remote" : (tTraceState.bLocalFallbackUsed ? "local_fallback" : "none")
+    );
+    xllm__session_trace_compact_result(pSession, &tTraceState, pResult);
     return XRT_NET_OK;
 }
 
@@ -4165,20 +7709,31 @@ XLLM_API int xllm_session_chat(
 )
 {
     xllm_request tRequest;
+    xllm_compact_result tCompactResult;
+    bool bShouldAutoCompact = false;
     int32 iStatus;
 
     if ( !pSession || !pTurn || !ppResponse || !pSession->sProfileId ) {
         return XRT_NET_ERROR;
     }
 
-    xllm_request_init(&tRequest);
-    iStatus = xllm__build_request_from_turn(&tRequest, pSession->sProfileId, pSession->sSystemPrompt, pTurn);
+    iStatus = xllm__session_build_request_snapshot(pSession, pTurn, &tRequest);
     if ( iStatus != XRT_NET_OK ) {
         return iStatus;
     }
 
     iStatus = xllm_chat(pSession->pRuntime, &tRequest, pOptions, ppResponse);
+    if ( iStatus == XRT_NET_OK && *ppResponse ) {
+        if ( xllm__session_commit_turn(pSession, pTurn, *ppResponse) == XRT_NET_OK ) {
+            bShouldAutoCompact = xllm__session_should_auto_compact(pSession);
+        }
+    }
     xllm_request_reset(&tRequest);
+
+    if ( bShouldAutoCompact ) {
+        memset(&tCompactResult, 0, sizeof(tCompactResult));
+        (void)xllm_session_compact(pSession, NULL, &tCompactResult);
+    }
     return iStatus;
 }
 
@@ -4188,22 +7743,17 @@ XLLM_API xfuture *xllm_session_chat_async_thread(
     const xllm_call_options *pOptions
 )
 {
-    xllm_request tRequest;
-    xfuture *pFuture;
-
     if ( !pSession || !pTurn || !pSession->sProfileId ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm session arguments are invalid");
     }
 
-    xllm_request_init(&tRequest);
-    if ( xllm__build_request_from_turn(&tRequest, pSession->sProfileId, pSession->sSystemPrompt, pTurn) != XRT_NET_OK ) {
-        xllm_request_reset(&tRequest);
-        return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build session request");
+    {
+        xllm__session_async_chat_task *pTask = xllm__session_async_chat_task_create(pSession, pTurn, pOptions);
+        if ( !pTask ) {
+            return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build session async task");
+        }
+        return xTaskRunThread(xllm__session_async_chat_task_thread_fn, pTask, 0);
     }
-
-    pFuture = xllm_chat_async_thread(pSession->pRuntime, &tRequest, pOptions);
-    xllm_request_reset(&tRequest);
-    return pFuture;
 }
 
 XLLM_API xfuture *xllm_session_chat_async_engine(
@@ -4214,22 +7764,21 @@ XLLM_API xfuture *xllm_session_chat_async_engine(
     const xllm_call_options *pOptions
 )
 {
-    xllm_request tRequest;
-    xfuture *pFuture;
+    xllm__session_async_chat_task *pTask;
 
     if ( !pSession || !pTurn || !pSession->sProfileId ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm session arguments are invalid");
     }
-
-    xllm_request_init(&tRequest);
-    if ( xllm__build_request_from_turn(&tRequest, pSession->sProfileId, pSession->sSystemPrompt, pTurn) != XRT_NET_OK ) {
-        xllm_request_reset(&tRequest);
-        return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build session request");
+    if ( !pEngine ) {
+        return xllm__make_error_future(XRT_NET_ERROR, "xllm engine is null");
     }
 
-    pFuture = xllm_chat_async_engine(pSession->pRuntime, pEngine, uAffinityKey, &tRequest, pOptions);
-    xllm_request_reset(&tRequest);
-    return pFuture;
+    pTask = xllm__session_async_chat_task_create(pSession, pTurn, pOptions);
+    if ( !pTask ) {
+        return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build session async task");
+    }
+
+    return xTaskRunEngine(pEngine, uAffinityKey, xllm__session_async_chat_task_engine_fn, pTask);
 }
 
 XLLM_API xfuture *xllm_session_chat_async_co(
@@ -4240,22 +7789,26 @@ XLLM_API xfuture *xllm_session_chat_async_co(
     size_t iStackSize
 )
 {
-    xllm_request tRequest;
-    xfuture *pFuture;
+    xllm__session_async_chat_task *pTask;
 
     if ( !pSession || !pTurn || !pSession->sProfileId ) {
         return xllm__make_error_future(XRT_NET_ERROR, "xllm session arguments are invalid");
     }
-
-    xllm_request_init(&tRequest);
-    if ( xllm__build_request_from_turn(&tRequest, pSession->sProfileId, pSession->sSystemPrompt, pTurn) != XRT_NET_OK ) {
-        xllm_request_reset(&tRequest);
-        return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build session request");
+    if ( !pSched ) {
+        return xllm__make_error_future(XRT_NET_ERROR, "xllm coroutine scheduler is null");
     }
 
-    pFuture = xllm_chat_async_co(pSession->pRuntime, pSched, &tRequest, pOptions, iStackSize);
-    xllm_request_reset(&tRequest);
-    return pFuture;
+    pTask = xllm__session_async_chat_task_create(pSession, pTurn, pOptions);
+    if ( !pTask ) {
+        return xllm__make_error_future(XRT_NET_ERROR, "xllm failed to build session async task");
+    }
+
+#if !defined(XRT_NO_COROUTINE)
+    return xTaskRunCo(pSched, xllm__session_async_chat_task_co_fn, pTask, iStackSize);
+#else
+    xllm__session_async_chat_task_destroy(pTask);
+    return xllm__make_error_future(XRT_NET_ERROR, "xrt coroutine support is disabled");
+#endif
 }
 
 XLLM_API int xllm_session_export_state(
@@ -4275,10 +7828,20 @@ XLLM_API int xllm_session_export_state(
         return XRT_NET_ERROR;
     }
 
+    xllm__session_lock(pSession);
     pState->sProfileId = xllm__dup_cstr(pSession->sProfileId);
     pState->sSystemPrompt = xllm__dup_cstr(pSession->sSystemPrompt);
+    pState->sSessionSummary = xllm__dup_cstr(pSession->sSessionSummary);
+    pState->uCommittedTurns = pSession->uCommittedTurns;
+    pState->uSummaryTurns = pSession->uSummaryTurns;
     pState->tVendorExtra = pSession->tOptions.tVendorExtra;
     xllm__xvalue_addref(pState->tVendorExtra);
+    if ( xllm__message_array_clone(&pState->pHistory, &pState->iHistoryCount, pSession->pHistory, pSession->iHistoryCount) != XRT_NET_OK ) {
+        xllm__session_unlock(pSession);
+        xllm_session_state_free(pState);
+        return XRT_NET_ERROR;
+    }
+    xllm__session_unlock(pSession);
 
     *ppState = pState;
     return XRT_NET_OK;
@@ -4302,6 +7865,26 @@ XLLM_API int xllm_session_import_state(
     tOptions.sSystemPrompt = pState->sSystemPrompt;
     tOptions.tVendorExtra = pState->tVendorExtra;
     iStatus = xllm_session_create(pRuntime, &tOptions, ppSession);
+    if ( iStatus == XRT_NET_OK && *ppSession ) {
+        xllm__session_lock(*ppSession);
+        (*ppSession)->sSessionSummary = xllm__dup_cstr(pState->sSessionSummary);
+        if ( pState->sSessionSummary && !(*ppSession)->sSessionSummary ) {
+            xllm__session_unlock(*ppSession);
+            xllm_session_destroy(*ppSession);
+            *ppSession = NULL;
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__message_array_clone(&(*ppSession)->pHistory, &(*ppSession)->iHistoryCount, pState->pHistory, pState->iHistoryCount) != XRT_NET_OK ) {
+            xllm__session_unlock(*ppSession);
+            xllm_session_destroy(*ppSession);
+            *ppSession = NULL;
+            return XRT_NET_ERROR;
+        }
+        (*ppSession)->iHistoryCapacity = (*ppSession)->iHistoryCount;
+        (*ppSession)->uCommittedTurns = pState->uCommittedTurns;
+        (*ppSession)->uSummaryTurns = pState->uSummaryTurns;
+        xllm__session_unlock(*ppSession);
+    }
     return iStatus;
 }
 
@@ -4313,6 +7896,8 @@ XLLM_API void xllm_session_state_free(xllm_session_state *pState)
 
     xllm__free_cstr(&pState->sProfileId);
     xllm__free_cstr(&pState->sSystemPrompt);
+    xllm__free_cstr(&pState->sSessionSummary);
+    xllm__message_array_free(pState->pHistory, pState->iHistoryCount);
     xllm__xvalue_release(&pState->tVendorExtra);
     xrtFree(pState);
 }
@@ -4339,6 +7924,8 @@ XLLM_API void xllm_session_state_free(xllm_session_state *pState)
 /* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <stdarg.h>
 #include <string.h>
 
 typedef struct {
@@ -4348,6 +7935,7 @@ typedef struct {
 } xllm__json_builder;
 
 typedef struct {
+    xllm_runtime *pRuntime;
     xllm_response *pResponse;
     const xllm_profile *pProfile;
     const xllm_request *pRequest;
@@ -4361,11 +7949,455 @@ typedef struct {
     size_t *pToolOutputIndices;
     size_t iToolOutputIndexCount;
     size_t iToolOutputIndexCapacity;
+    uint32 uPayloadCount;
+    uint32 uTextDeltaCount;
+    uint32 uToolDeltaCount;
+    uint32 uUsageCount;
+    uint32 uRefusalCount;
     bool bStartEmitted;
     bool bMessageOutputClosed;
     bool bCancelled;
     bool bDone;
 } xllm__openai_stream_context;
+
+typedef struct {
+    xmutex pMutex;
+    xcond pCond;
+    xnetstream *pStream;
+    xnetengine *pEngine;
+    xllm__json_builder tIncoming;
+    char *pRequestBytes;
+    size_t iRequestLen;
+    int iSysErr;
+    xnet_result iCloseReason;
+    bool bClosed;
+} xllm__openai_live_transport;
+
+typedef enum {
+    XLLM__HTTP_BODY_MODE_UNSET = 0,
+    XLLM__HTTP_BODY_MODE_CONTENT_LENGTH,
+    XLLM__HTTP_BODY_MODE_CHUNKED,
+    XLLM__HTTP_BODY_MODE_UNTIL_CLOSE
+} xllm__http_body_mode;
+
+typedef enum {
+    XLLM__HTTP_CHUNK_STATE_SIZE = 0,
+    XLLM__HTTP_CHUNK_STATE_DATA,
+    XLLM__HTTP_CHUNK_STATE_DATA_CRLF,
+    XLLM__HTTP_CHUNK_STATE_TRAILERS,
+    XLLM__HTTP_CHUNK_STATE_DONE
+} xllm__http_chunk_state;
+
+typedef struct {
+    xllm__json_builder tWire;
+    xllm__json_builder tBody;
+    size_t iParseOffset;
+    size_t iHeaderBytes;
+    size_t iChunkBytesRemaining;
+    uint32 uStatusCode;
+    int64_t iContentLength;
+    xllm__http_body_mode eBodyMode;
+    xllm__http_chunk_state eChunkState;
+    bool bHeadersParsed;
+    bool bBodyComplete;
+    bool bTreatAsSse;
+    char sContentType[128];
+    char sRequestId[128];
+} xllm__openai_live_decoder;
+
+static bool xllm__json_builder_reserve(xllm__json_builder *pBuilder, size_t iExtra);
+static bool xllm__json_builder_append_bytes(xllm__json_builder *pBuilder, const void *pData, size_t iLen);
+static bool xllm__json_builder_append_cstr(xllm__json_builder *pBuilder, const char *sText);
+static char *xllm__json_builder_detach(xllm__json_builder *pBuilder);
+static void xllm__json_builder_reset(xllm__json_builder *pBuilder);
+static int xllm__openai_fill_effective_params(
+    xllm_effective_params *pOut,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    xllm_stream_mode eStreamMode
+);
+static int xllm__openai_stream_process_buffer(
+    xllm__openai_stream_context *pCtx,
+    const char *sBuffer,
+    size_t iLen
+);
+
+static void xllm__openai_trace_table_set_text(xvalue tPayload, const char *sKey, const char *sValue)
+{
+    if ( tPayload && sKey && sValue ) {
+        xvoTableSetText(tPayload, (str)sKey, 0u, (str)sValue, 0u, TRUE);
+    }
+}
+
+static void xllm__openai_trace_table_set_bool(xvalue tPayload, const char *sKey, bool bValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetBool(tPayload, (str)sKey, 0u, bValue);
+    }
+}
+
+static void xllm__openai_trace_table_set_u32(xvalue tPayload, const char *sKey, uint32 uValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetInt(tPayload, (str)sKey, 0u, (int64)uValue);
+    }
+}
+
+static void xllm__openai_trace_table_set_i32(xvalue tPayload, const char *sKey, int32 iValue)
+{
+    if ( tPayload && sKey ) {
+        xvoTableSetInt(tPayload, (str)sKey, 0u, (int64)iValue);
+    }
+}
+
+static void xllm__openai_trace_emit(xllm_runtime *pRuntime, xllm_trace_kind eKind, xvalue tPayload)
+{
+    if ( pRuntime && pRuntime->tOptions.pfnTrace && tPayload ) {
+        pRuntime->tOptions.pfnTrace(
+            pRuntime->tOptions.pTraceCtx,
+            eKind,
+            &tPayload
+        );
+    }
+    xllm__xvalue_release(&tPayload);
+}
+
+static void xllm__openai_logf(
+    xllm_runtime *pRuntime,
+    xllm_log_level eLevel,
+    const char *sComponent,
+    const char *sFormat,
+    ...
+)
+{
+    char sBuffer[512];
+    va_list tArgs;
+
+    if ( !pRuntime || !pRuntime->tOptions.pfnLog || !sComponent || !sFormat ) {
+        return;
+    }
+
+    va_start(tArgs, sFormat);
+    (void)vsnprintf(sBuffer, sizeof(sBuffer), sFormat, tArgs);
+    va_end(tArgs);
+    sBuffer[sizeof(sBuffer) - 1u] = '\0';
+
+    pRuntime->tOptions.pfnLog(
+        pRuntime->tOptions.pLogCtx,
+        eLevel,
+        sComponent,
+        sBuffer
+    );
+}
+
+static const char *xllm__openai_response_status_name(xllm_response_status eStatus)
+{
+    switch ( eStatus ) {
+        case XLLM_STATUS_COMPLETED:
+            return "completed";
+        case XLLM_STATUS_INCOMPLETE:
+            return "incomplete";
+        case XLLM_STATUS_TOOL_CALL_REQUIRED:
+            return "tool_call_required";
+        case XLLM_STATUS_REFUSED:
+            return "refused";
+        case XLLM_STATUS_CONTENT_FILTERED:
+            return "content_filtered";
+        case XLLM_STATUS_CANCELLED:
+            return "cancelled";
+        case XLLM_STATUS_ERRORED:
+            return "errored";
+        default:
+            return "unknown";
+    }
+}
+
+static const char *xllm__openai_error_code_name(xllm_error_code eCode)
+{
+    switch ( eCode ) {
+        case XLLM_ERROR_NONE:
+            return "none";
+        case XLLM_ERROR_AUTH:
+            return "auth";
+        case XLLM_ERROR_QUOTA:
+            return "quota";
+        case XLLM_ERROR_RATE_LIMIT:
+            return "rate_limit";
+        case XLLM_ERROR_TIMEOUT:
+            return "timeout";
+        case XLLM_ERROR_NETWORK:
+            return "network";
+        case XLLM_ERROR_CANCELLED:
+            return "cancelled";
+        case XLLM_ERROR_INVALID_REQUEST:
+            return "invalid_request";
+        case XLLM_ERROR_UNSUPPORTED_CAPABILITY:
+            return "unsupported_capability";
+        case XLLM_ERROR_UNSUPPORTED_INPUT_TYPE:
+            return "unsupported_input_type";
+        case XLLM_ERROR_UNSUPPORTED_MIME_TYPE:
+            return "unsupported_mime_type";
+        case XLLM_ERROR_INPUT_TOO_LARGE:
+            return "input_too_large";
+        case XLLM_ERROR_TOO_MANY_INPUT_PARTS:
+            return "too_many_input_parts";
+        case XLLM_ERROR_MISSING_MULTIMODAL_MODEL:
+            return "missing_multimodal_model";
+        case XLLM_ERROR_MODEL_NOT_FOUND:
+            return "model_not_found";
+        case XLLM_ERROR_UPSTREAM_4XX:
+            return "upstream_4xx";
+        case XLLM_ERROR_UPSTREAM_5XX:
+            return "upstream_5xx";
+        case XLLM_ERROR_PARSE:
+            return "parse";
+        case XLLM_ERROR_INTERNAL:
+            return "internal";
+        case XLLM_ERROR_SESSION_CONTEXT_OVERFLOW:
+            return "session_context_overflow";
+        case XLLM_ERROR_SESSION_COMPACT_FAILED:
+            return "session_compact_failed";
+        case XLLM_ERROR_SESSION_SUMMARY_FAILED:
+            return "session_summary_failed";
+        case XLLM_ERROR_SESSION_REQUIRES_MODEL_LIMITS:
+            return "session_requires_model_limits";
+        default:
+            return "unknown";
+    }
+}
+
+static void xllm__openai_trace_request(
+    xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const char *sModel,
+    bool bStreaming,
+    bool bLive,
+    uint32 uAttempt,
+    size_t iBodyBytes
+)
+{
+    xvalue tPayload;
+
+    if ( !pRuntime || !pRuntime->tOptions.pfnTrace ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__openai_trace_table_set_text(tPayload, "phase", "request");
+    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    if ( pProfile && pProfile->sId ) {
+        xllm__openai_trace_table_set_text(tPayload, "profile_id", pProfile->sId);
+    }
+    if ( sModel ) {
+        xllm__openai_trace_table_set_text(tPayload, "model", sModel);
+    }
+    xllm__openai_trace_table_set_bool(tPayload, "streaming", bStreaming);
+    xllm__openai_trace_table_set_bool(tPayload, "live", bLive);
+    if ( pRequest ) {
+        xllm__openai_trace_table_set_u32(tPayload, "message_count", (uint32)pRequest->iMessageCount);
+        xllm__openai_trace_table_set_u32(tPayload, "context_block_count", (uint32)pRequest->iContextBlockCount);
+        xllm__openai_trace_table_set_u32(tPayload, "tool_count", (uint32)pRequest->iToolCount);
+    }
+    xllm__openai_trace_table_set_u32(tPayload, "body_bytes", (uint32)iBodyBytes);
+    xllm__openai_trace_table_set_u32(tPayload, "attempt", uAttempt);
+    xllm__openai_trace_emit(pRuntime, XLLM_TRACE_REQUEST, tPayload);
+}
+
+static void xllm__openai_trace_response(
+    xllm_runtime *pRuntime,
+    const xllm_response *pResponse,
+    const char *sModel,
+    const xhttpresponse *pHttpResponse,
+    const char *sRequestId,
+    const xllm_error *pError,
+    int32 iTransportStatus,
+    uint32 uAttempt,
+    bool bRetryable,
+    bool bStreaming,
+    bool bLive
+)
+{
+    xvalue tPayload;
+
+    if ( !pRuntime || !pRuntime->tOptions.pfnTrace ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__openai_trace_table_set_text(tPayload, "phase", "response");
+    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    xllm__openai_trace_table_set_bool(tPayload, "streaming", bStreaming);
+    xllm__openai_trace_table_set_bool(tPayload, "live", bLive);
+    xllm__openai_trace_table_set_i32(tPayload, "transport_status", iTransportStatus);
+    xllm__openai_trace_table_set_u32(tPayload, "attempt", uAttempt);
+    xllm__openai_trace_table_set_bool(tPayload, "retryable", bRetryable);
+    if ( pHttpResponse ) {
+        xllm__openai_trace_table_set_u32(tPayload, "http_status", pHttpResponse->iStatusCode);
+    } else if ( pError && pError->iHttpStatus > 0 ) {
+        xllm__openai_trace_table_set_i32(tPayload, "http_status", pError->iHttpStatus);
+    }
+    if ( sRequestId ) {
+        xllm__openai_trace_table_set_text(tPayload, "request_id", sRequestId);
+    } else if ( pError && pError->sRequestId ) {
+        xllm__openai_trace_table_set_text(tPayload, "request_id", pError->sRequestId);
+    }
+    if ( pResponse ) {
+        xllm__openai_trace_table_set_bool(tPayload, "success", true);
+        xllm__openai_trace_table_set_text(tPayload, "response_status", xllm__openai_response_status_name(pResponse->eStatus));
+        xllm__openai_trace_table_set_u32(tPayload, "output_count", (uint32)pResponse->iOutputCount);
+        xllm__openai_trace_table_set_u32(tPayload, "input_tokens", pResponse->tUsage.uInputTokens);
+        xllm__openai_trace_table_set_u32(tPayload, "output_tokens", pResponse->tUsage.uOutputTokens);
+        if ( pResponse->sModel ) {
+            xllm__openai_trace_table_set_text(tPayload, "model", pResponse->sModel);
+        } else if ( sModel ) {
+            xllm__openai_trace_table_set_text(tPayload, "model", sModel);
+        }
+        if ( pResponse->sFinishReason ) {
+            xllm__openai_trace_table_set_text(tPayload, "finish_reason", pResponse->sFinishReason);
+        }
+    } else {
+        xllm__openai_trace_table_set_bool(tPayload, "success", false);
+        xllm__openai_trace_table_set_text(tPayload, "response_status", "errored");
+        if ( sModel ) {
+            xllm__openai_trace_table_set_text(tPayload, "model", sModel);
+        } else if ( pError && pError->sSelectedModel ) {
+            xllm__openai_trace_table_set_text(tPayload, "model", pError->sSelectedModel);
+        }
+    }
+    if ( pError && pError->eCode != XLLM_ERROR_NONE ) {
+        xllm__openai_trace_table_set_text(tPayload, "error_code", xllm__openai_error_code_name(pError->eCode));
+        if ( pError->sMessage ) {
+            xllm__openai_trace_table_set_text(tPayload, "error_message", pError->sMessage);
+        }
+        if ( pError->sProviderCode ) {
+            xllm__openai_trace_table_set_text(tPayload, "provider_code", pError->sProviderCode);
+        }
+        if ( pError->sProviderMessage ) {
+            xllm__openai_trace_table_set_text(tPayload, "provider_message", pError->sProviderMessage);
+        }
+    }
+    xllm__openai_trace_emit(pRuntime, XLLM_TRACE_RESPONSE, tPayload);
+}
+
+static void xllm__openai_trace_stream(
+    xllm_runtime *pRuntime,
+    const xllm__openai_stream_context *pCtx,
+    const char *sPhase,
+    size_t iPayloadBytes
+)
+{
+    xvalue tPayload;
+
+    if ( !pRuntime || !pRuntime->tOptions.pfnTrace || !pCtx || !sPhase ) {
+        return;
+    }
+
+    tPayload = xvoCreateTable();
+    if ( !tPayload ) {
+        return;
+    }
+
+    xllm__openai_trace_table_set_text(tPayload, "phase", sPhase);
+    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    xllm__openai_trace_table_set_bool(tPayload, "streaming", true);
+    xllm__openai_trace_table_set_u32(tPayload, "payload_bytes", (uint32)iPayloadBytes);
+    xllm__openai_trace_table_set_u32(tPayload, "payload_count", pCtx->uPayloadCount);
+    xllm__openai_trace_table_set_u32(tPayload, "text_delta_count", pCtx->uTextDeltaCount);
+    xllm__openai_trace_table_set_u32(tPayload, "tool_delta_count", pCtx->uToolDeltaCount);
+    xllm__openai_trace_table_set_u32(tPayload, "usage_count", pCtx->uUsageCount);
+    xllm__openai_trace_table_set_u32(tPayload, "refusal_count", pCtx->uRefusalCount);
+    xllm__openai_trace_table_set_bool(tPayload, "done", pCtx->bDone);
+    xllm__openai_trace_table_set_bool(tPayload, "cancelled", pCtx->bCancelled);
+    if ( pCtx->sSelectedModel ) {
+        xllm__openai_trace_table_set_text(tPayload, "model", pCtx->sSelectedModel);
+    }
+    if ( pCtx->pResponse && pCtx->pResponse->sFinishReason ) {
+        xllm__openai_trace_table_set_text(tPayload, "finish_reason", pCtx->pResponse->sFinishReason);
+    }
+    xllm__openai_trace_emit(pRuntime, XLLM_TRACE_STREAM, tPayload);
+}
+
+static bool xllm__openai_error_is_retryable(xllm_error_code eCode)
+{
+    switch ( eCode ) {
+        case XLLM_ERROR_TIMEOUT:
+        case XLLM_ERROR_NETWORK:
+        case XLLM_ERROR_RATE_LIMIT:
+        case XLLM_ERROR_UPSTREAM_5XX:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static uint32 xllm__openai_retry_delay_ms(const xllm_call_options *pOptions, uint32 uRetryIndex)
+{
+    uint32 uBaseMs = 200u;
+    uint32 uMaxMs = 2000u;
+    double fJitter = 0.0;
+    uint64 uDelay;
+
+    if ( pOptions ) {
+        if ( pOptions->uRetryBackoffBaseMs > 0u ) {
+            uBaseMs = pOptions->uRetryBackoffBaseMs;
+        }
+        if ( pOptions->uRetryBackoffMaxMs > 0u ) {
+            uMaxMs = pOptions->uRetryBackoffMaxMs;
+        }
+        if ( pOptions->fRetryJitter > 0.0 ) {
+            fJitter = pOptions->fRetryJitter;
+        }
+    }
+
+    if ( uBaseMs == 0u ) {
+        uBaseMs = 1u;
+    }
+    if ( uMaxMs > 0u && uBaseMs > uMaxMs ) {
+        uBaseMs = uMaxMs;
+    }
+
+    uDelay = (uint64)uBaseMs;
+    if ( uRetryIndex > 1u ) {
+        uint32 uShift = uRetryIndex - 1u;
+        if ( uShift > 20u ) {
+            uShift = 20u;
+        }
+        uDelay <<= uShift;
+    }
+    if ( uMaxMs > 0u && uDelay > (uint64)uMaxMs ) {
+        uDelay = (uint64)uMaxMs;
+    }
+
+    if ( fJitter > 0.0 && uDelay > 0u ) {
+        double fRandom = (double)(rand() & 0x7fff) / 32767.0;
+        double fFactor = 1.0 - fJitter + (2.0 * fJitter * fRandom);
+        if ( fFactor < 0.0 ) {
+            fFactor = 0.0;
+        }
+        uDelay = (uint64)((double)uDelay * fFactor);
+        if ( uDelay == 0u ) {
+            uDelay = 1u;
+        }
+    }
+
+    return (uint32)uDelay;
+}
+
+static void xllm__openai_retry_sleep(uint32 uDelayMs)
+{
+    if ( uDelayMs > 0u ) {
+        xrtSleep(uDelayMs);
+    }
+}
 
 static bool xllm__openai_request_uses_multimodal(const xllm_request *pRequest)
 {
@@ -4480,6 +8512,832 @@ static bool xllm__buffer_starts_with_sse_data(const char *sBuffer, size_t iLen)
     }
 
     return false;
+}
+
+static bool xllm__header_name_eq_ci(const char *sLeft, const char *sRight)
+{
+    size_t i = 0u;
+
+    if ( !sLeft || !sRight ) {
+        return false;
+    }
+
+    while ( sLeft[i] && sRight[i] ) {
+        if ( xllm__ascii_lower(sLeft[i]) != xllm__ascii_lower(sRight[i]) ) {
+            return false;
+        }
+        ++i;
+    }
+
+    return sLeft[i] == '\0' && sRight[i] == '\0';
+}
+
+static bool xllm__http_request_has_header(const xhttprequest *pRequest, const char *sName)
+{
+    uint32 i;
+
+    if ( !pRequest || !sName ) {
+        return false;
+    }
+
+    for ( i = 0; i < pRequest->iHeaderCount; ++i ) {
+        if ( xllm__header_name_eq_ci(pRequest->arrHeaders[i].sName, sName) ) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool xllm__http_make_host_header(const xhttprequest *pRequest, char *sOut, size_t iOutCap)
+{
+    bool bDefaultPort;
+    int iLen;
+
+    if ( !pRequest || !sOut || iOutCap == 0u || !pRequest->tURL.sHost[0] ) {
+        return false;
+    }
+
+    bDefaultPort = (pRequest->tURL.bHttps && pRequest->tURL.iPort == 443u) ||
+                   (!pRequest->tURL.bHttps && pRequest->tURL.iPort == 80u);
+
+    if ( bDefaultPort || pRequest->tURL.iPort == 0u ) {
+        iLen = snprintf(sOut, iOutCap, "%s", pRequest->tURL.sHost);
+    } else {
+        iLen = snprintf(sOut, iOutCap, "%s:%u", pRequest->tURL.sHost, (unsigned)pRequest->tURL.iPort);
+    }
+
+    return iLen > 0 && (size_t)iLen < iOutCap;
+}
+
+static bool xllm__openai_build_http_request_bytes(const xhttprequest *pRequest, char **ppOut, size_t *pOutLen)
+{
+    xllm__json_builder tBuilder;
+    char sLine[512];
+    char sHostHeader[384];
+    bool bChunked;
+    uint32 i;
+    int iLen;
+
+    if ( !pRequest || !ppOut || !pOutLen || !pRequest->tURL.sHost[0] || !pRequest->sMethod[0] ) {
+        return false;
+    }
+
+    *ppOut = NULL;
+    *pOutLen = 0u;
+    memset(&tBuilder, 0, sizeof(tBuilder));
+    bChunked = false;
+    for ( i = 0; i < pRequest->iHeaderCount; ++i ) {
+        if ( xllm__header_name_eq_ci(pRequest->arrHeaders[i].sName, "Transfer-Encoding") &&
+             xllm__text_contains_ci(pRequest->arrHeaders[i].sValue, "chunked") ) {
+            bChunked = true;
+            break;
+        }
+    }
+
+    iLen = snprintf(
+        sLine,
+        sizeof(sLine),
+        "%s %s HTTP/1.1\r\n",
+        pRequest->sMethod,
+        pRequest->tURL.sPath[0] ? pRequest->tURL.sPath : "/"
+    );
+    if ( iLen <= 0 || !xllm__json_builder_append_bytes(&tBuilder, sLine, (size_t)iLen) ) {
+        goto fail;
+    }
+
+    if ( !xllm__http_request_has_header(pRequest, "Host") ) {
+        if ( !xllm__http_make_host_header(pRequest, sHostHeader, sizeof(sHostHeader)) ) {
+            goto fail;
+        }
+        iLen = snprintf(sLine, sizeof(sLine), "Host: %s\r\n", sHostHeader);
+        if ( iLen <= 0 || !xllm__json_builder_append_bytes(&tBuilder, sLine, (size_t)iLen) ) {
+            goto fail;
+        }
+    }
+
+    if ( !xllm__http_request_has_header(pRequest, "Connection") ) {
+        if ( !xllm__json_builder_append_cstr(&tBuilder, "Connection: close\r\n") ) {
+            goto fail;
+        }
+    }
+
+    if ( !bChunked &&
+         pRequest->iBodyLen > 0u &&
+         !xllm__http_request_has_header(pRequest, "Content-Length") ) {
+        iLen = snprintf(sLine, sizeof(sLine), "Content-Length: %llu\r\n", (unsigned long long)pRequest->iBodyLen);
+        if ( iLen <= 0 || !xllm__json_builder_append_bytes(&tBuilder, sLine, (size_t)iLen) ) {
+            goto fail;
+        }
+    }
+
+    for ( i = 0; i < pRequest->iHeaderCount; ++i ) {
+        if ( bChunked && xllm__header_name_eq_ci(pRequest->arrHeaders[i].sName, "Content-Length") ) {
+            continue;
+        }
+        iLen = snprintf(
+            sLine,
+            sizeof(sLine),
+            "%s: %s\r\n",
+            pRequest->arrHeaders[i].sName,
+            pRequest->arrHeaders[i].sValue
+        );
+        if ( iLen <= 0 || !xllm__json_builder_append_bytes(&tBuilder, sLine, (size_t)iLen) ) {
+            goto fail;
+        }
+    }
+
+    if ( !xllm__json_builder_append_cstr(&tBuilder, "\r\n") ) {
+        goto fail;
+    }
+
+    if ( bChunked ) {
+        iLen = snprintf(sLine, sizeof(sLine), "%llX\r\n", (unsigned long long)pRequest->iBodyLen);
+        if ( iLen <= 0 || !xllm__json_builder_append_bytes(&tBuilder, sLine, (size_t)iLen) ) {
+            goto fail;
+        }
+        if ( pRequest->pBody && pRequest->iBodyLen > 0u &&
+             !xllm__json_builder_append_bytes(&tBuilder, pRequest->pBody, pRequest->iBodyLen) ) {
+            goto fail;
+        }
+        if ( !xllm__json_builder_append_cstr(&tBuilder, "\r\n0\r\n\r\n") ) {
+            goto fail;
+        }
+    } else if ( pRequest->pBody && pRequest->iBodyLen > 0u ) {
+        if ( !xllm__json_builder_append_bytes(&tBuilder, pRequest->pBody, pRequest->iBodyLen) ) {
+            goto fail;
+        }
+    }
+
+    *pOutLen = tBuilder.iLen;
+    *ppOut = xllm__json_builder_detach(&tBuilder);
+    if ( !*ppOut ) {
+        goto fail;
+    }
+    return true;
+
+fail:
+    xllm__json_builder_reset(&tBuilder);
+    return false;
+}
+
+static void xllm__openai_live_transport_signal(xllm__openai_live_transport *pTransport)
+{
+    if ( pTransport && pTransport->pCond ) {
+        xrtCondSignal(pTransport->pCond);
+    }
+}
+
+static void xllm__openai_live_transport_fail(xllm__openai_live_transport *pTransport, int iSysErr)
+{
+    if ( !pTransport ) {
+        return;
+    }
+
+    if ( pTransport->pMutex ) {
+        xrtMutexLock(pTransport->pMutex);
+    }
+    if ( pTransport->iSysErr == 0 ) {
+        pTransport->iSysErr = iSysErr ? iSysErr : -1;
+    }
+    xllm__openai_live_transport_signal(pTransport);
+    if ( pTransport->pMutex ) {
+        xrtMutexUnlock(pTransport->pMutex);
+    }
+}
+
+static void xllm__openai_live_on_open(ptr pOwner, xnetstream *pStream)
+{
+    xllm__openai_live_transport *pTransport = (xllm__openai_live_transport *)pOwner;
+
+    if ( !pTransport || !pStream ) {
+        return;
+    }
+
+    if ( xrtNetStreamSend(pStream, pTransport->pRequestBytes, pTransport->iRequestLen) != XRT_NET_OK ) {
+        xllm__openai_live_transport_fail(pTransport, -1);
+        xrtNetStreamClose(pStream, XNET_CLOSE_F_ABORT);
+        return;
+    }
+
+    if ( pTransport->pMutex ) {
+        xrtMutexLock(pTransport->pMutex);
+    }
+    xllm__openai_live_transport_signal(pTransport);
+    if ( pTransport->pMutex ) {
+        xrtMutexUnlock(pTransport->pMutex);
+    }
+}
+
+static void xllm__openai_live_on_recv(ptr pOwner, xnetstream *pStream, xnetchain *pChain)
+{
+    xllm__openai_live_transport *pTransport = (xllm__openai_live_transport *)pOwner;
+    size_t iBytes;
+
+    (void)pStream;
+
+    if ( !pTransport || !pChain ) {
+        return;
+    }
+
+    iBytes = xrtNetChainBytes(pChain);
+    if ( iBytes == 0u ) {
+        return;
+    }
+
+    if ( pTransport->pMutex ) {
+        xrtMutexLock(pTransport->pMutex);
+    }
+    if ( !xllm__json_builder_reserve(&pTransport->tIncoming, iBytes) ) {
+        if ( pTransport->iSysErr == 0 ) {
+            pTransport->iSysErr = -1;
+        }
+        xllm__openai_live_transport_signal(pTransport);
+        if ( pTransport->pMutex ) {
+            xrtMutexUnlock(pTransport->pMutex);
+        }
+        xrtNetChainConsume(pChain, iBytes);
+        xrtNetStreamClose(pTransport->pStream, XNET_CLOSE_F_ABORT);
+        return;
+    }
+
+    if ( xrtNetChainPeek(pChain, pTransport->tIncoming.pData + pTransport->tIncoming.iLen, iBytes) != iBytes ) {
+        if ( pTransport->iSysErr == 0 ) {
+            pTransport->iSysErr = -1;
+        }
+        xllm__openai_live_transport_signal(pTransport);
+        if ( pTransport->pMutex ) {
+            xrtMutexUnlock(pTransport->pMutex);
+        }
+        xrtNetChainConsume(pChain, iBytes);
+        xrtNetStreamClose(pTransport->pStream, XNET_CLOSE_F_ABORT);
+        return;
+    }
+
+    pTransport->tIncoming.iLen += iBytes;
+    pTransport->tIncoming.pData[pTransport->tIncoming.iLen] = '\0';
+    xrtNetChainConsume(pChain, iBytes);
+    xllm__openai_live_transport_signal(pTransport);
+    if ( pTransport->pMutex ) {
+        xrtMutexUnlock(pTransport->pMutex);
+    }
+}
+
+static void xllm__openai_live_on_close(ptr pOwner, xnetstream *pStream, xnet_result iReason)
+{
+    xllm__openai_live_transport *pTransport = (xllm__openai_live_transport *)pOwner;
+
+    (void)pStream;
+
+    if ( !pTransport ) {
+        return;
+    }
+
+    if ( pTransport->pMutex ) {
+        xrtMutexLock(pTransport->pMutex);
+    }
+    pTransport->bClosed = true;
+    pTransport->iCloseReason = iReason;
+    xllm__openai_live_transport_signal(pTransport);
+    if ( pTransport->pMutex ) {
+        xrtMutexUnlock(pTransport->pMutex);
+    }
+}
+
+static void xllm__openai_live_on_error(ptr pOwner, xnetstream *pStream, int iSysErr)
+{
+    xllm__openai_live_transport *pTransport = (xllm__openai_live_transport *)pOwner;
+
+    (void)pStream;
+    xllm__openai_live_transport_fail(pTransport, iSysErr);
+}
+
+static const xnetstreamevents *xllm__openai_live_stream_events(void)
+{
+    static const xnetstreamevents tEvents = {
+        xllm__openai_live_on_open,
+        xllm__openai_live_on_recv,
+        NULL,
+        xllm__openai_live_on_close,
+        xllm__openai_live_on_error,
+        NULL,
+        NULL
+    };
+
+    return &tEvents;
+}
+
+static void xllm__openai_live_transport_init(xllm__openai_live_transport *pTransport)
+{
+    if ( !pTransport ) {
+        return;
+    }
+
+    memset(pTransport, 0, sizeof(*pTransport));
+}
+
+static void xllm__openai_live_transport_reset(xllm__openai_live_transport *pTransport)
+{
+    if ( !pTransport ) {
+        return;
+    }
+
+    if ( pTransport->pStream ) {
+        xrtNetStreamDestroy(pTransport->pStream);
+    }
+    if ( pTransport->pCond ) {
+        xrtCondDestroy(pTransport->pCond);
+    }
+    if ( pTransport->pMutex ) {
+        xrtMutexDestroy(pTransport->pMutex);
+    }
+    if ( pTransport->pRequestBytes ) {
+        xrtFree(pTransport->pRequestBytes);
+    }
+    xllm__json_builder_reset(&pTransport->tIncoming);
+    memset(pTransport, 0, sizeof(*pTransport));
+}
+
+static bool xllm__openai_live_transport_take_incoming(
+    xllm__openai_live_transport *pTransport,
+    char **ppChunk,
+    size_t *pChunkLen,
+    bool *pbClosed,
+    xnet_result *pCloseReason,
+    int *piSysErr
+)
+{
+    bool bHasData = false;
+    size_t iChunkLen = 0u;
+
+    if ( ppChunk ) {
+        *ppChunk = NULL;
+    }
+    if ( pChunkLen ) {
+        *pChunkLen = 0u;
+    }
+    if ( pbClosed ) {
+        *pbClosed = false;
+    }
+    if ( pCloseReason ) {
+        *pCloseReason = XRT_NET_OK;
+    }
+    if ( piSysErr ) {
+        *piSysErr = 0;
+    }
+
+    if ( !pTransport || !pTransport->pMutex ) {
+        return false;
+    }
+
+    xrtMutexLock(pTransport->pMutex);
+    if ( pTransport->tIncoming.iLen > 0u && ppChunk && pChunkLen ) {
+        iChunkLen = pTransport->tIncoming.iLen;
+        *ppChunk = xllm__json_builder_detach(&pTransport->tIncoming);
+        *pChunkLen = iChunkLen;
+        bHasData = (*ppChunk != NULL && iChunkLen > 0u);
+    }
+    if ( pbClosed ) {
+        *pbClosed = pTransport->bClosed;
+    }
+    if ( pCloseReason ) {
+        *pCloseReason = pTransport->iCloseReason;
+    }
+    if ( piSysErr ) {
+        *piSysErr = pTransport->iSysErr;
+    }
+    xrtMutexUnlock(pTransport->pMutex);
+    return bHasData;
+}
+
+static void xllm__openai_live_decoder_init(xllm__openai_live_decoder *pDecoder)
+{
+    if ( !pDecoder ) {
+        return;
+    }
+
+    memset(pDecoder, 0, sizeof(*pDecoder));
+    pDecoder->iContentLength = -1;
+    pDecoder->eBodyMode = XLLM__HTTP_BODY_MODE_UNSET;
+    pDecoder->eChunkState = XLLM__HTTP_CHUNK_STATE_SIZE;
+}
+
+static void xllm__openai_live_decoder_reset(xllm__openai_live_decoder *pDecoder)
+{
+    if ( !pDecoder ) {
+        return;
+    }
+
+    xllm__json_builder_reset(&pDecoder->tWire);
+    xllm__json_builder_reset(&pDecoder->tBody);
+    memset(pDecoder, 0, sizeof(*pDecoder));
+}
+
+static bool xllm__http_find_header_delimiter(const char *sBuffer, size_t iLen, size_t *piEnd, size_t *piDelimLen)
+{
+    size_t i;
+
+    if ( piEnd ) {
+        *piEnd = 0u;
+    }
+    if ( piDelimLen ) {
+        *piDelimLen = 0u;
+    }
+    if ( !sBuffer ) {
+        return false;
+    }
+
+    for ( i = 0u; i + 1u < iLen; ++i ) {
+        if ( sBuffer[i] == '\n' && sBuffer[i + 1u] == '\n' ) {
+            if ( piEnd ) {
+                *piEnd = i;
+            }
+            if ( piDelimLen ) {
+                *piDelimLen = 2u;
+            }
+            return true;
+        }
+        if ( i + 3u < iLen &&
+             sBuffer[i] == '\r' &&
+             sBuffer[i + 1u] == '\n' &&
+             sBuffer[i + 2u] == '\r' &&
+             sBuffer[i + 3u] == '\n' ) {
+            if ( piEnd ) {
+                *piEnd = i;
+            }
+            if ( piDelimLen ) {
+                *piDelimLen = 4u;
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static void xllm__copy_trimmed_text(char *sOut, size_t iOutCap, const char *sText, size_t iLen)
+{
+    size_t iStart = 0u;
+
+    if ( !sOut || iOutCap == 0u ) {
+        return;
+    }
+
+    while ( iStart < iLen && (sText[iStart] == ' ' || sText[iStart] == '\t') ) {
+        ++iStart;
+    }
+    while ( iLen > iStart && (sText[iLen - 1u] == ' ' || sText[iLen - 1u] == '\t' || sText[iLen - 1u] == '\r') ) {
+        --iLen;
+    }
+
+    if ( iLen <= iStart ) {
+        sOut[0] = '\0';
+        return;
+    }
+    if ( iLen - iStart >= iOutCap ) {
+        iLen = iStart + iOutCap - 1u;
+    }
+    memcpy(sOut, sText + iStart, iLen - iStart);
+    sOut[iLen - iStart] = '\0';
+}
+
+static int xllm__parse_http_status_code(const char *sLine)
+{
+    const char *sSpace;
+
+    if ( !sLine ) {
+        return 0;
+    }
+
+    sSpace = strchr(sLine, ' ');
+    if ( !sSpace ) {
+        return 0;
+    }
+
+    return atoi(sSpace + 1);
+}
+
+static int xllm__parse_hex_size(const char *sText, size_t iLen, size_t *piOut)
+{
+    size_t i;
+    size_t iValue = 0u;
+    bool bSawDigit = false;
+
+    if ( piOut ) {
+        *piOut = 0u;
+    }
+    if ( !sText || !piOut ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0u; i < iLen; ++i ) {
+        unsigned char ch = (unsigned char)sText[i];
+        unsigned char uHex;
+
+        if ( ch == ';' || ch == ' ' || ch == '\t' || ch == '\r' ) {
+            break;
+        }
+
+        if ( ch >= '0' && ch <= '9' ) {
+            uHex = (unsigned char)(ch - '0');
+        } else {
+            ch = (unsigned char)xllm__ascii_lower((char)ch);
+            if ( ch < 'a' || ch > 'f' ) {
+                return XRT_NET_ERROR;
+            }
+            uHex = (unsigned char)(10u + (ch - 'a'));
+        }
+
+        bSawDigit = true;
+        if ( iValue > (((size_t)-1) >> 4u) ) {
+            return XRT_NET_ERROR;
+        }
+        iValue = (iValue << 4u) | (size_t)uHex;
+    }
+
+    if ( !bSawDigit ) {
+        return XRT_NET_ERROR;
+    }
+
+    *piOut = iValue;
+    return XRT_NET_OK;
+}
+
+static int xllm__openai_live_try_parse_headers(xllm__openai_live_decoder *pDecoder, bool bStreamClosed)
+{
+    size_t iHeaderEnd = 0u;
+    size_t iDelimiterLen = 0u;
+    char *sHeaders = NULL;
+    char *sCursor;
+    char *sLine;
+
+    if ( !pDecoder || pDecoder->bHeadersParsed ) {
+        return XRT_NET_OK;
+    }
+
+    if ( !xllm__http_find_header_delimiter(pDecoder->tWire.pData, pDecoder->tWire.iLen, &iHeaderEnd, &iDelimiterLen) ) {
+        return bStreamClosed ? XRT_NET_ERROR : XRT_NET_AGAIN;
+    }
+
+    sHeaders = (char *)xrtCalloc(iHeaderEnd + 1u, sizeof(char));
+    if ( !sHeaders ) {
+        return XRT_NET_ERROR;
+    }
+
+    memcpy(sHeaders, pDecoder->tWire.pData, iHeaderEnd);
+    sCursor = sHeaders;
+    sLine = sCursor;
+    while ( sCursor && *sCursor ) {
+        char *sNext = strchr(sCursor, '\n');
+        size_t iLineLen;
+
+        if ( sNext ) {
+            *sNext = '\0';
+        }
+        iLineLen = strlen(sCursor);
+        if ( iLineLen > 0u && sCursor[iLineLen - 1u] == '\r' ) {
+            sCursor[iLineLen - 1u] = '\0';
+        }
+
+        if ( sCursor == sLine ) {
+            pDecoder->uStatusCode = (uint32)xllm__parse_http_status_code(sCursor);
+        } else if ( sCursor[0] ) {
+            char *sColon = strchr(sCursor, ':');
+            if ( sColon ) {
+                char sName[64];
+                char sValue[256];
+
+                *sColon = '\0';
+                xllm__copy_trimmed_text(sName, sizeof(sName), sCursor, strlen(sCursor));
+                xllm__copy_trimmed_text(sValue, sizeof(sValue), sColon + 1, strlen(sColon + 1));
+
+                if ( xllm__header_name_eq_ci(sName, "Content-Type") ) {
+                    xllm__copy_trimmed_text(
+                        pDecoder->sContentType,
+                        sizeof(pDecoder->sContentType),
+                        sValue,
+                        strlen(sValue)
+                    );
+                } else if ( xllm__header_name_eq_ci(sName, "Content-Length") ) {
+                    pDecoder->iContentLength = (int64_t)strtoll(sValue, NULL, 10);
+                } else if ( xllm__header_name_eq_ci(sName, "Transfer-Encoding") &&
+                            xllm__text_contains_ci(sValue, "chunked") ) {
+                    pDecoder->eBodyMode = XLLM__HTTP_BODY_MODE_CHUNKED;
+                } else if ( xllm__header_name_eq_ci(sName, "x-request-id") ||
+                            xllm__header_name_eq_ci(sName, "request-id") ) {
+                    xllm__copy_trimmed_text(
+                        pDecoder->sRequestId,
+                        sizeof(pDecoder->sRequestId),
+                        sValue,
+                        strlen(sValue)
+                    );
+                }
+            }
+        }
+
+        if ( !sNext ) {
+            break;
+        }
+        sCursor = sNext + 1;
+    }
+
+    if ( pDecoder->uStatusCode == 0u ) {
+        xrtFree(sHeaders);
+        return XRT_NET_ERROR;
+    }
+
+    if ( pDecoder->eBodyMode == XLLM__HTTP_BODY_MODE_UNSET ) {
+        if ( pDecoder->iContentLength >= 0 ) {
+            pDecoder->eBodyMode = XLLM__HTTP_BODY_MODE_CONTENT_LENGTH;
+        } else {
+            pDecoder->eBodyMode = XLLM__HTTP_BODY_MODE_UNTIL_CLOSE;
+        }
+    }
+
+    pDecoder->bHeadersParsed = true;
+    pDecoder->iHeaderBytes = iHeaderEnd + iDelimiterLen;
+    pDecoder->iParseOffset = pDecoder->iHeaderBytes;
+    pDecoder->bTreatAsSse = xllm__text_contains_ci(pDecoder->sContentType, "text/event-stream");
+    xrtFree(sHeaders);
+    return XRT_NET_OK;
+}
+
+static int xllm__openai_live_append_body(
+    xllm__openai_live_decoder *pDecoder,
+    xllm__openai_stream_context *pStream,
+    const char *sData,
+    size_t iLen
+)
+{
+    if ( !pDecoder || !pStream || !sData || iLen == 0u ) {
+        return XRT_NET_OK;
+    }
+
+    if ( !xllm__json_builder_append_bytes(&pDecoder->tBody, sData, iLen) ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( !pDecoder->bTreatAsSse ) {
+        pDecoder->bTreatAsSse = xllm__buffer_starts_with_sse_data(pDecoder->tBody.pData, pDecoder->tBody.iLen);
+    }
+
+    if ( pDecoder->bTreatAsSse ) {
+        return xllm__openai_stream_process_buffer(pStream, pDecoder->tBody.pData, pDecoder->tBody.iLen);
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__openai_live_process_body(
+    xllm__openai_live_decoder *pDecoder,
+    xllm__openai_stream_context *pStream,
+    bool bStreamClosed
+)
+{
+    if ( !pDecoder || !pDecoder->bHeadersParsed ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pDecoder->eBodyMode == XLLM__HTTP_BODY_MODE_CONTENT_LENGTH ) {
+        size_t iRemain;
+        size_t iAvailable;
+        size_t iCopy;
+
+        if ( pDecoder->iContentLength < 0 ) {
+            return XRT_NET_ERROR;
+        }
+
+        if ( pDecoder->tBody.iLen >= (size_t)pDecoder->iContentLength ) {
+            pDecoder->bBodyComplete = true;
+            return XRT_NET_OK;
+        }
+
+        iAvailable = pDecoder->tWire.iLen - pDecoder->iParseOffset;
+        iRemain = (size_t)pDecoder->iContentLength - pDecoder->tBody.iLen;
+        iCopy = (iAvailable < iRemain) ? iAvailable : iRemain;
+        if ( iCopy > 0u ) {
+            if ( xllm__openai_live_append_body(pDecoder, pStream, pDecoder->tWire.pData + pDecoder->iParseOffset, iCopy) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            pDecoder->iParseOffset += iCopy;
+        }
+        if ( pDecoder->tBody.iLen >= (size_t)pDecoder->iContentLength ) {
+            pDecoder->bBodyComplete = true;
+        } else if ( bStreamClosed ) {
+            return XRT_NET_ERROR;
+        }
+        return XRT_NET_OK;
+    }
+
+    if ( pDecoder->eBodyMode == XLLM__HTTP_BODY_MODE_UNTIL_CLOSE ) {
+        size_t iAvailable = pDecoder->tWire.iLen - pDecoder->iParseOffset;
+        if ( iAvailable > 0u ) {
+            if ( xllm__openai_live_append_body(pDecoder, pStream, pDecoder->tWire.pData + pDecoder->iParseOffset, iAvailable) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            pDecoder->iParseOffset += iAvailable;
+        }
+        pDecoder->bBodyComplete = bStreamClosed;
+        return XRT_NET_OK;
+    }
+
+    if ( pDecoder->eBodyMode == XLLM__HTTP_BODY_MODE_CHUNKED ) {
+        while ( pDecoder->iParseOffset < pDecoder->tWire.iLen && !pDecoder->bBodyComplete ) {
+            size_t iAvailable = pDecoder->tWire.iLen - pDecoder->iParseOffset;
+
+            switch ( pDecoder->eChunkState ) {
+                case XLLM__HTTP_CHUNK_STATE_SIZE: {
+                    const char *sLineStart = pDecoder->tWire.pData + pDecoder->iParseOffset;
+                    const char *sLineEnd = memchr(sLineStart, '\n', iAvailable);
+                    size_t iChunkSize;
+                    size_t iLineLen;
+
+                    if ( !sLineEnd ) {
+                        return bStreamClosed ? XRT_NET_ERROR : XRT_NET_OK;
+                    }
+
+                    iLineLen = (size_t)(sLineEnd - sLineStart);
+                    if ( iLineLen > 0u && sLineStart[iLineLen - 1u] == '\r' ) {
+                        --iLineLen;
+                    }
+                    if ( xllm__parse_hex_size(sLineStart, iLineLen, &iChunkSize) != XRT_NET_OK ) {
+                        return XRT_NET_ERROR;
+                    }
+
+                    pDecoder->iParseOffset = (size_t)(sLineEnd - pDecoder->tWire.pData) + 1u;
+                    pDecoder->iChunkBytesRemaining = iChunkSize;
+                    pDecoder->eChunkState = (iChunkSize == 0u)
+                        ? XLLM__HTTP_CHUNK_STATE_TRAILERS
+                        : XLLM__HTTP_CHUNK_STATE_DATA;
+                    break;
+                }
+
+                case XLLM__HTTP_CHUNK_STATE_DATA:
+                    if ( iAvailable < pDecoder->iChunkBytesRemaining ) {
+                        return bStreamClosed ? XRT_NET_ERROR : XRT_NET_OK;
+                    }
+                    if ( xllm__openai_live_append_body(
+                             pDecoder,
+                             pStream,
+                             pDecoder->tWire.pData + pDecoder->iParseOffset,
+                             pDecoder->iChunkBytesRemaining
+                         ) != XRT_NET_OK ) {
+                        return XRT_NET_ERROR;
+                    }
+                    pDecoder->iParseOffset += pDecoder->iChunkBytesRemaining;
+                    pDecoder->iChunkBytesRemaining = 0u;
+                    pDecoder->eChunkState = XLLM__HTTP_CHUNK_STATE_DATA_CRLF;
+                    break;
+
+                case XLLM__HTTP_CHUNK_STATE_DATA_CRLF:
+                    if ( iAvailable == 0u ) {
+                        return bStreamClosed ? XRT_NET_ERROR : XRT_NET_OK;
+                    }
+                    if ( pDecoder->tWire.pData[pDecoder->iParseOffset] == '\r' ) {
+                        if ( iAvailable < 2u || pDecoder->tWire.pData[pDecoder->iParseOffset + 1u] != '\n' ) {
+                            return bStreamClosed ? XRT_NET_ERROR : XRT_NET_OK;
+                        }
+                        pDecoder->iParseOffset += 2u;
+                    } else if ( pDecoder->tWire.pData[pDecoder->iParseOffset] == '\n' ) {
+                        pDecoder->iParseOffset += 1u;
+                    } else {
+                        return XRT_NET_ERROR;
+                    }
+                    pDecoder->eChunkState = XLLM__HTTP_CHUNK_STATE_SIZE;
+                    break;
+
+                case XLLM__HTTP_CHUNK_STATE_TRAILERS: {
+                    const char *sLineStart = pDecoder->tWire.pData + pDecoder->iParseOffset;
+                    const char *sLineEnd = memchr(sLineStart, '\n', iAvailable);
+                    size_t iLineLen;
+
+                    if ( !sLineEnd ) {
+                        return bStreamClosed ? XRT_NET_ERROR : XRT_NET_OK;
+                    }
+
+                    iLineLen = (size_t)(sLineEnd - sLineStart);
+                    if ( iLineLen > 0u && sLineStart[iLineLen - 1u] == '\r' ) {
+                        --iLineLen;
+                    }
+
+                    pDecoder->iParseOffset = (size_t)(sLineEnd - pDecoder->tWire.pData) + 1u;
+                    if ( iLineLen == 0u ) {
+                        pDecoder->eChunkState = XLLM__HTTP_CHUNK_STATE_DONE;
+                        pDecoder->bBodyComplete = true;
+                    }
+                    break;
+                }
+
+                case XLLM__HTTP_CHUNK_STATE_DONE:
+                    pDecoder->bBodyComplete = true;
+                    break;
+            }
+        }
+
+        return XRT_NET_OK;
+    }
+
+    return XRT_NET_ERROR;
 }
 
 static bool xllm__json_builder_reserve(xllm__json_builder *pBuilder, size_t iExtra)
@@ -4670,6 +9528,18 @@ static const char *xllm__json_table_get_text(xvalue pValue, const char *sKey)
     return (const char *)xvoGetText(pField);
 }
 
+static bool xllm__json_table_get_bool(xvalue pValue, const char *sKey, bool *pbOut)
+{
+    xvalue pField = xllm__json_table_get(pValue, sKey);
+    if ( !pField || xvoType(pField) != XVO_DT_BOOL ) {
+        return false;
+    }
+    if ( pbOut ) {
+        *pbOut = xvoGetBool(pField);
+    }
+    return true;
+}
+
 static uint32 xllm__json_table_get_u32(xvalue pValue, const char *sKey)
 {
     xvalue pField = xllm__json_table_get(pValue, sKey);
@@ -4725,6 +9595,185 @@ static bool xllm__json_text_is_valid_json(const char *sText)
 
     xvoUnref(tParsed);
     return false;
+}
+
+static char *xllm__dup_range_trimmed(const char *sText, size_t iLen)
+{
+    size_t iStart = 0u;
+    size_t iEnd = iLen;
+    char *sOut;
+
+    if ( !sText ) {
+        return NULL;
+    }
+
+    while ( iStart < iEnd ) {
+        char ch = sText[iStart];
+        if ( ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' ) {
+            break;
+        }
+        ++iStart;
+    }
+
+    while ( iEnd > iStart ) {
+        char ch = sText[iEnd - 1u];
+        if ( ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n' ) {
+            break;
+        }
+        --iEnd;
+    }
+
+    sOut = (char *)xrtCalloc(iEnd - iStart + 1u, sizeof(char));
+    if ( !sOut ) {
+        return NULL;
+    }
+
+    if ( iEnd > iStart ) {
+        memcpy(sOut, sText + iStart, iEnd - iStart);
+    }
+    return sOut;
+}
+
+static xvalue xllm__parse_json_range(const char *sText, size_t iLen, char **psNormalized)
+{
+    char *sCandidate;
+    xvalue tParsed;
+    char chStart;
+
+    if ( psNormalized ) {
+        *psNormalized = NULL;
+    }
+
+    sCandidate = xllm__dup_range_trimmed(sText, iLen);
+    if ( !sCandidate || !sCandidate[0] ) {
+        if ( sCandidate ) {
+            xrtFree(sCandidate);
+        }
+        return NULL;
+    }
+
+    chStart = sCandidate[0];
+    if ( chStart != '{' &&
+         chStart != '[' &&
+         chStart != '"' &&
+         chStart != '-' &&
+         chStart != 't' &&
+         chStart != 'f' &&
+         chStart != 'n' &&
+         (chStart < '0' || chStart > '9') ) {
+        xrtFree(sCandidate);
+        return NULL;
+    }
+
+    tParsed = xrtParseJSON((str)sCandidate, strlen(sCandidate));
+    if ( !tParsed ) {
+        xrtFree(sCandidate);
+        return NULL;
+    }
+
+    if ( xvoType(tParsed) == XVO_DT_NULL && strcmp(sCandidate, "null") != 0 ) {
+        xvoUnref(tParsed);
+        xrtFree(sCandidate);
+        return NULL;
+    }
+
+    if ( psNormalized ) {
+        *psNormalized = sCandidate;
+    } else {
+        xrtFree(sCandidate);
+    }
+    return tParsed;
+}
+
+static xvalue xllm__extract_best_effort_json(const char *sText, char **psNormalized)
+{
+    const char *sFence;
+    size_t i;
+
+    if ( psNormalized ) {
+        *psNormalized = NULL;
+    }
+
+    if ( !sText ) {
+        return NULL;
+    }
+
+    {
+        xvalue tWhole = xllm__parse_json_range(sText, strlen(sText), psNormalized);
+        if ( tWhole ) {
+            return tWhole;
+        }
+    }
+
+    sFence = strstr(sText, "```");
+    while ( sFence ) {
+        const char *sFenceBody = sFence + 3u;
+        const char *sLineEnd = strchr(sFenceBody, '\n');
+        const char *sContentStart;
+        const char *sFenceEnd;
+
+        if ( !sLineEnd ) {
+            break;
+        }
+
+        sContentStart = sLineEnd + 1;
+        sFenceEnd = strstr(sContentStart, "```");
+        if ( sFenceEnd && sFenceEnd > sContentStart ) {
+            xvalue tFenced = xllm__parse_json_range(sContentStart, (size_t)(sFenceEnd - sContentStart), psNormalized);
+            if ( tFenced ) {
+                return tFenced;
+            }
+            sFence = strstr(sFenceEnd + 3u, "```");
+        } else {
+            break;
+        }
+    }
+
+    for ( i = 0; sText[i]; ++i ) {
+        if ( sText[i] == '{' || sText[i] == '[' ) {
+            char chOpen = sText[i];
+            char chClose = (chOpen == '{') ? '}' : ']';
+            bool bInString = false;
+            bool bEscaped = false;
+            int iDepth = 0;
+            size_t j;
+
+            for ( j = i; sText[j]; ++j ) {
+                char ch = sText[j];
+
+                if ( bInString ) {
+                    if ( bEscaped ) {
+                        bEscaped = false;
+                    } else if ( ch == '\\' ) {
+                        bEscaped = true;
+                    } else if ( ch == '"' ) {
+                        bInString = false;
+                    }
+                    continue;
+                }
+
+                if ( ch == '"' ) {
+                    bInString = true;
+                    continue;
+                }
+
+                if ( ch == chOpen ) {
+                    ++iDepth;
+                } else if ( ch == chClose ) {
+                    --iDepth;
+                    if ( iDepth == 0 ) {
+                        xvalue tCandidate = xllm__parse_json_range(sText + i, j - i + 1u, psNormalized);
+                        if ( tCandidate ) {
+                            return tCandidate;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return NULL;
 }
 
 static int xllm__openai_message_to_text(const xllm_message *pMessage, char **psText, xllm_error *pError)
@@ -5015,9 +10064,32 @@ static int xllm__openai_append_tool_policy(xllm__json_builder *pBuilder, const x
     }
 }
 
+static int xllm__openai_append_stop(xllm__json_builder *pBuilder, const xllm_generation_params *pGeneration)
+{
+    size_t i;
+
+    if ( !pBuilder || !pGeneration || pGeneration->iStopCount == 0u || !pGeneration->psStop ) {
+        return XRT_NET_OK;
+    }
+
+    if ( pGeneration->iStopCount == 1u ) {
+        if ( !xllm__json_builder_append_cstr(pBuilder, ",\"stop\":") ) return XRT_NET_ERROR;
+        return xllm__json_builder_append_escaped(pBuilder, pGeneration->psStop[0] ? pGeneration->psStop[0] : "") ? XRT_NET_OK : XRT_NET_ERROR;
+    }
+
+    if ( !xllm__json_builder_append_cstr(pBuilder, ",\"stop\":[") ) return XRT_NET_ERROR;
+    for ( i = 0; i < pGeneration->iStopCount; ++i ) {
+        if ( i > 0u && !xllm__json_builder_append_char(pBuilder, ',') ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_escaped(pBuilder, pGeneration->psStop[i] ? pGeneration->psStop[i] : "") ) return XRT_NET_ERROR;
+    }
+    return xllm__json_builder_append_char(pBuilder, ']') ? XRT_NET_OK : XRT_NET_ERROR;
+}
+
 static int xllm__openai_append_response_format(xllm__json_builder *pBuilder, const xllm_response_format *pFormat)
 {
     char *sSchema = NULL;
+    bool bStrict = false;
+    bool bHasStrict = false;
 
     if ( !pBuilder || !pFormat ) {
         return XRT_NET_OK;
@@ -5029,6 +10101,9 @@ static int xllm__openai_append_response_format(xllm__json_builder *pBuilder, con
         case XLLM_RESPONSE_JSON_SCHEMA:
             if ( pFormat->tJsonSchema && xvoType(pFormat->tJsonSchema) != XVO_DT_NULL ) {
                 sSchema = (char *)xrtStringifyJSON(pFormat->tJsonSchema, 0, NULL);
+            }
+            if ( pFormat->tVendorExtra && xvoType(pFormat->tVendorExtra) == XVO_DT_TABLE ) {
+                bHasStrict = xllm__json_table_get_bool(pFormat->tVendorExtra, "strict", &bStrict);
             }
             if ( !sSchema ) {
                 sSchema = xllm__dup_cstr("{}");
@@ -5052,6 +10127,12 @@ static int xllm__openai_append_response_format(xllm__json_builder *pBuilder, con
                 xrtFree(sSchema);
                 return XRT_NET_ERROR;
             }
+            if ( bHasStrict ) {
+                if ( !xllm__json_builder_append_cstr(pBuilder, bStrict ? ",\"strict\":true" : ",\"strict\":false") ) {
+                    xrtFree(sSchema);
+                    return XRT_NET_ERROR;
+                }
+            }
             if ( !xllm__json_builder_append_cstr(pBuilder, "}}") ) {
                 xrtFree(sSchema);
                 return XRT_NET_ERROR;
@@ -5061,6 +10142,140 @@ static int xllm__openai_append_response_format(xllm__json_builder *pBuilder, con
         case XLLM_RESPONSE_TEXT:
         default:
             return XRT_NET_OK;
+    }
+}
+
+static bool xllm__openai_should_send_native_response_format(
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_response_format *pFormat,
+    const xllm_call_options *pOptions
+)
+{
+    const xllm_model_binding *pBinding;
+    bool bNeedsMultimodal;
+
+    if ( !pRequest || !pFormat || pFormat->eKind == XLLM_RESPONSE_TEXT ) {
+        return false;
+    }
+
+    if ( !pOptions || !pOptions->bBestEffortStructuredOutput ) {
+        return true;
+    }
+
+    if ( !pProfile ) {
+        return false;
+    }
+
+    bNeedsMultimodal = xllm__openai_request_uses_multimodal(pRequest);
+    pBinding = xllm__select_request_binding(pProfile, pRequest, bNeedsMultimodal, NULL);
+    return xllm__binding_supports_flag(pBinding, XLLM_CAP_JSON_OUT);
+}
+
+static int xllm__openai_parse_structured_output(
+    const xllm_response_format *pFormat,
+    const xllm_call_options *pOptions,
+    const char *sText,
+    xvalue *ptJsonValue,
+    char **psNormalizedText,
+    xllm_error *pError
+)
+{
+    const char *sTrimmed = sText;
+
+    if ( ptJsonValue ) {
+        *ptJsonValue = NULL;
+    }
+    if ( psNormalizedText ) {
+        *psNormalizedText = NULL;
+    }
+
+    if ( !pFormat || pFormat->eKind == XLLM_RESPONSE_TEXT || !sText || !sText[0] ) {
+        return XRT_NET_OK;
+    }
+
+    while ( *sTrimmed == ' ' || *sTrimmed == '\t' || *sTrimmed == '\r' || *sTrimmed == '\n' ) {
+        ++sTrimmed;
+    }
+
+    if ( (*sTrimmed == '{' ||
+          *sTrimmed == '[' ||
+          *sTrimmed == '"' ||
+          *sTrimmed == '-' ||
+          *sTrimmed == 't' ||
+          *sTrimmed == 'f' ||
+          *sTrimmed == 'n' ||
+          (*sTrimmed >= '0' && *sTrimmed <= '9')) &&
+         xllm__json_text_is_valid_json(sText) ) {
+        xvalue tJsonValue = xrtParseJSON((str)sText, strlen(sText));
+        if ( !tJsonValue ) {
+            xllm__error_set(pError, XLLM_ERROR_PARSE, "structured output response json parse failed");
+            return XRT_NET_ERROR;
+        }
+        if ( psNormalizedText ) {
+            *psNormalizedText = xllm__dup_cstr(sText);
+            if ( !*psNormalizedText ) {
+                xvoUnref(tJsonValue);
+                return XRT_NET_ERROR;
+            }
+        }
+        if ( ptJsonValue ) {
+            *ptJsonValue = tJsonValue;
+        } else {
+            xvoUnref(tJsonValue);
+        }
+        return XRT_NET_OK;
+    }
+
+    if ( pOptions && pOptions->bBestEffortStructuredOutput ) {
+        xvalue tJsonValue = xllm__extract_best_effort_json(sText, psNormalizedText);
+        if ( tJsonValue ) {
+            if ( ptJsonValue ) {
+                *ptJsonValue = tJsonValue;
+            } else {
+                xvoUnref(tJsonValue);
+            }
+            return XRT_NET_OK;
+        }
+    }
+
+    xllm__error_set(pError, XLLM_ERROR_PARSE, "structured output response is not valid json");
+    return XRT_NET_ERROR;
+}
+
+static const char *xllm__openai_reasoning_effort_name(const xllm_reasoning_options *pReasoning)
+{
+    const char *sVendorEffort;
+
+    if ( !pReasoning ) {
+        return NULL;
+    }
+
+    if ( pReasoning->tVendorExtra && xvoType(pReasoning->tVendorExtra) == XVO_DT_TABLE ) {
+        sVendorEffort = xllm__json_table_get_text(pReasoning->tVendorExtra, "reasoning_effort");
+        if ( sVendorEffort && sVendorEffort[0] ) {
+            return sVendorEffort;
+        }
+        sVendorEffort = xllm__json_table_get_text(pReasoning->tVendorExtra, "effort");
+        if ( sVendorEffort && sVendorEffort[0] ) {
+            return sVendorEffort;
+        }
+    }
+
+    if ( (pReasoning->tEnabled.bSet && !pReasoning->tEnabled.bValue) ||
+         pReasoning->eLevel == XLLM_REASONING_OFF ) {
+        return "none";
+    }
+
+    switch ( pReasoning->eLevel ) {
+        case XLLM_REASONING_LOW:
+            return "low";
+        case XLLM_REASONING_MEDIUM:
+            return "medium";
+        case XLLM_REASONING_HIGH:
+            return "high";
+        default:
+            return NULL;
     }
 }
 
@@ -5367,16 +10582,28 @@ static int xllm__openai_build_response(
     const char *sFinishReason;
     char *sMessageText = NULL;
     char *sRefusalText = NULL;
+    char *sNormalizedJson = NULL;
     size_t iToolCallCount = 0u;
     bool bJsonOutput = false;
     size_t iOutputCount = 0u;
     size_t iOutputIndex = 0u;
     xvalue tJsonValue = NULL;
     const char *sModel;
+    xllm_effective_params tEffectiveParams;
 
     if ( !pProfile || !pRequest || !ppResponse || !tRoot || xvoType(tRoot) != XVO_DT_TABLE ) {
         xllm__error_set(pError, XLLM_ERROR_PARSE, "invalid openai-compatible response");
         return XRT_NET_ERROR;
+    }
+
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            XLLM_STREAM_OFF
+         ) != XRT_NET_OK ) {
+        goto fail;
     }
 
     tChoices = xllm__json_table_get(tRoot, "choices");
@@ -5409,13 +10636,22 @@ static int xllm__openai_build_response(
         }
     }
 
-    if ( pRequest->tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sMessageText && sMessageText[0] ) {
-        if ( xllm__json_text_is_valid_json(sMessageText) ) {
-            tJsonValue = xrtParseJSON((str)sMessageText, strlen(sMessageText));
-            bJsonOutput = true;
-        } else if ( !pOptions || !pOptions->bBestEffortStructuredOutput ) {
-            xllm__error_set(pError, XLLM_ERROR_PARSE, "structured output response is not valid json");
+    if ( tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sMessageText && sMessageText[0] ) {
+        if ( xllm__openai_parse_structured_output(
+                &tEffectiveParams.tResponseFormat,
+                pOptions,
+                sMessageText,
+                &tJsonValue,
+                &sNormalizedJson,
+                pError
+             ) != XRT_NET_OK ) {
             goto fail;
+        }
+        bJsonOutput = (tJsonValue != NULL);
+        if ( bJsonOutput && sNormalizedJson ) {
+            xllm__free_cstr(&sMessageText);
+            sMessageText = sNormalizedJson;
+            sNormalizedJson = NULL;
         }
     }
 
@@ -5523,68 +10759,14 @@ static int xllm__openai_build_response(
         }
     }
 
-    if ( xllm__generation_params_clone(&pResponse->tEffectiveParams.tGeneration, &pProfile->tDefaults.tGeneration) != XRT_NET_OK ) {
-        xllm_response_free(pResponse);
-        pResponse = NULL;
-        goto fail;
-    }
-    if ( xllm__reasoning_options_clone(&pResponse->tEffectiveParams.tReasoning, &pProfile->tDefaults.tReasoning) != XRT_NET_OK ) {
-        xllm_response_free(pResponse);
-        pResponse = NULL;
-        goto fail;
-    }
-    if ( xllm__response_format_clone(&pResponse->tEffectiveParams.tResponseFormat, &pProfile->tDefaults.tResponseFormat) != XRT_NET_OK ) {
-        xllm_response_free(pResponse);
-        pResponse = NULL;
-        goto fail;
-    }
-
-    if ( pRequest->tGeneration.tTemperature.bSet ) {
-        pResponse->tEffectiveParams.tGeneration.tTemperature = pRequest->tGeneration.tTemperature;
-    }
-    if ( pRequest->tGeneration.tTopP.bSet ) {
-        pResponse->tEffectiveParams.tGeneration.tTopP = pRequest->tGeneration.tTopP;
-    }
-    if ( pRequest->tGeneration.tMaxOutputTokens.bSet ) {
-        pResponse->tEffectiveParams.tGeneration.tMaxOutputTokens = pRequest->tGeneration.tMaxOutputTokens;
-    }
-    if ( pRequest->tGeneration.tSeed.bSet ) {
-        pResponse->tEffectiveParams.tGeneration.tSeed = pRequest->tGeneration.tSeed;
-    }
-    if ( pRequest->tGeneration.iStopCount > 0u ) {
-        xllm__generation_params_reset(&pResponse->tEffectiveParams.tGeneration);
-        if ( xllm__generation_params_clone(&pResponse->tEffectiveParams.tGeneration, &pRequest->tGeneration) != XRT_NET_OK ) {
-            xllm_response_free(pResponse);
-            pResponse = NULL;
-            goto fail;
-        }
-    }
-    if ( pRequest->tReasoning.tEnabled.bSet || pRequest->tReasoning.eLevel != XLLM_REASONING_DEFAULT ||
-         pRequest->tReasoning.tBudgetTokens.bSet || pRequest->tReasoning.tExposeThinking.bSet ) {
-        xllm__reasoning_options_reset(&pResponse->tEffectiveParams.tReasoning);
-        if ( xllm__reasoning_options_clone(&pResponse->tEffectiveParams.tReasoning, &pRequest->tReasoning) != XRT_NET_OK ) {
-            xllm_response_free(pResponse);
-            pResponse = NULL;
-            goto fail;
-        }
-    }
-    if ( pRequest->tResponseFormat.eKind != XLLM_RESPONSE_TEXT ||
-         pRequest->tResponseFormat.sSchemaName ||
-         pRequest->tResponseFormat.tJsonSchema ||
-         pRequest->tResponseFormat.tVendorExtra ) {
-        xllm__response_format_reset(&pResponse->tEffectiveParams.tResponseFormat);
-        if ( xllm__response_format_clone(&pResponse->tEffectiveParams.tResponseFormat, &pRequest->tResponseFormat) != XRT_NET_OK ) {
-            xllm_response_free(pResponse);
-            pResponse = NULL;
-            goto fail;
-        }
-    }
-    pResponse->tEffectiveParams.eStreamMode = XLLM_STREAM_OFF;
+    pResponse->tEffectiveParams = tEffectiveParams;
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
     pResponse->tRaw = tRoot;
 
     *ppResponse = pResponse;
     xllm__free_cstr(&sMessageText);
     xllm__free_cstr(&sRefusalText);
+    xllm__free_cstr(&sNormalizedJson);
     if ( tJsonValue ) {
         xvoUnref(tJsonValue);
     }
@@ -5593,6 +10775,8 @@ static int xllm__openai_build_response(
 fail:
     xllm__free_cstr(&sMessageText);
     xllm__free_cstr(&sRefusalText);
+    xllm__free_cstr(&sNormalizedJson);
+    xllm__effective_params_reset(&tEffectiveParams);
     if ( tJsonValue ) {
         xvoUnref(tJsonValue);
     }
@@ -5628,70 +10812,7 @@ static int xllm__openai_fill_effective_params(
     xllm_stream_mode eStreamMode
 )
 {
-    if ( !pOut || !pProfile || !pRequest ) {
-        return XRT_NET_ERROR;
-    }
-
-    memset(pOut, 0, sizeof(*pOut));
-    if ( xllm__generation_params_clone(&pOut->tGeneration, &pProfile->tDefaults.tGeneration) != XRT_NET_OK ) {
-        return XRT_NET_ERROR;
-    }
-    if ( xllm__reasoning_options_clone(&pOut->tReasoning, &pProfile->tDefaults.tReasoning) != XRT_NET_OK ) {
-        xllm__generation_params_reset(&pOut->tGeneration);
-        return XRT_NET_ERROR;
-    }
-    if ( xllm__response_format_clone(&pOut->tResponseFormat, &pProfile->tDefaults.tResponseFormat) != XRT_NET_OK ) {
-        xllm__generation_params_reset(&pOut->tGeneration);
-        xllm__reasoning_options_reset(&pOut->tReasoning);
-        return XRT_NET_ERROR;
-    }
-
-    if ( pRequest->tGeneration.tTemperature.bSet ) {
-        pOut->tGeneration.tTemperature = pRequest->tGeneration.tTemperature;
-    }
-    if ( pRequest->tGeneration.tTopP.bSet ) {
-        pOut->tGeneration.tTopP = pRequest->tGeneration.tTopP;
-    }
-    if ( pRequest->tGeneration.tMaxOutputTokens.bSet ) {
-        pOut->tGeneration.tMaxOutputTokens = pRequest->tGeneration.tMaxOutputTokens;
-    }
-    if ( pRequest->tGeneration.tSeed.bSet ) {
-        pOut->tGeneration.tSeed = pRequest->tGeneration.tSeed;
-    }
-    if ( pRequest->tGeneration.iStopCount > 0u ) {
-        xllm__generation_params_reset(&pOut->tGeneration);
-        if ( xllm__generation_params_clone(&pOut->tGeneration, &pRequest->tGeneration) != XRT_NET_OK ) {
-            xllm__generation_params_reset(&pOut->tGeneration);
-            xllm__reasoning_options_reset(&pOut->tReasoning);
-            xllm__response_format_reset(&pOut->tResponseFormat);
-            return XRT_NET_ERROR;
-        }
-    }
-    if ( pRequest->tReasoning.tEnabled.bSet || pRequest->tReasoning.eLevel != XLLM_REASONING_DEFAULT ||
-         pRequest->tReasoning.tBudgetTokens.bSet || pRequest->tReasoning.tExposeThinking.bSet ) {
-        xllm__reasoning_options_reset(&pOut->tReasoning);
-        if ( xllm__reasoning_options_clone(&pOut->tReasoning, &pRequest->tReasoning) != XRT_NET_OK ) {
-            xllm__generation_params_reset(&pOut->tGeneration);
-            xllm__reasoning_options_reset(&pOut->tReasoning);
-            xllm__response_format_reset(&pOut->tResponseFormat);
-            return XRT_NET_ERROR;
-        }
-    }
-    if ( pRequest->tResponseFormat.eKind != XLLM_RESPONSE_TEXT ||
-         pRequest->tResponseFormat.sSchemaName ||
-         pRequest->tResponseFormat.tJsonSchema ||
-         pRequest->tResponseFormat.tVendorExtra ) {
-        xllm__response_format_reset(&pOut->tResponseFormat);
-        if ( xllm__response_format_clone(&pOut->tResponseFormat, &pRequest->tResponseFormat) != XRT_NET_OK ) {
-            xllm__generation_params_reset(&pOut->tGeneration);
-            xllm__reasoning_options_reset(&pOut->tReasoning);
-            xllm__response_format_reset(&pOut->tResponseFormat);
-            return XRT_NET_ERROR;
-        }
-    }
-
-    pOut->eStreamMode = eStreamMode;
-    return XRT_NET_OK;
+    return xllm__resolve_effective_params(pOut, pProfile, pRequest, eStreamMode);
 }
 
 static int xllm__openai_stream_dispatch(xllm__openai_stream_context *pCtx, xllm_event *pEvent)
@@ -5893,6 +11014,7 @@ static int xllm__openai_stream_append_text(xllm__openai_stream_context *pCtx, co
     if ( xllm__append_owned_text((char **)&pOutput->as.tMessage.pParts[0].as.tSource.as.sText, sDelta) != XRT_NET_OK ) {
         return XRT_NET_ERROR;
     }
+    ++pCtx->uTextDeltaCount;
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eType = XLLM_EVENT_TEXT_DELTA;
@@ -5954,6 +11076,7 @@ static int xllm__openai_stream_append_refusal(xllm__openai_stream_context *pCtx,
     if ( xllm__append_owned_text((char **)&pCtx->pResponse->tRefusal.sText, sText) != XRT_NET_OK ) {
         return XRT_NET_ERROR;
     }
+    ++pCtx->uRefusalCount;
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eType = XLLM_EVENT_REFUSAL;
@@ -6059,6 +11182,7 @@ static int xllm__openai_stream_append_tool_delta(
             return XRT_NET_ERROR;
         }
     }
+    ++pCtx->uToolDeltaCount;
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eType = XLLM_EVENT_TOOL_CALL_DELTA;
@@ -6090,6 +11214,7 @@ static int xllm__openai_stream_apply_usage(xllm__openai_stream_context *pCtx, xv
     if ( tCompletionDetails && xvoType(tCompletionDetails) == XVO_DT_TABLE ) {
         pCtx->pResponse->tUsage.uReasoningTokens = xllm__json_table_get_u32(tCompletionDetails, "reasoning_tokens");
     }
+    ++pCtx->uUsageCount;
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eType = XLLM_EVENT_USAGE;
@@ -6113,6 +11238,8 @@ static int xllm__openai_stream_process_payload(
 
     if ( iPayloadLen == 6u && memcmp(sPayload, "[DONE]", 6u) == 0 ) {
         pCtx->bDone = true;
+        ++pCtx->uPayloadCount;
+        xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "done", iPayloadLen);
         return XRT_NET_OK;
     }
 
@@ -6145,6 +11272,7 @@ static int xllm__openai_stream_process_payload(
         xvoUnref(tRoot);
         return XRT_NET_CANCELLED;
     }
+    ++pCtx->uPayloadCount;
     if ( xllm__openai_stream_apply_usage(pCtx, xllm__json_table_get(tRoot, "usage")) != XRT_NET_OK ) {
         xvoUnref(tRoot);
         return XRT_NET_CANCELLED;
@@ -6248,6 +11376,7 @@ static int xllm__openai_stream_process_payload(
         }
     }
 
+    xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "payload", iPayloadLen);
     xvoUnref(tRoot);
     return XRT_NET_OK;
 }
@@ -6313,6 +11442,9 @@ static int xllm__openai_stream_process_event_block(
     }
 
     iStatus = xllm__openai_stream_process_payload(pCtx, tPayload.pData, tPayload.iLen);
+    if ( iStatus == XRT_NET_OK ) {
+        xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "event_block", tPayload.iLen);
+    }
     xllm__json_builder_reset(&tPayload);
     return iStatus;
 }
@@ -6382,24 +11514,37 @@ static int xllm__openai_stream_finalize_response(xllm__openai_stream_context *pC
         xllm_output_item *pOutput = &pCtx->pResponse->pOutputs[pCtx->iMessageOutputIndex];
         xllm_content_part *pPart = &pOutput->as.tMessage.pParts[0];
         const char *sText = pPart->as.tSource.as.sText;
+        char *sNormalizedJson = NULL;
 
         xllm__free_cstr((char **)&pCtx->pResponse->sVisibleText);
         pCtx->pResponse->sVisibleText = xllm__dup_cstr(sText);
 
-        if ( pCtx->pRequest->tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sText && sText[0] ) {
-            if ( xllm__json_text_is_valid_json(sText) ) {
-                xvalue tJsonValue = xrtParseJSON((str)sText, strlen(sText));
-                if ( tJsonValue ) {
-                    xllm__content_part_free(pPart);
-                    memset(pPart, 0, sizeof(*pPart));
-                    pPart->eKind = XLLM_PART_JSON;
-                    pPart->as.tJsonValue = tJsonValue;
-                }
-            } else if ( !pCtx->pOptions || !pCtx->pOptions->bBestEffortStructuredOutput ) {
-                xllm__error_set(pCtx->pError, XLLM_ERROR_PARSE, "structured output response is not valid json");
+        if ( pCtx->pResponse->tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sText && sText[0] ) {
+            xvalue tJsonValue = NULL;
+            if ( xllm__openai_parse_structured_output(
+                    &pCtx->pResponse->tEffectiveParams.tResponseFormat,
+                    pCtx->pOptions,
+                    sText,
+                    &tJsonValue,
+                    &sNormalizedJson,
+                    pCtx->pError
+                 ) != XRT_NET_OK ) {
+                xllm__free_cstr(&sNormalizedJson);
                 return XRT_NET_ERROR;
             }
+            if ( tJsonValue ) {
+                xllm__content_part_free(pPart);
+                memset(pPart, 0, sizeof(*pPart));
+                pPart->eKind = XLLM_PART_JSON;
+                pPart->as.tJsonValue = tJsonValue;
+                if ( sNormalizedJson ) {
+                    xllm__free_cstr((char **)&pCtx->pResponse->sVisibleText);
+                    pCtx->pResponse->sVisibleText = sNormalizedJson;
+                    sNormalizedJson = NULL;
+                }
+            }
         }
+        xllm__free_cstr(&sNormalizedJson);
     }
 
     if ( !pCtx->pResponse->sFinishReason ) {
@@ -6454,18 +11599,22 @@ static int xllm__openai_stream_finalize_response(xllm__openai_stream_context *pC
         }
     }
 
+    xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "finalize", 0u);
     return XRT_NET_OK;
 }
 
 static int xllm__openai_build_chat_body(
     xllm__json_builder *pBody,
+    const xllm_profile *pProfile,
     const xllm_request *pRequest,
+    const xllm_effective_params *pEffectiveParams,
+    const xllm_call_options *pOptions,
     const char *sModel,
     bool bStream,
     xllm_error *pError
 )
 {
-    if ( !pBody || !pRequest || !sModel ) {
+    if ( !pBody || !pRequest || !pEffectiveParams || !sModel ) {
         return XRT_NET_ERROR;
     }
 
@@ -6475,27 +11624,42 @@ static int xllm__openai_build_chat_body(
     if ( !xllm__json_builder_append_cstr(pBody, bStream ? ",\"stream\":true," : ",\"stream\":false,") ) return XRT_NET_ERROR;
     if ( xllm__openai_append_context_messages(pBody, pRequest, pError) != XRT_NET_OK ) return XRT_NET_ERROR;
 
-    if ( pRequest->tGeneration.tTemperature.bSet ) {
+    if ( pEffectiveParams->tGeneration.tTemperature.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"temperature\":") ) return XRT_NET_ERROR;
-        if ( !xllm__json_builder_append_f64(pBody, pRequest->tGeneration.tTemperature.fValue) ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_f64(pBody, pEffectiveParams->tGeneration.tTemperature.fValue) ) return XRT_NET_ERROR;
     }
-    if ( pRequest->tGeneration.tTopP.bSet ) {
+    if ( pEffectiveParams->tGeneration.tTopP.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"top_p\":") ) return XRT_NET_ERROR;
-        if ( !xllm__json_builder_append_f64(pBody, pRequest->tGeneration.tTopP.fValue) ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_f64(pBody, pEffectiveParams->tGeneration.tTopP.fValue) ) return XRT_NET_ERROR;
     }
-    if ( pRequest->tGeneration.tMaxOutputTokens.bSet ) {
+    if ( pEffectiveParams->tGeneration.tMaxOutputTokens.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"max_tokens\":") ) return XRT_NET_ERROR;
-        if ( !xllm__json_builder_append_u32(pBody, pRequest->tGeneration.tMaxOutputTokens.iValue) ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_u32(pBody, pEffectiveParams->tGeneration.tMaxOutputTokens.iValue) ) return XRT_NET_ERROR;
     }
-    if ( pRequest->tGeneration.tSeed.bSet ) {
+    if ( pEffectiveParams->tGeneration.tSeed.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"seed\":") ) return XRT_NET_ERROR;
-        if ( !xllm__json_builder_append_u32(pBody, pRequest->tGeneration.tSeed.iValue) ) return XRT_NET_ERROR;
+        if ( !xllm__json_builder_append_u32(pBody, pEffectiveParams->tGeneration.tSeed.iValue) ) return XRT_NET_ERROR;
     }
+    {
+        const char *sReasoningEffort = xllm__openai_reasoning_effort_name(&pEffectiveParams->tReasoning);
+        if ( sReasoningEffort && sReasoningEffort[0] ) {
+            if ( !xllm__json_builder_append_cstr(pBody, ",\"reasoning_effort\":") ) return XRT_NET_ERROR;
+            if ( !xllm__json_builder_append_escaped(pBody, sReasoningEffort) ) return XRT_NET_ERROR;
+        }
+    }
+    if ( xllm__openai_append_stop(pBody, &pEffectiveParams->tGeneration) != XRT_NET_OK ) return XRT_NET_ERROR;
     if ( pRequest->iToolCount > 0u ) {
         if ( xllm__openai_append_tools(pBody, pRequest) != XRT_NET_OK ) return XRT_NET_ERROR;
         if ( xllm__openai_append_tool_policy(pBody, pRequest) != XRT_NET_OK ) return XRT_NET_ERROR;
     }
-    if ( xllm__openai_append_response_format(pBody, &pRequest->tResponseFormat) != XRT_NET_OK ) return XRT_NET_ERROR;
+    if ( xllm__openai_should_send_native_response_format(
+            pProfile,
+            pRequest,
+            &pEffectiveParams->tResponseFormat,
+            pOptions
+         ) ) {
+        if ( xllm__openai_append_response_format(pBody, &pEffectiveParams->tResponseFormat) != XRT_NET_OK ) return XRT_NET_ERROR;
+    }
     if ( bStream ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"stream_options\":{\"include_usage\":true}") ) return XRT_NET_ERROR;
     }
@@ -6609,7 +11773,7 @@ static int xllm__openai_emit_synthetic_events(const xllm_response *pResponse, co
     return XRT_NET_OK;
 }
 
-static int32 xllm__openai_compat_chat_stream(
+static int32 xllm__openai_compat_chat_stream_buffered(
     void *pCtx,
     const xllm_profile *pProfile,
     const xllm_request *pRequest,
@@ -6621,6 +11785,7 @@ static int32 xllm__openai_compat_chat_stream(
     xllm_runtime *pRuntime = (xllm_runtime *)pCtx;
     xllm__json_builder tBody;
     xllm__openai_stream_context tStream;
+    xllm_effective_params tEffectiveParams;
     xhttprequest tHttpRequest;
     xhttpresponse *pHttpResponse = NULL;
     xllm_response *pResponse = NULL;
@@ -6632,9 +11797,12 @@ static int32 xllm__openai_compat_chat_stream(
     bool bMultimodal = false;
     bool bTreatAsSse = false;
     bool bParsedSse = false;
+    bool bRetryable = false;
     int iStatus = XRT_NET_ERROR;
     xnet_result iNetStatus = XRT_NET_ERROR;
     xvalue tRoot = NULL;
+    uint32 uAttempt = 0u;
+    uint32 uMaxAttempts = 1u;
 
     if ( !pProfile || !pRequest || !ppResponse ) {
         return XRT_NET_ERROR;
@@ -6643,11 +11811,16 @@ static int32 xllm__openai_compat_chat_stream(
     *ppResponse = NULL;
     memset(&tBody, 0, sizeof(tBody));
     memset(&tStream, 0, sizeof(tStream));
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
     xrtHttpRequestInit(&tHttpRequest);
+    if ( pOptions && pOptions->uMaxRetries > 0u ) {
+        uMaxAttempts += pOptions->uMaxRetries;
+    }
     tStream.pProfile = pProfile;
     tStream.pRequest = pRequest;
     tStream.pOptions = pOptions;
     tStream.pError = pError;
+    tStream.pRuntime = pRuntime;
     tStream.iMessageOutputIndex = (size_t)-1;
     tStream.iRefusalOutputIndex = (size_t)-1;
 
@@ -6662,7 +11835,23 @@ static int32 xllm__openai_compat_chat_stream(
         return XRT_NET_ERROR;
     }
 
-    if ( xllm__openai_build_chat_body(&tBody, pRequest, sModel, true, pError) != XRT_NET_OK ) goto fail;
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            pOptions ? pOptions->eStreamMode : XLLM_STREAM_PREFER
+         ) != XRT_NET_OK ) goto fail;
+
+    if ( xllm__openai_build_chat_body(
+            &tBody,
+            pProfile,
+            pRequest,
+            &tEffectiveParams,
+            pOptions,
+            sModel,
+            true,
+            pError
+         ) != XRT_NET_OK ) goto fail;
     sBody = xllm__json_builder_detach(&tBody);
     if ( !sBody ) goto fail;
 
@@ -6679,6 +11868,29 @@ static int32 xllm__openai_compat_chat_stream(
     if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ) goto fail;
     xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
 
+retry_execute:
+    ++uAttempt;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_DEBUG,
+        "xllm.openai_compat",
+        "request start: model=%s streaming=true live=false attempt=%u/%u body_bytes=%u",
+        sModel,
+        (unsigned)uAttempt,
+        (unsigned)uMaxAttempts,
+        (unsigned)strlen(sBody)
+    );
+    xllm__openai_trace_request(
+        pRuntime,
+        pProfile,
+        pRequest,
+        sModel,
+        true,
+        false,
+        uAttempt,
+        strlen(sBody)
+    );
+
     pHttpResponse = xrtHttpExecuteSync(NULL, &tHttpRequest, &iNetStatus);
     if ( !pHttpResponse ) {
         if ( iNetStatus == XRT_NET_TIMEOUT ) {
@@ -6689,6 +11901,7 @@ static int32 xllm__openai_compat_chat_stream(
             iStatus = XRT_NET_CANCELLED;
         } else {
             xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible stream request failed");
+            iStatus = XRT_NET_ERROR;
         }
         goto fail;
     }
@@ -6758,6 +11971,29 @@ static int32 xllm__openai_compat_chat_stream(
 
         *ppResponse = pResponse;
         pResponse = NULL;
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_INFO,
+            "xllm.openai_compat",
+            "response complete: model=%s streaming=true live=false attempt=%u status=%s outputs=%u",
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            (unsigned)uAttempt,
+            xllm__openai_response_status_name((*ppResponse)->eStatus),
+            (unsigned)(*ppResponse)->iOutputCount
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            *ppResponse,
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            pHttpResponse,
+            sRequestId,
+            NULL,
+            XRT_NET_OK,
+            uAttempt,
+            false,
+            true,
+            false
+        );
         iStatus = XRT_NET_OK;
         goto fail;
     }
@@ -6786,9 +12022,150 @@ static int32 xllm__openai_compat_chat_stream(
 
     *ppResponse = pResponse;
     pResponse = NULL;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_INFO,
+        "xllm.openai_compat",
+        "response fallback complete: model=%s streaming=true live=false attempt=%u status=%s outputs=%u",
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        (unsigned)uAttempt,
+        xllm__openai_response_status_name((*ppResponse)->eStatus),
+        (unsigned)(*ppResponse)->iOutputCount
+    );
+    xllm__openai_trace_response(
+        pRuntime,
+        *ppResponse,
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        pHttpResponse,
+        sRequestId,
+        NULL,
+        XRT_NET_OK,
+        uAttempt,
+        false,
+        true,
+        false
+    );
     iStatus = XRT_NET_OK;
 
 fail:
+    if ( iStatus != XRT_NET_OK ) {
+        int32 iTraceTransportStatus = pHttpResponse ? XRT_NET_OK : (iNetStatus != XRT_NET_OK ? (int32)iNetStatus : (int32)iStatus);
+        int32 iHttpStatus = pHttpResponse ? (int32)pHttpResponse->iStatusCode : (pError ? pError->iHttpStatus : 0);
+        bRetryable =
+            xllm__openai_error_is_retryable(pError ? pError->eCode : XLLM_ERROR_NONE) &&
+            !tStream.bStartEmitted &&
+            !tStream.bDone &&
+            tStream.uPayloadCount == 0u &&
+            tStream.pResponse == NULL;
+        if ( bRetryable && uAttempt < uMaxAttempts ) {
+            uint32 uDelayMs = xllm__openai_retry_delay_ms(pOptions, uAttempt);
+            xllm__openai_logf(
+                pRuntime,
+                XLLM_LOG_WARN,
+                "xllm.openai_compat",
+                "response failed: model=%s streaming=true live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
+                sModel ? sModel : "",
+                (unsigned)uAttempt,
+                (unsigned)uMaxAttempts,
+                (int)iTraceTransportStatus,
+                (int)iHttpStatus,
+                (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+                (unsigned)uDelayMs
+            );
+            xllm__openai_trace_response(
+                pRuntime,
+                NULL,
+                sModel,
+                pHttpResponse,
+                sRequestId,
+                pError,
+                iTraceTransportStatus,
+                uAttempt,
+                true,
+                true,
+                false
+            );
+            if ( tStream.pResponse ) {
+                xllm_response_free(tStream.pResponse);
+                tStream.pResponse = NULL;
+            }
+            if ( pResponse ) {
+                xllm_response_free(pResponse);
+                pResponse = NULL;
+            }
+            if ( tStream.pToolOutputIndices ) {
+                xrtFree(tStream.pToolOutputIndices);
+                tStream.pToolOutputIndices = NULL;
+            }
+            tStream.iToolOutputIndexCount = 0u;
+            tStream.iToolOutputIndexCapacity = 0u;
+            tStream.iOutputCapacity = 0u;
+            tStream.iParsedBytes = 0u;
+            tStream.iMessageOutputIndex = (size_t)-1;
+            tStream.iRefusalOutputIndex = (size_t)-1;
+            tStream.uPayloadCount = 0u;
+            tStream.uTextDeltaCount = 0u;
+            tStream.uToolDeltaCount = 0u;
+            tStream.uUsageCount = 0u;
+            tStream.uRefusalCount = 0u;
+            tStream.bStartEmitted = false;
+            tStream.bMessageOutputClosed = false;
+            tStream.bCancelled = false;
+            tStream.bDone = false;
+            if ( tRoot ) {
+                xvoUnref(tRoot);
+                tRoot = NULL;
+            }
+            if ( pHttpResponse ) {
+                xrtHttpResponseDestroy(pHttpResponse);
+                pHttpResponse = NULL;
+            }
+            sRequestId = NULL;
+            sContentType = NULL;
+            bTreatAsSse = false;
+            bParsedSse = false;
+            iNetStatus = XRT_NET_ERROR;
+            iStatus = XRT_NET_ERROR;
+            if ( pError ) {
+                xllm_error_reset(pError);
+            }
+            if ( pOptions && pOptions->pCancelToken && xllm_cancel_token_is_cancelled(pOptions->pCancelToken) ) {
+                if ( pError ) {
+                    xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                }
+                iStatus = XRT_NET_CANCELLED;
+            } else {
+                xllm__openai_retry_sleep(uDelayMs);
+                goto retry_execute;
+            }
+        }
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_WARN,
+            "xllm.openai_compat",
+            "response failed: model=%s streaming=true live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
+            sModel ? sModel : "",
+            (unsigned)uAttempt,
+            (unsigned)uMaxAttempts,
+            (int)iTraceTransportStatus,
+            (int)iHttpStatus,
+            (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+            bRetryable ? "true" : "false"
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            NULL,
+            sModel,
+            pHttpResponse,
+            sRequestId,
+            pError,
+            iTraceTransportStatus,
+            uAttempt,
+            bRetryable,
+            true,
+            false
+        );
+    }
     if ( tStream.pResponse ) {
         xllm_response_free(tStream.pResponse);
     }
@@ -6810,6 +12187,495 @@ fail:
     if ( sUrl ) {
         xrtFree(sUrl);
     }
+    xllm__effective_params_reset(&tEffectiveParams);
+    xllm__json_builder_reset(&tBody);
+    xrtHttpRequestUnit(&tHttpRequest);
+    return iStatus;
+}
+
+static int32 xllm__openai_compat_chat_stream_live(
+    void *pCtx,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
+)
+{
+    xllm_runtime *pRuntime = (xllm_runtime *)pCtx;
+    xllm__json_builder tBody;
+    xllm__openai_stream_context tStream;
+    xllm__openai_live_transport tTransport;
+    xllm__openai_live_decoder tDecoder;
+    xllm_effective_params tEffectiveParams;
+    xhttprequest tHttpRequest;
+    xhttpresponse tSyntheticHttpResponse;
+    xtlsconfig tTlsConfig;
+    xnetconnectconfig tConnectConfig;
+    xllm_response *pResponse = NULL;
+    xnetengine *pEngine = NULL;
+    char *sChunk = NULL;
+    char *sBody = NULL;
+    char *sUrl = NULL;
+    const char *sModel;
+    bool bMultimodal = false;
+    bool bOwnEngine = false;
+    int iStatus = XRT_NET_ERROR;
+    xvalue tRoot = NULL;
+    double fDeadlineSec = 0.0;
+    size_t iChunkLen = 0u;
+
+    if ( !pProfile || !pRequest || !ppResponse ) {
+        return XRT_NET_ERROR;
+    }
+
+    *ppResponse = NULL;
+    memset(&tBody, 0, sizeof(tBody));
+    memset(&tStream, 0, sizeof(tStream));
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
+    memset(&tSyntheticHttpResponse, 0, sizeof(tSyntheticHttpResponse));
+    memset(&tTlsConfig, 0, sizeof(tTlsConfig));
+    xllm__openai_live_transport_init(&tTransport);
+    xllm__openai_live_decoder_init(&tDecoder);
+    xrtHttpRequestInit(&tHttpRequest);
+    tStream.pProfile = pProfile;
+    tStream.pRequest = pRequest;
+    tStream.pOptions = pOptions;
+    tStream.pError = pError;
+    tStream.pRuntime = pRuntime;
+    tStream.iMessageOutputIndex = (size_t)-1;
+    tStream.iRefusalOutputIndex = (size_t)-1;
+
+    sModel = xllm__openai_select_model(pProfile, pRequest, &bMultimodal);
+    tStream.sSelectedModel = sModel;
+    if ( !sModel || !sModel[0] ) {
+        xllm__error_set(pError, XLLM_ERROR_MODEL_NOT_FOUND, "no model bound for openai-compatible request");
+        goto fail;
+    }
+    if ( bMultimodal ) {
+        xllm__error_set(pError, XLLM_ERROR_UNSUPPORTED_CAPABILITY, "openai-compatible adapter multimodal input is not implemented yet");
+        goto fail;
+    }
+
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            pOptions ? pOptions->eStreamMode : XLLM_STREAM_PREFER
+         ) != XRT_NET_OK ) {
+        goto fail;
+    }
+
+    if ( xllm__openai_build_chat_body(
+            &tBody,
+            pProfile,
+            pRequest,
+            &tEffectiveParams,
+            pOptions,
+            sModel,
+            true,
+            pError
+         ) != XRT_NET_OK ) {
+        goto fail;
+    }
+    sBody = xllm__json_builder_detach(&tBody);
+    if ( !sBody ) {
+        goto fail;
+    }
+
+    sUrl = xllm__openai_build_url(pProfile->sBaseUrl);
+    if ( !sUrl ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "openai-compatible profile missing base url");
+        goto fail;
+    }
+
+    if ( !xrtHttpRequestSetMethod(&tHttpRequest, "POST") ) {
+        goto fail;
+    }
+    if ( !xrtHttpRequestSetURL(&tHttpRequest, sUrl) ) {
+        goto fail;
+    }
+    if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) {
+        goto fail;
+    }
+    if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) {
+        goto fail;
+    }
+    if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ) {
+        goto fail;
+    }
+    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+
+    if ( !xllm__openai_build_http_request_bytes(&tHttpRequest, &tTransport.pRequestBytes, &tTransport.iRequestLen) ) {
+        goto fail;
+    }
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_DEBUG,
+        "xllm.openai_compat",
+        "request start: model=%s streaming=true live=true attempt=1/1 body_bytes=%u",
+        sModel,
+        (unsigned)strlen(sBody)
+    );
+    xllm__openai_trace_request(
+        pRuntime,
+        pProfile,
+        pRequest,
+        sModel,
+        true,
+        true,
+        1u,
+        strlen(sBody)
+    );
+
+    pEngine = pRuntime ? pRuntime->pNetEngine : NULL;
+    if ( !pEngine ) {
+        xnetengineconfig tEngineConfig;
+        xrtNetEngineConfigInit(&tEngineConfig);
+        tEngineConfig.iWorkerCount = 1u;
+        pEngine = xrtNetEngineCreate(&tEngineConfig);
+        if ( !pEngine || xrtNetEngineStart(pEngine) != XRT_NET_OK ) {
+            if ( pEngine ) {
+                xrtNetEngineDestroy(pEngine);
+            }
+            xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream engine init failed");
+            goto fail;
+        }
+        bOwnEngine = true;
+    }
+
+    tTransport.pEngine = pEngine;
+    tTransport.pMutex = xrtMutexCreate();
+    tTransport.pCond = xrtCondCreate();
+    if ( !tTransport.pMutex || !tTransport.pCond ) {
+        goto fail;
+    }
+
+    tTransport.pStream = xrtNetStreamCreate(pEngine, xllm__openai_live_stream_events(), &tTransport);
+    if ( !tTransport.pStream ) {
+        goto fail;
+    }
+
+    xrtNetConnectConfigInit(&tConnectConfig);
+    tConnectConfig.sHost = tHttpRequest.tURL.sHost;
+    tConnectConfig.iPort = tHttpRequest.tURL.iPort;
+    tConnectConfig.iConnectTimeoutMs = tHttpRequest.iTimeoutMs ? tHttpRequest.iTimeoutMs : 30000u;
+    tConnectConfig.iRecvLimit = 1024u * 1024u;
+    if ( tHttpRequest.tURL.bHttps ) {
+        tTlsConfig.sHostName = tHttpRequest.tURL.sHost;
+        tTlsConfig.bVerifyPeer = tHttpRequest.bVerifyPeer;
+        tConnectConfig.pTlsConfig = &tTlsConfig;
+    }
+
+    if ( tHttpRequest.iTimeoutMs > 0u ) {
+        fDeadlineSec = xrtTimer() + ((double)tHttpRequest.iTimeoutMs / 1000.0);
+    }
+
+    if ( xrtNetStreamConnect(tTransport.pStream, &tConnectConfig) != XRT_NET_OK ) {
+        xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream connect failed");
+        goto fail;
+    }
+
+    for ( ;; ) {
+        bool bClosed = false;
+        xnet_result iCloseReason = XRT_NET_OK;
+        int iSysErr = 0;
+        int iParseStatus;
+
+        if ( pOptions && pOptions->pCancelToken && xllm_cancel_token_is_cancelled(pOptions->pCancelToken) ) {
+            xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+            iStatus = XRT_NET_CANCELLED;
+            goto fail;
+        }
+
+        if ( fDeadlineSec > 0.0 && xrtTimer() >= fDeadlineSec ) {
+            xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "openai-compatible realtime stream timed out");
+            iStatus = XRT_NET_TIMEOUT;
+            goto fail;
+        }
+
+        if ( xllm__openai_live_transport_take_incoming(&tTransport, &sChunk, &iChunkLen, &bClosed, &iCloseReason, &iSysErr) ) {
+            if ( !xllm__json_builder_append_bytes(&tDecoder.tWire, sChunk, iChunkLen) ) {
+                xrtFree(sChunk);
+                goto fail;
+            }
+            xrtFree(sChunk);
+            sChunk = NULL;
+            iChunkLen = 0u;
+
+            iParseStatus = xllm__openai_live_try_parse_headers(&tDecoder, bClosed);
+            if ( iParseStatus == XRT_NET_ERROR ) {
+                xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream headers");
+                goto fail;
+            }
+            if ( iParseStatus == XRT_NET_OK ) {
+                iParseStatus = xllm__openai_live_process_body(&tDecoder, &tStream, bClosed);
+                if ( iParseStatus != XRT_NET_OK ) {
+                    if ( tStream.bCancelled ) {
+                        xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                        iStatus = XRT_NET_CANCELLED;
+                    } else {
+                        xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream body");
+                    }
+                    goto fail;
+                }
+            }
+        } else if ( iSysErr != 0 ) {
+            xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream failed");
+            goto fail;
+        } else if ( bClosed ) {
+            iParseStatus = xllm__openai_live_try_parse_headers(&tDecoder, true);
+            if ( iParseStatus == XRT_NET_ERROR ) {
+                xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream headers");
+                goto fail;
+            }
+            if ( iParseStatus == XRT_NET_OK ) {
+                iParseStatus = xllm__openai_live_process_body(&tDecoder, &tStream, true);
+                if ( iParseStatus != XRT_NET_OK ) {
+                    if ( tStream.bCancelled ) {
+                        xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                        iStatus = XRT_NET_CANCELLED;
+                    } else {
+                        xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream body");
+                    }
+                    goto fail;
+                }
+            }
+
+            if ( !tDecoder.bBodyComplete && iCloseReason != XRT_NET_CLOSED && iCloseReason != XRT_NET_OK ) {
+                xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream closed unexpectedly");
+                goto fail;
+            }
+        }
+
+        if ( tDecoder.bBodyComplete ) {
+            break;
+        }
+
+        if ( tTransport.pMutex && tTransport.pCond ) {
+            uint32 uWaitMs = 100u;
+
+            if ( fDeadlineSec > 0.0 ) {
+                double fRemainSec = fDeadlineSec - xrtTimer();
+                if ( fRemainSec <= 0.0 ) {
+                    xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "openai-compatible realtime stream timed out");
+                    iStatus = XRT_NET_TIMEOUT;
+                    goto fail;
+                }
+                uWaitMs = (uint32)(fRemainSec * 1000.0);
+                if ( uWaitMs == 0u ) {
+                    uWaitMs = 1u;
+                } else if ( uWaitMs > 100u ) {
+                    uWaitMs = 100u;
+                }
+            }
+
+            xrtMutexLock(tTransport.pMutex);
+            if ( tTransport.tIncoming.iLen == 0u && !tTransport.bClosed && tTransport.iSysErr == 0 ) {
+                if ( fDeadlineSec > 0.0 ) {
+                    (void)xrtCondWaitTimeout(tTransport.pCond, tTransport.pMutex, uWaitMs);
+                } else {
+                    xrtCondWait(tTransport.pCond, tTransport.pMutex);
+                }
+            }
+            xrtMutexUnlock(tTransport.pMutex);
+        }
+    }
+
+    tSyntheticHttpResponse.iStatusCode = tDecoder.uStatusCode;
+    if ( tDecoder.uStatusCode >= 400u ) {
+        tRoot = (tDecoder.tBody.pData && tDecoder.tBody.iLen > 0u)
+            ? xrtParseJSON((str)tDecoder.tBody.pData, tDecoder.tBody.iLen)
+            : NULL;
+        xllm__openai_fill_error_from_http(
+            pError,
+            &tSyntheticHttpResponse,
+            tRoot,
+            tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL
+        );
+        goto fail;
+    }
+
+    if ( !tDecoder.bTreatAsSse && tDecoder.tBody.pData && tDecoder.tBody.iLen > 0u ) {
+        tDecoder.bTreatAsSse = xllm__buffer_starts_with_sse_data(tDecoder.tBody.pData, tDecoder.tBody.iLen);
+    }
+
+    if ( tDecoder.bTreatAsSse ) {
+        if ( tStream.iParsedBytes < tDecoder.tBody.iLen ) {
+            size_t iRemain = tDecoder.tBody.iLen - tStream.iParsedBytes;
+            if ( xllm__openai_stream_process_event_block(&tStream, tDecoder.tBody.pData + tStream.iParsedBytes, iRemain) != XRT_NET_OK ) {
+                if ( pError && pError->eCode == XLLM_ERROR_NONE && tStream.bCancelled ) {
+                    xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+                }
+                iStatus = tStream.bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+                goto fail;
+            }
+            tStream.iParsedBytes = tDecoder.tBody.iLen;
+        }
+
+        if ( xllm__openai_stream_finalize_response(&tStream) != XRT_NET_OK ) {
+            if ( pError && pError->eCode == XLLM_ERROR_NONE && tStream.bCancelled ) {
+                xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+            }
+            iStatus = tStream.bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+            goto fail;
+        }
+
+        pResponse = tStream.pResponse;
+        tStream.pResponse = NULL;
+        if ( !pResponse ) {
+            xllm__error_set(pError, XLLM_ERROR_PARSE, "openai-compatible stream did not produce a response");
+            goto fail;
+        }
+
+        *ppResponse = pResponse;
+        pResponse = NULL;
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_INFO,
+            "xllm.openai_compat",
+            "response complete: model=%s streaming=true live=true attempt=1 status=%s outputs=%u",
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            xllm__openai_response_status_name((*ppResponse)->eStatus),
+            (unsigned)(*ppResponse)->iOutputCount
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            *ppResponse,
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            &tSyntheticHttpResponse,
+            tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL,
+            NULL,
+            XRT_NET_OK,
+            1u,
+            false,
+            true,
+            true
+        );
+        iStatus = XRT_NET_OK;
+        goto fail;
+    }
+
+    if ( pOptions && pOptions->eStreamMode == XLLM_STREAM_REQUIRE ) {
+        xllm__error_set(pError, XLLM_ERROR_UNSUPPORTED_CAPABILITY, "openai-compatible upstream did not return an SSE stream");
+        goto fail;
+    }
+
+    if ( !tDecoder.tBody.pData || tDecoder.tBody.iLen == 0u ) {
+        xllm__error_set(pError, XLLM_ERROR_PARSE, "openai-compatible realtime stream response body is empty");
+        goto fail;
+    }
+
+    tRoot = xrtParseJSON((str)tDecoder.tBody.pData, tDecoder.tBody.iLen);
+    if ( !tRoot ) {
+        xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible streaming fallback response");
+        goto fail;
+    }
+    if ( xllm__openai_build_response(pProfile, pRequest, pOptions, tRoot, &pResponse, pError) != XRT_NET_OK ) {
+        goto fail;
+    }
+    tRoot = NULL;
+    if ( xllm__openai_emit_synthetic_events(pResponse, pOptions) != XRT_NET_OK ) {
+        if ( pError && pError->eCode == XLLM_ERROR_NONE ) {
+            xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible stream cancelled");
+        }
+        iStatus = XRT_NET_CANCELLED;
+        goto fail;
+    }
+
+    *ppResponse = pResponse;
+    pResponse = NULL;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_INFO,
+        "xllm.openai_compat",
+        "response fallback complete: model=%s streaming=true live=true attempt=1 status=%s outputs=%u",
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        xllm__openai_response_status_name((*ppResponse)->eStatus),
+        (unsigned)(*ppResponse)->iOutputCount
+    );
+    xllm__openai_trace_response(
+        pRuntime,
+        *ppResponse,
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        &tSyntheticHttpResponse,
+        tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL,
+        NULL,
+        XRT_NET_OK,
+        1u,
+        false,
+        true,
+        true
+    );
+    iStatus = XRT_NET_OK;
+
+fail:
+    if ( iStatus != XRT_NET_OK ) {
+        int32 iTraceTransportStatus = tDecoder.uStatusCode > 0u ? XRT_NET_OK : (int32)iStatus;
+        int32 iHttpStatus = tSyntheticHttpResponse.iStatusCode > 0u
+            ? (int32)tSyntheticHttpResponse.iStatusCode
+            : (pError ? pError->iHttpStatus : 0);
+        bool bRetryable =
+            xllm__openai_error_is_retryable(pError ? pError->eCode : XLLM_ERROR_NONE) &&
+            !tStream.bStartEmitted &&
+            !tStream.bDone &&
+            tStream.uPayloadCount == 0u &&
+            tStream.pResponse == NULL;
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_WARN,
+            "xllm.openai_compat",
+            "response failed: model=%s streaming=true live=true attempt=1/1 transport_status=%d http_status=%d error=%s retryable=%s",
+            sModel ? sModel : "",
+            (int)iTraceTransportStatus,
+            (int)iHttpStatus,
+            (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+            bRetryable ? "true" : "false"
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            NULL,
+            sModel,
+            (tSyntheticHttpResponse.iStatusCode > 0u) ? &tSyntheticHttpResponse : NULL,
+            tDecoder.sRequestId[0] ? tDecoder.sRequestId : NULL,
+            pError,
+            iTraceTransportStatus,
+            1u,
+            bRetryable,
+            true,
+            true
+        );
+    }
+    if ( sChunk ) {
+        xrtFree(sChunk);
+    }
+    if ( tTransport.pStream ) {
+        xrtNetStreamClose(tTransport.pStream, XNET_CLOSE_F_ABORT);
+    }
+    if ( tStream.pResponse ) {
+        xllm_response_free(tStream.pResponse);
+    }
+    if ( pResponse ) {
+        xllm_response_free(pResponse);
+    }
+    if ( tStream.pToolOutputIndices ) {
+        xrtFree(tStream.pToolOutputIndices);
+    }
+    if ( tRoot ) {
+        xvoUnref(tRoot);
+    }
+    xllm__openai_live_decoder_reset(&tDecoder);
+    xllm__openai_live_transport_reset(&tTransport);
+    if ( bOwnEngine && pEngine ) {
+        xrtNetEngineDestroy(pEngine);
+    }
+    if ( sBody ) {
+        xrtFree(sBody);
+    }
+    if ( sUrl ) {
+        xrtFree(sUrl);
+    }
+    xllm__effective_params_reset(&tEffectiveParams);
     xllm__json_builder_reset(&tBody);
     xrtHttpRequestUnit(&tHttpRequest);
     return iStatus;
@@ -6826,6 +12692,7 @@ static int32 xllm__openai_compat_chat(
 {
     xllm_runtime *pRuntime = (xllm_runtime *)pCtx;
     xllm__json_builder tBody;
+    xllm_effective_params tEffectiveParams;
     xhttprequest tHttpRequest;
     xhttpresponse *pHttpResponse = NULL;
     xllm_response *pResponse = NULL;
@@ -6835,8 +12702,11 @@ static int32 xllm__openai_compat_chat(
     const char *sRequestId = NULL;
     xnet_result iNetStatus = XRT_NET_ERROR;
     bool bMultimodal = false;
+    bool bRetryable = false;
     int iStatus = XRT_NET_ERROR;
     xvalue tRoot = NULL;
+    uint32 uAttempt = 0u;
+    uint32 uMaxAttempts = 1u;
 
     if ( !pProfile || !pRequest || !ppResponse ) {
         return XRT_NET_ERROR;
@@ -6844,11 +12714,18 @@ static int32 xllm__openai_compat_chat(
 
     *ppResponse = NULL;
     memset(&tBody, 0, sizeof(tBody));
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
     xrtHttpRequestInit(&tHttpRequest);
+    if ( pOptions && pOptions->uMaxRetries > 0u ) {
+        uMaxAttempts += pOptions->uMaxRetries;
+    }
 
     if ( pOptions &&
          (pOptions->eStreamMode == XLLM_STREAM_PREFER || pOptions->eStreamMode == XLLM_STREAM_REQUIRE) ) {
-        return xllm__openai_compat_chat_stream(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
+        if ( pOptions->pfnOnEvent ) {
+            return xllm__openai_compat_chat_stream_live(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
+        }
+        return xllm__openai_compat_chat_stream_buffered(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
     }
 
     sModel = xllm__openai_select_model(pProfile, pRequest, &bMultimodal);
@@ -6861,7 +12738,23 @@ static int32 xllm__openai_compat_chat(
         return XRT_NET_ERROR;
     }
 
-    if ( xllm__openai_build_chat_body(&tBody, pRequest, sModel, false, pError) != XRT_NET_OK ) goto fail;
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            XLLM_STREAM_OFF
+         ) != XRT_NET_OK ) goto fail;
+
+    if ( xllm__openai_build_chat_body(
+            &tBody,
+            pProfile,
+            pRequest,
+            &tEffectiveParams,
+            pOptions,
+            sModel,
+            false,
+            pError
+         ) != XRT_NET_OK ) goto fail;
 
     sBody = xllm__json_builder_detach(&tBody);
     if ( !sBody ) goto fail;
@@ -6877,6 +12770,29 @@ static int32 xllm__openai_compat_chat(
     if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
     if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
     xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+
+retry_execute:
+    ++uAttempt;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_DEBUG,
+        "xllm.openai_compat",
+        "request start: model=%s streaming=false live=false attempt=%u/%u body_bytes=%u",
+        sModel,
+        (unsigned)uAttempt,
+        (unsigned)uMaxAttempts,
+        (unsigned)strlen(sBody)
+    );
+    xllm__openai_trace_request(
+        pRuntime,
+        pProfile,
+        pRequest,
+        sModel,
+        false,
+        false,
+        uAttempt,
+        strlen(sBody)
+    );
 
     pHttpResponse = xrtHttpExecuteSync(NULL, &tHttpRequest, &iNetStatus);
     if ( !pHttpResponse ) {
@@ -6928,9 +12844,119 @@ static int32 xllm__openai_compat_chat(
 
     *ppResponse = pResponse;
     pResponse = NULL;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_INFO,
+        "xllm.openai_compat",
+        "response complete: model=%s streaming=false live=false attempt=%u status=%s outputs=%u",
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        (unsigned)uAttempt,
+        xllm__openai_response_status_name((*ppResponse)->eStatus),
+        (unsigned)(*ppResponse)->iOutputCount
+    );
+    xllm__openai_trace_response(
+        pRuntime,
+        *ppResponse,
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        pHttpResponse,
+        sRequestId,
+        NULL,
+        XRT_NET_OK,
+        uAttempt,
+        false,
+        false,
+        false
+    );
     iStatus = XRT_NET_OK;
 
 fail:
+    if ( iStatus != XRT_NET_OK ) {
+        int32 iTraceTransportStatus = pHttpResponse ? XRT_NET_OK : (iNetStatus != XRT_NET_OK ? (int32)iNetStatus : (int32)iStatus);
+        int32 iHttpStatus = pHttpResponse ? (int32)pHttpResponse->iStatusCode : (pError ? pError->iHttpStatus : 0);
+        bRetryable = xllm__openai_error_is_retryable(pError ? pError->eCode : XLLM_ERROR_NONE);
+        if ( bRetryable && uAttempt < uMaxAttempts ) {
+            uint32 uDelayMs = xllm__openai_retry_delay_ms(pOptions, uAttempt);
+            xllm__openai_logf(
+                pRuntime,
+                XLLM_LOG_WARN,
+                "xllm.openai_compat",
+                "response failed: model=%s streaming=false live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
+                sModel ? sModel : "",
+                (unsigned)uAttempt,
+                (unsigned)uMaxAttempts,
+                (int)iTraceTransportStatus,
+                (int)iHttpStatus,
+                (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+                (unsigned)uDelayMs
+            );
+            xllm__openai_trace_response(
+                pRuntime,
+                NULL,
+                sModel,
+                pHttpResponse,
+                sRequestId,
+                pError,
+                iTraceTransportStatus,
+                uAttempt,
+                true,
+                false,
+                false
+            );
+            if ( tRoot ) {
+                xvoUnref(tRoot);
+                tRoot = NULL;
+            }
+            if ( pResponse ) {
+                xllm_response_free(pResponse);
+                pResponse = NULL;
+            }
+            if ( pHttpResponse ) {
+                xrtHttpResponseDestroy(pHttpResponse);
+                pHttpResponse = NULL;
+            }
+            sRequestId = NULL;
+            iNetStatus = XRT_NET_ERROR;
+            iStatus = XRT_NET_ERROR;
+            if ( pError ) {
+                xllm_error_reset(pError);
+            }
+            if ( pOptions && pOptions->pCancelToken && xllm_cancel_token_is_cancelled(pOptions->pCancelToken) ) {
+                if ( pError ) {
+                    xllm__error_set(pError, XLLM_ERROR_CANCELLED, "openai-compatible request cancelled");
+                }
+                iStatus = XRT_NET_CANCELLED;
+            } else {
+                xllm__openai_retry_sleep(uDelayMs);
+                goto retry_execute;
+            }
+        }
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_WARN,
+            "xllm.openai_compat",
+            "response failed: model=%s streaming=false live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
+            sModel ? sModel : "",
+            (unsigned)uAttempt,
+            (unsigned)uMaxAttempts,
+            (int)iTraceTransportStatus,
+            (int)iHttpStatus,
+            (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+            bRetryable ? "true" : "false"
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            NULL,
+            sModel,
+            pHttpResponse,
+            sRequestId,
+            pError,
+            iTraceTransportStatus,
+            uAttempt,
+            bRetryable,
+            false,
+            false
+        );
+    }
     if ( tRoot ) {
         xvoUnref(tRoot);
     }
@@ -6946,6 +12972,7 @@ fail:
     if ( sUrl ) {
         xrtFree(sUrl);
     }
+    xllm__effective_params_reset(&tEffectiveParams);
     xllm__json_builder_reset(&tBody);
     xrtHttpRequestUnit(&tHttpRequest);
     return iStatus;

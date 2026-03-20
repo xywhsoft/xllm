@@ -42,19 +42,6 @@ static void xllm__output_item_free(xllm_output_item *pOutput)
     memset(pOutput, 0, sizeof(*pOutput));
 }
 
-static void xllm__effective_params_reset(xllm_effective_params *pParams)
-{
-    if ( !pParams ) {
-        return;
-    }
-
-    xllm__generation_params_reset(&pParams->tGeneration);
-    xllm__reasoning_options_reset(&pParams->tReasoning);
-    xllm__response_format_reset(&pParams->tResponseFormat);
-    xllm__xvalue_release(&pParams->tVendorExtra);
-    memset(pParams, 0, sizeof(*pParams));
-}
-
 XLLM_API const char *xllm_response_get_text(const xllm_response *pResponse)
 {
     size_t i;

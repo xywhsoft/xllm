@@ -1,0 +1,13 @@
+@echo off
+setlocal
+
+if not exist build mkdir build
+
+gcc -std=c11 -Wall -Wextra -I. -Ilib -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
+    examples\smoke_session_summarizer_profile.c ^
+    -o build\smoke_session_summarizer_profile.exe ^
+    -lws2_32 -liphlpapi -lshell32
+
+if errorlevel 1 exit /b %errorlevel%
+
+build\smoke_session_summarizer_profile.exe
