@@ -270,7 +270,9 @@ int main(void)
     xllm_session *pSession = NULL;
     xllm_session *pImported = NULL;
     xllm_session_state *pState = NULL;
+    xllm_session_state *pRoundtripState = NULL;
     xllm_response *pResponse = NULL;
+    xvalue tSerializedState = NULL;
     xllm_adapter tAdapter;
     xllm_profile tProfile;
     xllm_session_options tSessionOptions;
@@ -348,9 +350,24 @@ int main(void)
         fprintf(stderr, "export session state failed\n");
         return 13;
     }
-    if ( xllm_session_import_state(pRuntime, pState, &pImported) != XRT_NET_OK || !pImported ) {
-        fprintf(stderr, "import session state failed\n");
+
+    if ( xllm_session_state_to_xvalue(pState, &tSerializedState) != XRT_NET_OK || !tSerializedState ) {
+        fprintf(stderr, "session state to xvalue failed\n");
         return 14;
+    }
+    xllm_session_state_free(pState);
+    pState = NULL;
+
+    if ( xllm_session_state_from_xvalue(tSerializedState, &pRoundtripState) != XRT_NET_OK || !pRoundtripState ) {
+        fprintf(stderr, "session state from xvalue failed\n");
+        return 15;
+    }
+    xvoUnref(tSerializedState);
+    tSerializedState = NULL;
+
+    if ( xllm_session_import_state(pRuntime, pRoundtripState, &pImported) != XRT_NET_OK || !pImported ) {
+        fprintf(stderr, "import session state failed\n");
+        return 16;
     }
 
     xllm_turn_init(&tTurn);
@@ -366,6 +383,10 @@ int main(void)
     xllm_response_free(pResponse);
     xllm_turn_reset(&tTurn);
     xllm_session_state_free(pState);
+    xllm_session_state_free(pRoundtripState);
+    if ( tSerializedState ) {
+        xvoUnref(tSerializedState);
+    }
     xllm_session_destroy(pImported);
     xllm_session_destroy(pSession);
     xllm_runtime_destroy(pRuntime);

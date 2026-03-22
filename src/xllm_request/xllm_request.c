@@ -918,9 +918,32 @@ static int xllm__turn_add_part_as_user_message(xllm_turn *pTurn, xllm_content_pa
 {
     xllm_message tMessage;
     xllm_message *pMessages;
+    xllm_message *pLastMessage;
 
     if ( !pTurn || !pPart ) {
         return XRT_NET_ERROR;
+    }
+
+    if ( pTurn->iMessageCount > 0u ) {
+        pLastMessage = &pTurn->pMessages[pTurn->iMessageCount - 1u];
+        if ( pLastMessage->eRole == XLLM_ROLE_USER &&
+             pLastMessage->sToolCallId == NULL &&
+             pLastMessage->iToolCallCount == 0u ) {
+            xllm_content_part *pParts = (xllm_content_part *)xrtRealloc(
+                pLastMessage->pParts,
+                (pLastMessage->iPartCount + 1u) * sizeof(xllm_content_part)
+            );
+
+            if ( !pParts ) {
+                return XRT_NET_ERROR;
+            }
+
+            pLastMessage->pParts = pParts;
+            pLastMessage->pParts[pLastMessage->iPartCount] = *pPart;
+            ++pLastMessage->iPartCount;
+            memset(pPart, 0, sizeof(*pPart));
+            return XRT_NET_OK;
+        }
     }
 
     memset(&tMessage, 0, sizeof(tMessage));
@@ -1395,6 +1418,27 @@ XLLM_API int xllm_turn_add_user_text(xllm_turn *pTurn, const char *sText)
     return xllm__turn_add_part_as_user_message(pTurn, &tPart);
 }
 
+XLLM_API int xllm_turn_add_image_url(xllm_turn *pTurn, const char *sUrl, const char *sMimeType)
+{
+    xllm_content_part tPart;
+
+    if ( !pTurn || !sUrl ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tPart, 0, sizeof(tPart));
+    tPart.eKind = XLLM_PART_IMAGE;
+    tPart.as.tSource.eKind = XLLM_SOURCE_URL;
+    tPart.as.tSource.sMimeType = xllm__dup_cstr(sMimeType ? sMimeType : "application/octet-stream");
+    tPart.as.tSource.as.sUrl = xllm__dup_cstr(sUrl);
+    if ( !tPart.as.tSource.as.sUrl ) {
+        xllm__content_part_free(&tPart);
+        return XRT_NET_ERROR;
+    }
+
+    return xllm__turn_add_part_as_user_message(pTurn, &tPart);
+}
+
 XLLM_API int xllm_turn_add_image_file(xllm_turn *pTurn, const char *sPath, const char *sMimeType)
 {
     xllm_content_part tPart;
@@ -1423,6 +1467,48 @@ XLLM_API int xllm_turn_add_image_file(xllm_turn *pTurn, const char *sPath, const
     return xllm__turn_add_part_as_user_message(pTurn, &tPart);
 }
 
+XLLM_API int xllm_turn_add_image_file_id(xllm_turn *pTurn, const char *sFileId, const char *sMimeType)
+{
+    xllm_content_part tPart;
+
+    if ( !pTurn || !sFileId ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tPart, 0, sizeof(tPart));
+    tPart.eKind = XLLM_PART_IMAGE;
+    tPart.as.tSource.eKind = XLLM_SOURCE_PROVIDER_FILE_ID;
+    tPart.as.tSource.sMimeType = xllm__dup_cstr(sMimeType ? sMimeType : "application/octet-stream");
+    tPart.as.tSource.as.sFileId = xllm__dup_cstr(sFileId);
+    if ( !tPart.as.tSource.as.sFileId ) {
+        xllm__content_part_free(&tPart);
+        return XRT_NET_ERROR;
+    }
+
+    return xllm__turn_add_part_as_user_message(pTurn, &tPart);
+}
+
+XLLM_API int xllm_turn_add_file_url(xllm_turn *pTurn, const char *sUrl, const char *sMimeType)
+{
+    xllm_content_part tPart;
+
+    if ( !pTurn || !sUrl ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tPart, 0, sizeof(tPart));
+    tPart.eKind = XLLM_PART_FILE;
+    tPart.as.tSource.eKind = XLLM_SOURCE_URL;
+    tPart.as.tSource.sMimeType = xllm__dup_cstr(sMimeType ? sMimeType : "application/octet-stream");
+    tPart.as.tSource.as.sUrl = xllm__dup_cstr(sUrl);
+    if ( !tPart.as.tSource.as.sUrl ) {
+        xllm__content_part_free(&tPart);
+        return XRT_NET_ERROR;
+    }
+
+    return xllm__turn_add_part_as_user_message(pTurn, &tPart);
+}
+
 XLLM_API int xllm_turn_add_file(xllm_turn *pTurn, const char *sPath, const char *sMimeType)
 {
     xllm_content_part tPart;
@@ -1448,6 +1534,27 @@ XLLM_API int xllm_turn_add_file(xllm_turn *pTurn, const char *sPath, const char 
     tPart.as.tSource.sName = xllm__dup_cstr(xllm__path_basename(sPath));
     tPart.as.tSource.as.tBytes.pData = pData;
     tPart.as.tSource.as.tBytes.iSize = iSize;
+    return xllm__turn_add_part_as_user_message(pTurn, &tPart);
+}
+
+XLLM_API int xllm_turn_add_file_file_id(xllm_turn *pTurn, const char *sFileId, const char *sMimeType)
+{
+    xllm_content_part tPart;
+
+    if ( !pTurn || !sFileId ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tPart, 0, sizeof(tPart));
+    tPart.eKind = XLLM_PART_FILE;
+    tPart.as.tSource.eKind = XLLM_SOURCE_PROVIDER_FILE_ID;
+    tPart.as.tSource.sMimeType = xllm__dup_cstr(sMimeType ? sMimeType : "application/octet-stream");
+    tPart.as.tSource.as.sFileId = xllm__dup_cstr(sFileId);
+    if ( !tPart.as.tSource.as.sFileId ) {
+        xllm__content_part_free(&tPart);
+        return XRT_NET_ERROR;
+    }
+
     return xllm__turn_add_part_as_user_message(pTurn, &tPart);
 }
 

@@ -54,8 +54,15 @@ XLLM_API const char *xllm_response_get_text(const xllm_response *pResponse)
         return pResponse->sVisibleText;
     }
 
+    if ( pResponse->tRefusal.sText ) {
+        return pResponse->tRefusal.sText;
+    }
+
     for ( i = 0; i < pResponse->iOutputCount; ++i ) {
         const xllm_output_item *pOutput = &pResponse->pOutputs[i];
+        if ( pOutput->eKind == XLLM_OUTPUT_REFUSAL && pOutput->as.tRefusal.sText ) {
+            return pOutput->as.tRefusal.sText;
+        }
         if ( pOutput->eKind == XLLM_OUTPUT_MESSAGE && pOutput->as.tMessage.iPartCount > 0 ) {
             size_t j;
             for ( j = 0; j < pOutput->as.tMessage.iPartCount; ++j ) {

@@ -30,6 +30,8 @@ extern "C" {
 #define XLLM_VERSION_PATCH 0
 
 #define XLLM_ADAPTER_OPENAI_COMPAT "openai_compat"
+#define XLLM_ADAPTER_ANTHROPIC_NATIVE "anthropic_native"
+#define XLLM_ADAPTER_OLLAMA_NATIVE "ollama_native"
 
 typedef struct xllm_runtime xllm_runtime;
 typedef struct xllm xllm;
@@ -900,6 +902,8 @@ XLLM_API int xllm_runtime_set_debug_mode(
 
 XLLM_API int xllm_register_adapter(xllm_runtime *pRuntime, const xllm_adapter *pAdapter);
 XLLM_API int xllm_register_openai_compat_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_anthropic_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_ollama_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_profile(xllm_runtime *pRuntime, const xllm_profile *pProfile);
 
 XLLM_API int xllm_validate_request(
@@ -921,6 +925,14 @@ XLLM_API int xllm_chat(
     const xllm_request *pRequest,
     const xllm_call_options *pOptions,
     xllm_response **ppResponse
+);
+
+XLLM_API int xllm_chat_ex(
+    xllm_runtime *pRuntime,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
 );
 
 XLLM_API xfuture *xllm_chat_async_thread(
@@ -964,8 +976,12 @@ XLLM_API int xllm_turn_set_json_schema_response(
     xvalue tVendorExtra
 );
 XLLM_API int xllm_turn_add_user_text(xllm_turn *pTurn, const char *sText);
+XLLM_API int xllm_turn_add_image_url(xllm_turn *pTurn, const char *sUrl, const char *sMimeType);
 XLLM_API int xllm_turn_add_image_file(xllm_turn *pTurn, const char *sPath, const char *sMimeType);
+XLLM_API int xllm_turn_add_image_file_id(xllm_turn *pTurn, const char *sFileId, const char *sMimeType);
+XLLM_API int xllm_turn_add_file_url(xllm_turn *pTurn, const char *sUrl, const char *sMimeType);
 XLLM_API int xllm_turn_add_file(xllm_turn *pTurn, const char *sPath, const char *sMimeType);
+XLLM_API int xllm_turn_add_file_file_id(xllm_turn *pTurn, const char *sFileId, const char *sMimeType);
 XLLM_API int xllm_turn_add_tool(xllm_turn *pTurn, const xllm_tool_def *pTool);
 
 XLLM_API int xllm_send(
@@ -973,6 +989,14 @@ XLLM_API int xllm_send(
     const xllm_turn *pTurn,
     const xllm_call_options *pOptions,
     xllm_response **ppResponse
+);
+
+XLLM_API int xllm_send_ex(
+    xllm *pLlm,
+    const xllm_turn *pTurn,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
 );
 
 XLLM_API xfuture *xllm_send_async_thread(
@@ -1020,6 +1044,14 @@ XLLM_API int xllm_session_chat(
     xllm_response **ppResponse
 );
 
+XLLM_API int xllm_session_chat_ex(
+    xllm_session *pSession,
+    const xllm_turn_request *pTurn,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
+);
+
 XLLM_API xfuture *xllm_session_chat_async_thread(
     xllm_session *pSession,
     const xllm_turn_request *pTurn,
@@ -1051,6 +1083,16 @@ XLLM_API int xllm_session_import_state(
     xllm_runtime *pRuntime,
     const xllm_session_state *pState,
     xllm_session **ppSession
+);
+
+XLLM_API int xllm_session_state_to_xvalue(
+    const xllm_session_state *pState,
+    xvalue *ptValue
+);
+
+XLLM_API int xllm_session_state_from_xvalue(
+    xvalue tValue,
+    xllm_session_state **ppState
 );
 
 XLLM_API void xllm_session_state_free(xllm_session_state *pState);

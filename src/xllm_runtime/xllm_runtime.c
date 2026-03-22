@@ -745,38 +745,47 @@ XLLM_API int xllm_register_profile(xllm_runtime *pRuntime, const xllm_profile *p
     return XRT_NET_OK;
 }
 
-XLLM_API int xllm_chat(
+XLLM_API int xllm_chat_ex(
     xllm_runtime *pRuntime,
     const xllm_request *pRequest,
     const xllm_call_options *pOptions,
-    xllm_response **ppResponse
+    xllm_response **ppResponse,
+    xllm_error *pError
 )
 {
     const xllm_profile *pProfile;
     const xllm_adapter *pAdapter;
-    xllm_error tError;
+    xllm_error tLocalError;
+    xllm_error *pWorkError = pError ? pError : &tLocalError;
     int32 iStatus;
 
+    xllm_error_init(&tLocalError);
+    xllm_error_reset(pWorkError);
+
     if ( !pRuntime || !pRequest || !ppResponse ) {
-        return XRT_NET_ERROR;
+        xllm__error_set(pWorkError, XLLM_ERROR_INVALID_REQUEST, "chat arguments are invalid");
+        iStatus = XRT_NET_ERROR;
+        goto cleanup;
     }
 
     *ppResponse = NULL;
-    xllm_error_init(&tError);
-    iStatus = xllm_validate_request(pRuntime, pRequest, pOptions, &tError);
-    xllm_error_free(&tError);
+    iStatus = xllm_validate_request(pRuntime, pRequest, pOptions, pWorkError);
     if ( iStatus != XRT_NET_OK ) {
-        return iStatus;
+        goto cleanup;
     }
 
     if ( pOptions && pOptions->pCancelToken && xllm_cancel_token_is_cancelled(pOptions->pCancelToken) ) {
-        return XRT_NET_CANCELLED;
+        xllm__error_set(pWorkError, XLLM_ERROR_CANCELLED, "chat cancelled before dispatch");
+        iStatus = XRT_NET_CANCELLED;
+        goto cleanup;
     }
 
     pProfile = xllm__runtime_find_profile(pRuntime, pRequest->sProfileId);
     pAdapter = pProfile ? xllm__runtime_find_adapter(pRuntime, pProfile->sAdapter) : NULL;
     if ( !pProfile || !pAdapter || !pAdapter->pfnChat ) {
-        return XRT_NET_ERROR;
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "profile adapter is not available");
+        iStatus = XRT_NET_ERROR;
+        goto cleanup;
     }
 
     iStatus = pAdapter->pfnChat(
@@ -785,8 +794,29 @@ XLLM_API int xllm_chat(
         pRequest,
         pOptions,
         ppResponse,
-        &tError
+        pWorkError
     );
+    if ( iStatus != XRT_NET_OK && pWorkError->eCode == XLLM_ERROR_NONE ) {
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "adapter chat request failed");
+    }
+
+cleanup:
+    xllm_error_free(&tLocalError);
+    return iStatus;
+}
+
+XLLM_API int xllm_chat(
+    xllm_runtime *pRuntime,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse
+)
+{
+    xllm_error tError;
+    int32 iStatus;
+
+    xllm_error_init(&tError);
+    iStatus = xllm_chat_ex(pRuntime, pRequest, pOptions, ppResponse, &tError);
     xllm_error_free(&tError);
     return iStatus;
 }
