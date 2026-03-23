@@ -3790,6 +3790,7 @@ static int xllm__openai_stream_process_payload(
             if ( sFinishReason && sFinishReason[0] ) {
                 xllm__free_cstr((char **)&pCtx->pResponse->sFinishReason);
                 pCtx->pResponse->sFinishReason = xllm__dup_cstr(sFinishReason);
+                pCtx->bDone = true;
             }
 
             tDelta = xllm__json_table_get(tChoice, "delta");
