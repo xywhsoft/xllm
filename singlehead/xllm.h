@@ -147,10 +147,22 @@ typedef struct {
     const char *sScheme;
 } xllm_auth;
 
+typedef enum {
+    XLLM_PROXY_UNSPECIFIED = 0,
+    XLLM_PROXY_NONE,
+    XLLM_PROXY_SOCKS5,
+    XLLM_PROXY_HTTP_CONNECT
+} xllm_proxy_kind;
+
 typedef struct {
     xllm_opt_u32 tConnectTimeoutMs;
     xllm_opt_u32 tReadTimeoutMs;
     xllm_opt_bool tVerifyPeer;
+    xllm_proxy_kind eProxyKind;
+    const char *sProxyHost;
+    xllm_opt_u32 tProxyPort;
+    const char *sProxyUser;
+    const char *sProxyPass;
     const char *sCaBundlePath;
     const char *sClientCertPath;
     const char *sClientKeyPath;
@@ -979,6 +991,12 @@ XLLM_API int xllm_set_tool_executor_async(xllm *pLlm, const xllm_tool_executor_a
 
 XLLM_API int xllm_turn_set_system_prompt(xllm_turn *pTurn, const char *sText);
 XLLM_API int xllm_turn_set_system_mode(xllm_turn *pTurn, xllm_system_mode eMode);
+XLLM_API int xllm_turn_set_tool_choice(
+    xllm_turn *pTurn,
+    xllm_tool_choice_mode eMode,
+    const char *sToolName,
+    bool bAllowParallel
+);
 XLLM_API int xllm_turn_set_stop_sequences(xllm_turn *pTurn, const char **psStop, size_t iStopCount);
 XLLM_API int xllm_turn_set_json_schema_response(
     xllm_turn *pTurn,
@@ -2352,6 +2370,8 @@ static void xllm__default_free(void *pCtx, void *pPtr)
     xrtFree(pPtr);
 }
 
+static void xllm__transport_options_reset(xllm_transport_options *pOptions);
+
 static int xllm__string_array_clone(const char ***ppsOut, size_t *piOutCount, const char **psIn, size_t iInCount)
 {
     char **psCopy;
@@ -2481,11 +2501,23 @@ static int xllm__transport_options_clone(xllm_transport_options *pOut, const xll
 
     memset(pOut, 0, sizeof(*pOut));
     *pOut = *pIn;
+    pOut->sProxyHost = xllm__dup_cstr(pIn->sProxyHost);
+    pOut->sProxyUser = xllm__dup_cstr(pIn->sProxyUser);
+    pOut->sProxyPass = xllm__dup_cstr(pIn->sProxyPass);
     pOut->sCaBundlePath = xllm__dup_cstr(pIn->sCaBundlePath);
     pOut->sClientCertPath = xllm__dup_cstr(pIn->sClientCertPath);
     pOut->sClientKeyPath = xllm__dup_cstr(pIn->sClientKeyPath);
     pOut->tVendorExtra = pIn->tVendorExtra;
     xllm__xvalue_addref(pOut->tVendorExtra);
+    if ( (pIn->sProxyHost && !pOut->sProxyHost) ||
+         (pIn->sProxyUser && !pOut->sProxyUser) ||
+         (pIn->sProxyPass && !pOut->sProxyPass) ||
+         (pIn->sCaBundlePath && !pOut->sCaBundlePath) ||
+         (pIn->sClientCertPath && !pOut->sClientCertPath) ||
+         (pIn->sClientKeyPath && !pOut->sClientKeyPath) ) {
+        xllm__transport_options_reset(pOut);
+        return XRT_NET_ERROR;
+    }
     return XRT_NET_OK;
 }
 
@@ -2495,6 +2527,9 @@ static void xllm__transport_options_reset(xllm_transport_options *pOptions)
         return;
     }
 
+    xllm__free_cstr((char **)&pOptions->sProxyHost);
+    xllm__free_cstr((char **)&pOptions->sProxyUser);
+    xllm__free_cstr((char **)&pOptions->sProxyPass);
     xllm__free_cstr((char **)&pOptions->sCaBundlePath);
     xllm__free_cstr((char **)&pOptions->sClientCertPath);
     xllm__free_cstr((char **)&pOptions->sClientKeyPath);
@@ -4597,6 +4632,36 @@ XLLM_API int xllm_turn_set_system_mode(xllm_turn *pTurn, xllm_system_mode eMode)
     }
 
     pTurn->eSystemMode = eMode;
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_turn_set_tool_choice(
+    xllm_turn *pTurn,
+    xllm_tool_choice_mode eMode,
+    const char *sToolName,
+    bool bAllowParallel
+)
+{
+    char *sToolNameCopy = NULL;
+
+    if ( !pTurn ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( eMode == XLLM_TOOL_CHOICE_NAMED ) {
+        if ( !sToolName || !sToolName[0] ) {
+            return XRT_NET_ERROR;
+        }
+        sToolNameCopy = xllm__dup_cstr(sToolName);
+        if ( !sToolNameCopy ) {
+            return XRT_NET_ERROR;
+        }
+    }
+
+    xllm__free_cstr((char **)&pTurn->tToolPolicy.sToolName);
+    pTurn->tToolPolicy.sToolName = sToolNameCopy;
+    pTurn->tToolPolicy.eMode = eMode;
+    pTurn->tToolPolicy.bAllowParallel = bAllowParallel;
     return XRT_NET_OK;
 }
 
@@ -10968,6 +11033,7 @@ static bool xllm__openai_message_requires_content_array(const xllm_message *pMes
     for ( i = 0; i < pMessage->iPartCount; ++i ) {
         switch ( pMessage->pParts[i].eKind ) {
             case XLLM_PART_IMAGE:
+            case XLLM_PART_FILE:
                 return true;
             default:
                 break;
@@ -10991,19 +11057,17 @@ static int xllm__openai_append_image_part(
 
     sMimeType = pPart->as.tSource.sMimeType ? pPart->as.tSource.sMimeType : "application/octet-stream";
 
-    if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"image_url\",\"image_url\":{\"url\":") ) {
-        return XRT_NET_ERROR;
-    }
-
     switch ( pPart->as.tSource.eKind ) {
         case XLLM_SOURCE_URL:
-            if ( !xllm__json_builder_append_escaped(
+            if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"image_url\",\"image_url\":{\"url\":") ||
+                 !xllm__json_builder_append_escaped(
                     pBuilder,
                     pPart->as.tSource.as.sUrl ? pPart->as.tSource.as.sUrl : ""
-                 ) ) {
+                 ) ||
+                 !xllm__json_builder_append_cstr(pBuilder, "}}") ) {
                 return XRT_NET_ERROR;
             }
-            break;
+            return XRT_NET_OK;
         case XLLM_SOURCE_INLINE_BYTES: {
             char *sBase64 = NULL;
 
@@ -11022,24 +11086,116 @@ static int xllm__openai_append_image_part(
                 return XRT_NET_ERROR;
             }
 
-            if ( !xllm__json_builder_append_char(pBuilder, '"') ||
+            if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"image_url\",\"image_url\":{\"url\":") ||
+                 !xllm__json_builder_append_char(pBuilder, '"') ||
                  !xllm__json_builder_append_cstr(pBuilder, "data:") ||
                  !xllm__json_builder_append_cstr(pBuilder, sMimeType) ||
                  !xllm__json_builder_append_cstr(pBuilder, ";base64,") ||
                  !xllm__json_builder_append_cstr(pBuilder, sBase64) ||
-                 !xllm__json_builder_append_char(pBuilder, '"') ) {
+                 !xllm__json_builder_append_char(pBuilder, '"') ||
+                 !xllm__json_builder_append_cstr(pBuilder, "}}") ) {
                 xrtFree(sBase64);
                 return XRT_NET_ERROR;
             }
 
             xrtFree(sBase64);
-            break;
+            return XRT_NET_OK;
         }
         case XLLM_SOURCE_PROVIDER_FILE_ID:
+            if ( !pPart->as.tSource.as.sFileId || !pPart->as.tSource.as.sFileId[0] ) {
+                xllm__error_set(
+                    pError,
+                    XLLM_ERROR_INVALID_REQUEST,
+                    "openai-compatible image file_id input is empty"
+                );
+                return XRT_NET_ERROR;
+            }
+            if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"file\",\"file\":{\"file_id\":") ||
+                 !xllm__json_builder_append_escaped(pBuilder, pPart->as.tSource.as.sFileId) ||
+                 !xllm__json_builder_append_cstr(pBuilder, "}}") ) {
+                return XRT_NET_ERROR;
+            }
+            return XRT_NET_OK;
+        case XLLM_SOURCE_INLINE_TEXT:
+        default:
             xllm__error_set(
                 pError,
                 XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
-                "openai-compatible adapter chat-style image input does not support provider file_id"
+                "openai-compatible adapter image input only supports url, provider file_id, or inline bytes"
+            );
+            return XRT_NET_ERROR;
+    }
+}
+
+static int xllm__openai_append_file_part(
+    xllm__json_builder *pBuilder,
+    const xllm_content_part *pPart,
+    xllm_error *pError
+)
+{
+    const char *sMimeType;
+    const char *sName;
+
+    if ( !pBuilder || !pPart ) {
+        return XRT_NET_ERROR;
+    }
+
+    sMimeType = pPart->as.tSource.sMimeType ? pPart->as.tSource.sMimeType : "application/octet-stream";
+    sName = pPart->as.tSource.sName ? pPart->as.tSource.sName : "upload.bin";
+
+    switch ( pPart->as.tSource.eKind ) {
+        case XLLM_SOURCE_PROVIDER_FILE_ID:
+            if ( !pPart->as.tSource.as.sFileId || !pPart->as.tSource.as.sFileId[0] ) {
+                xllm__error_set(
+                    pError,
+                    XLLM_ERROR_INVALID_REQUEST,
+                    "openai-compatible file file_id input is empty"
+                );
+                return XRT_NET_ERROR;
+            }
+            if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"file\",\"file\":{\"file_id\":") ||
+                 !xllm__json_builder_append_escaped(pBuilder, pPart->as.tSource.as.sFileId) ||
+                 !xllm__json_builder_append_cstr(pBuilder, "}}") ) {
+                return XRT_NET_ERROR;
+            }
+            return XRT_NET_OK;
+        case XLLM_SOURCE_INLINE_BYTES: {
+            char *sBase64 = NULL;
+
+            if ( !pPart->as.tSource.as.tBytes.pData || pPart->as.tSource.as.tBytes.iSize == 0u ) {
+                xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "file bytes input is empty");
+                return XRT_NET_ERROR;
+            }
+
+            sBase64 = (char *)xrtBase64Encode(
+                (ptr)pPart->as.tSource.as.tBytes.pData,
+                pPart->as.tSource.as.tBytes.iSize,
+                NULL
+            );
+            if ( !sBase64 ) {
+                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to base64 encode file bytes");
+                return XRT_NET_ERROR;
+            }
+
+            if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"file\",\"file\":{\"filename\":") ||
+                 !xllm__json_builder_append_escaped(pBuilder, sName) ||
+                 !xllm__json_builder_append_cstr(pBuilder, ",\"mime_type\":") ||
+                 !xllm__json_builder_append_escaped(pBuilder, sMimeType) ||
+                 !xllm__json_builder_append_cstr(pBuilder, ",\"file_data\":") ||
+                 !xllm__json_builder_append_escaped(pBuilder, sBase64) ||
+                 !xllm__json_builder_append_cstr(pBuilder, "}}") ) {
+                xrtFree(sBase64);
+                return XRT_NET_ERROR;
+            }
+
+            xrtFree(sBase64);
+            return XRT_NET_OK;
+        }
+        case XLLM_SOURCE_URL:
+            xllm__error_set(
+                pError,
+                XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
+                "openai-compatible chat file input does not support url sources; use provider file_id or inline bytes"
             );
             return XRT_NET_ERROR;
         case XLLM_SOURCE_INLINE_TEXT:
@@ -11047,12 +11203,10 @@ static int xllm__openai_append_image_part(
             xllm__error_set(
                 pError,
                 XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
-                "openai-compatible adapter image input only supports url or inline bytes"
+                "openai-compatible file input only supports provider file_id or inline bytes"
             );
             return XRT_NET_ERROR;
     }
-
-    return xllm__json_builder_append_cstr(pBuilder, "}}") ? XRT_NET_OK : XRT_NET_ERROR;
 }
 
 static int xllm__openai_append_message_content_array(
@@ -11130,11 +11284,16 @@ static int xllm__openai_append_message_content_array(
                     return XRT_NET_ERROR;
                 }
                 break;
+            case XLLM_PART_FILE:
+                if ( xllm__openai_append_file_part(pBuilder, pPart, pError) != XRT_NET_OK ) {
+                    return XRT_NET_ERROR;
+                }
+                break;
             default:
                 xllm__error_set(
                     pError,
                     XLLM_ERROR_UNSUPPORTED_CAPABILITY,
-                    "openai-compatible adapter multimodal input currently only supports text, json, and image parts"
+                    "openai-compatible adapter multimodal input currently supports only text, json, image, and file parts"
                 );
                 return XRT_NET_ERROR;
         }
@@ -11742,6 +11901,116 @@ static uint32 xllm__openai_resolve_read_timeout_ms(const xllm_runtime *pRuntime,
     return uTimeoutMs;
 }
 
+static xllm_proxy_kind xllm__transport_resolve_proxy_kind(const xllm_runtime *pRuntime, const xllm_profile *pProfile)
+{
+    xllm_proxy_kind eKind = XLLM_PROXY_UNSPECIFIED;
+
+    if ( pRuntime && pRuntime->tOptions.tTransportDefaults.eProxyKind != XLLM_PROXY_UNSPECIFIED ) {
+        eKind = pRuntime->tOptions.tTransportDefaults.eProxyKind;
+    }
+    if ( pProfile && pProfile->tTransport.eProxyKind != XLLM_PROXY_UNSPECIFIED ) {
+        eKind = pProfile->tTransport.eProxyKind;
+    }
+
+    return eKind;
+}
+
+static int xllm__transport_create_proxy(
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    xnetproxy **ppProxy,
+    xllm_error *pError
+)
+{
+    xllm_proxy_kind eKind;
+    const char *sHost = NULL;
+    const char *sUser = NULL;
+    const char *sPass = NULL;
+    uint32 uPort = 0u;
+    xnetproxyconfig tProxyConfig;
+
+    if ( !ppProxy ) {
+        return XRT_NET_ERROR;
+    }
+
+    *ppProxy = NULL;
+    eKind = xllm__transport_resolve_proxy_kind(pRuntime, pProfile);
+    if ( eKind == XLLM_PROXY_UNSPECIFIED || eKind == XLLM_PROXY_NONE ) {
+        return XRT_NET_OK;
+    }
+
+    if ( pRuntime ) {
+        if ( pRuntime->tOptions.tTransportDefaults.sProxyHost && pRuntime->tOptions.tTransportDefaults.sProxyHost[0] ) {
+            sHost = pRuntime->tOptions.tTransportDefaults.sProxyHost;
+        }
+        if ( pRuntime->tOptions.tTransportDefaults.tProxyPort.bSet ) {
+            uPort = pRuntime->tOptions.tTransportDefaults.tProxyPort.iValue;
+        }
+        if ( pRuntime->tOptions.tTransportDefaults.sProxyUser && pRuntime->tOptions.tTransportDefaults.sProxyUser[0] ) {
+            sUser = pRuntime->tOptions.tTransportDefaults.sProxyUser;
+        }
+        if ( pRuntime->tOptions.tTransportDefaults.sProxyPass && pRuntime->tOptions.tTransportDefaults.sProxyPass[0] ) {
+            sPass = pRuntime->tOptions.tTransportDefaults.sProxyPass;
+        }
+    }
+    if ( pProfile ) {
+        if ( pProfile->tTransport.sProxyHost && pProfile->tTransport.sProxyHost[0] ) {
+            sHost = pProfile->tTransport.sProxyHost;
+        }
+        if ( pProfile->tTransport.tProxyPort.bSet ) {
+            uPort = pProfile->tTransport.tProxyPort.iValue;
+        }
+        if ( pProfile->tTransport.sProxyUser && pProfile->tTransport.sProxyUser[0] ) {
+            sUser = pProfile->tTransport.sProxyUser;
+        }
+        if ( pProfile->tTransport.sProxyPass && pProfile->tTransport.sProxyPass[0] ) {
+            sPass = pProfile->tTransport.sProxyPass;
+        }
+    }
+
+    if ( !sHost || !sHost[0] || uPort == 0u || uPort > 65535u ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "proxy transport requires a valid host and port");
+        return XRT_NET_ERROR;
+    }
+
+    xrtNetProxyConfigInit(&tProxyConfig);
+    switch ( eKind ) {
+        case XLLM_PROXY_SOCKS5:
+            tProxyConfig.iType = XNET_PROXY_SOCKS5;
+            break;
+        case XLLM_PROXY_HTTP_CONNECT:
+            tProxyConfig.iType = XNET_PROXY_HTTP_CONNECT;
+            break;
+        default:
+            xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "unsupported proxy kind");
+            return XRT_NET_ERROR;
+    }
+
+    if ( snprintf(tProxyConfig.sHost, sizeof(tProxyConfig.sHost), "%s", sHost) >= (int)sizeof(tProxyConfig.sHost) ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "proxy host is too long");
+        return XRT_NET_ERROR;
+    }
+    tProxyConfig.iPort = (uint16)uPort;
+    if ( sUser && sUser[0] &&
+         snprintf(tProxyConfig.sUser, sizeof(tProxyConfig.sUser), "%s", sUser) >= (int)sizeof(tProxyConfig.sUser) ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "proxy username is too long");
+        return XRT_NET_ERROR;
+    }
+    if ( sPass && sPass[0] &&
+         snprintf(tProxyConfig.sPass, sizeof(tProxyConfig.sPass), "%s", sPass) >= (int)sizeof(tProxyConfig.sPass) ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "proxy password is too long");
+        return XRT_NET_ERROR;
+    }
+
+    *ppProxy = xrtNetProxyCreate(&tProxyConfig);
+    if ( !*ppProxy ) {
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to create transport proxy");
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
 static uint32 xllm__openai_resolve_request_timeout_ms(const xllm_call_options *pOptions)
 {
     if ( pOptions && pOptions->uTimeoutMs > 0u ) {
@@ -11764,14 +12033,21 @@ static uint32 xllm__openai_resolve_live_connect_timeout_ms(uint32 uConnectTimeou
     return 30000u;
 }
 
-static void xllm__openai_apply_transport(xhttprequest *pHttpRequest, const xllm_runtime *pRuntime, const xllm_profile *pProfile, const xllm_call_options *pOptions)
+static int xllm__openai_apply_transport(
+    xhttprequest *pHttpRequest,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_call_options *pOptions,
+    xllm_error *pError
+)
 {
     uint32 uReadTimeoutMs;
     uint32 uRequestTimeoutMs;
     bool bVerifyPeer = true;
+    xnetproxy *pProxy = NULL;
 
     if ( !pHttpRequest ) {
-        return;
+        return XRT_NET_ERROR;
     }
 
     uReadTimeoutMs = xllm__openai_resolve_read_timeout_ms(pRuntime, pProfile);
@@ -11791,6 +12067,16 @@ static void xllm__openai_apply_transport(xhttprequest *pHttpRequest, const xllm_
         xrtHttpRequestSetIdleTimeout(pHttpRequest, uReadTimeoutMs);
     }
     xrtHttpRequestSetVerifyPeer(pHttpRequest, bVerifyPeer);
+
+    if ( xllm__transport_create_proxy(pRuntime, pProfile, &pProxy, pError) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( pHttpRequest->pProxy ) {
+        xrtNetProxyRelease(pHttpRequest->pProxy);
+        pHttpRequest->pProxy = NULL;
+    }
+    pHttpRequest->pProxy = pProxy;
+    return XRT_NET_OK;
 }
 
 
@@ -13320,7 +13606,7 @@ static int32 xllm__openai_compat_chat_stream_buffered(
     if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
     if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
     if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ) goto fail;
-    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+    if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) goto fail;
 
 retry_execute:
     ++uAttempt;
@@ -13745,7 +14031,7 @@ static int32 xllm__openai_compat_chat_stream_live(
     if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ) {
         goto fail;
     }
-    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+    if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) goto fail;
 
     pEngine = pRuntime ? pRuntime->pNetEngine : NULL;
     if ( !pEngine ) {
@@ -13769,6 +14055,7 @@ static int32 xllm__openai_compat_chat_stream_live(
     uConnectTimeoutMs = xllm__openai_resolve_connect_timeout_ms(pRuntime, pProfile);
     tConnectConfig.iConnectTimeoutMs = xllm__openai_resolve_live_connect_timeout_ms(uConnectTimeoutMs, &tHttpRequest);
     tConnectConfig.iRecvLimit = 1024u * 1024u;
+    tConnectConfig.pProxy = tHttpRequest.pProxy;
     if ( tHttpRequest.tURL.bHttps ) {
         tTlsConfig.sHostName = tHttpRequest.tURL.sHost;
         tTlsConfig.bVerifyPeer = tHttpRequest.bVerifyPeer;
@@ -14291,7 +14578,7 @@ static int32 xllm__openai_compat_chat(
     if ( !xrtHttpRequestSetURL(&tHttpRequest, sUrl) ) goto fail;
     if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
     if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
-    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+    if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) goto fail;
 
 retry_execute:
     ++uAttempt;
@@ -16943,7 +17230,7 @@ static int32 xllm__anthropic_native_chat_stream_buffered(
     if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
     if ( xllm__anthropic_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
     if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ) goto fail;
-    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+    if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) goto fail;
 
 retry_execute:
     ++uAttempt;
@@ -17255,7 +17542,7 @@ static int32 xllm__anthropic_native_chat(
     if ( !xrtHttpRequestSetURL(&tHttpRequest, sUrl) ) goto fail;
     if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
     if ( xllm__anthropic_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
-    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+    if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) goto fail;
 
 retry_execute:
     ++uAttempt;
@@ -18023,6 +18310,10 @@ static int xllm__ollama_append_tools(
         return XRT_NET_OK;
     }
 
+    if ( pRequest->tToolPolicy.eMode == XLLM_TOOL_CHOICE_NONE ) {
+        return XRT_NET_OK;
+    }
+
     if ( !xllm__json_builder_append_cstr(pBuilder, ",\"tools\":[") ) {
         return XRT_NET_ERROR;
     }
@@ -18123,12 +18414,12 @@ static int xllm__ollama_append_tool_policy(
 
     switch ( pRequest->tToolPolicy.eMode ) {
         case XLLM_TOOL_CHOICE_AUTO:
-            return XRT_NET_OK;
         case XLLM_TOOL_CHOICE_NONE:
+            return XRT_NET_OK;
         case XLLM_TOOL_CHOICE_REQUIRED:
         case XLLM_TOOL_CHOICE_NAMED:
         default:
-            xllm__error_set(pError, XLLM_ERROR_UNSUPPORTED_CAPABILITY, "ollama-native adapter currently supports only tool_choice=auto");
+            xllm__error_set(pError, XLLM_ERROR_UNSUPPORTED_CAPABILITY, "ollama-native adapter currently supports only tool_choice=auto or none");
             return XRT_NET_ERROR;
     }
 }
@@ -18899,7 +19190,7 @@ static int32 xllm__ollama_native_chat_stream_buffered(
     if ( !xrtHttpRequestSetURL(&tHttpRequest, sUrl) ) goto fail;
     if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
     if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
-    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+    if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) goto fail;
 
 retry_execute:
     ++uAttempt;
@@ -19149,7 +19440,7 @@ static int32 xllm__ollama_native_chat(
     if ( !xrtHttpRequestSetURL(&tHttpRequest, sUrl) ) goto fail;
     if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
     if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
-    xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions);
+    if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) goto fail;
 
     uMaxAttempts = 1u;
     if ( pOptions && pOptions->uMaxRetries > 0u ) {

@@ -18,6 +18,8 @@ static void xllm__default_free(void *pCtx, void *pPtr)
     xrtFree(pPtr);
 }
 
+static void xllm__transport_options_reset(xllm_transport_options *pOptions);
+
 static int xllm__string_array_clone(const char ***ppsOut, size_t *piOutCount, const char **psIn, size_t iInCount)
 {
     char **psCopy;
@@ -147,11 +149,23 @@ static int xllm__transport_options_clone(xllm_transport_options *pOut, const xll
 
     memset(pOut, 0, sizeof(*pOut));
     *pOut = *pIn;
+    pOut->sProxyHost = xllm__dup_cstr(pIn->sProxyHost);
+    pOut->sProxyUser = xllm__dup_cstr(pIn->sProxyUser);
+    pOut->sProxyPass = xllm__dup_cstr(pIn->sProxyPass);
     pOut->sCaBundlePath = xllm__dup_cstr(pIn->sCaBundlePath);
     pOut->sClientCertPath = xllm__dup_cstr(pIn->sClientCertPath);
     pOut->sClientKeyPath = xllm__dup_cstr(pIn->sClientKeyPath);
     pOut->tVendorExtra = pIn->tVendorExtra;
     xllm__xvalue_addref(pOut->tVendorExtra);
+    if ( (pIn->sProxyHost && !pOut->sProxyHost) ||
+         (pIn->sProxyUser && !pOut->sProxyUser) ||
+         (pIn->sProxyPass && !pOut->sProxyPass) ||
+         (pIn->sCaBundlePath && !pOut->sCaBundlePath) ||
+         (pIn->sClientCertPath && !pOut->sClientCertPath) ||
+         (pIn->sClientKeyPath && !pOut->sClientKeyPath) ) {
+        xllm__transport_options_reset(pOut);
+        return XRT_NET_ERROR;
+    }
     return XRT_NET_OK;
 }
 
@@ -161,6 +175,9 @@ static void xllm__transport_options_reset(xllm_transport_options *pOptions)
         return;
     }
 
+    xllm__free_cstr((char **)&pOptions->sProxyHost);
+    xllm__free_cstr((char **)&pOptions->sProxyUser);
+    xllm__free_cstr((char **)&pOptions->sProxyPass);
     xllm__free_cstr((char **)&pOptions->sCaBundlePath);
     xllm__free_cstr((char **)&pOptions->sClientCertPath);
     xllm__free_cstr((char **)&pOptions->sClientKeyPath);

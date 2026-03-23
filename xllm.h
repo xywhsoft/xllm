@@ -136,10 +136,22 @@ typedef struct {
     const char *sScheme;
 } xllm_auth;
 
+typedef enum {
+    XLLM_PROXY_UNSPECIFIED = 0,
+    XLLM_PROXY_NONE,
+    XLLM_PROXY_SOCKS5,
+    XLLM_PROXY_HTTP_CONNECT
+} xllm_proxy_kind;
+
 typedef struct {
     xllm_opt_u32 tConnectTimeoutMs;
     xllm_opt_u32 tReadTimeoutMs;
     xllm_opt_bool tVerifyPeer;
+    xllm_proxy_kind eProxyKind;
+    const char *sProxyHost;
+    xllm_opt_u32 tProxyPort;
+    const char *sProxyUser;
+    const char *sProxyPass;
     const char *sCaBundlePath;
     const char *sClientCertPath;
     const char *sClientKeyPath;
@@ -968,6 +980,12 @@ XLLM_API int xllm_set_tool_executor_async(xllm *pLlm, const xllm_tool_executor_a
 
 XLLM_API int xllm_turn_set_system_prompt(xllm_turn *pTurn, const char *sText);
 XLLM_API int xllm_turn_set_system_mode(xllm_turn *pTurn, xllm_system_mode eMode);
+XLLM_API int xllm_turn_set_tool_choice(
+    xllm_turn *pTurn,
+    xllm_tool_choice_mode eMode,
+    const char *sToolName,
+    bool bAllowParallel
+);
 XLLM_API int xllm_turn_set_stop_sequences(xllm_turn *pTurn, const char **psStop, size_t iStopCount);
 XLLM_API int xllm_turn_set_json_schema_response(
     xllm_turn *pTurn,

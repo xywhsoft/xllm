@@ -249,7 +249,10 @@ int main(void)
     xvoUnref(tSchema);
     tSchema = NULL;
 
-    tTurn.tToolPolicy.eMode = XLLM_TOOL_CHOICE_NONE;
+    if ( xllm_turn_set_tool_choice(&tTurn, XLLM_TOOL_CHOICE_NONE, NULL, false) != XRT_NET_OK ) {
+        fprintf(stderr, "set tool choice failed\n");
+        return 14;
+    }
     tTurn.tReasoning.tEnabled.bSet = true;
     tTurn.tReasoning.tEnabled.bValue = true;
     tTurn.tReasoning.tBudgetTokens.bSet = true;

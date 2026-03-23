@@ -1358,6 +1358,36 @@ XLLM_API int xllm_turn_set_system_mode(xllm_turn *pTurn, xllm_system_mode eMode)
     return XRT_NET_OK;
 }
 
+XLLM_API int xllm_turn_set_tool_choice(
+    xllm_turn *pTurn,
+    xllm_tool_choice_mode eMode,
+    const char *sToolName,
+    bool bAllowParallel
+)
+{
+    char *sToolNameCopy = NULL;
+
+    if ( !pTurn ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( eMode == XLLM_TOOL_CHOICE_NAMED ) {
+        if ( !sToolName || !sToolName[0] ) {
+            return XRT_NET_ERROR;
+        }
+        sToolNameCopy = xllm__dup_cstr(sToolName);
+        if ( !sToolNameCopy ) {
+            return XRT_NET_ERROR;
+        }
+    }
+
+    xllm__free_cstr((char **)&pTurn->tToolPolicy.sToolName);
+    pTurn->tToolPolicy.sToolName = sToolNameCopy;
+    pTurn->tToolPolicy.eMode = eMode;
+    pTurn->tToolPolicy.bAllowParallel = bAllowParallel;
+    return XRT_NET_OK;
+}
+
 XLLM_API int xllm_turn_set_stop_sequences(xllm_turn *pTurn, const char **psStop, size_t iStopCount)
 {
     if ( !pTurn ) {

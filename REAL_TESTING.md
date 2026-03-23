@@ -1,0 +1,348 @@
+# xllm 真实环境测试
+
+这份文档用于在拿到真实账号和 API key 后，验证 `xllm` 与真实平台的：
+
+- 连通性
+- 鉴权
+- 请求组装
+- 响应解析
+- 流式行为
+- 结构化输出
+- tool loop
+- 多模态输入
+
+当前真实联调围绕两个入口展开：
+
+- 单次 probe: [real_provider_probe.c](/D:/Git/xllm/examples/real_provider_probe.c)
+- 批量 runner: [run_real_provider_probe_matrix.ps1](/D:/Git/xllm/run_real_provider_probe_matrix.ps1)
+
+配套脚本：
+
+- 构建脚本: [build_real_provider_probe_example.bat](/D:/Git/xllm/build_real_provider_probe_example.bat)
+- Windows 包装脚本: [run_real_provider_probe_matrix.bat](/D:/Git/xllm/run_real_provider_probe_matrix.bat)
+
+补充回归：
+
+- 期望断言失败分支: [smoke_real_provider_probe_expectation_failure.c](/D:/Git/xllm/examples/smoke_real_provider_probe_expectation_failure.c)
+- `tool_choice=none` 分支: [smoke_real_provider_probe_tool_choice_none.c](/D:/Git/xllm/examples/smoke_real_provider_probe_tool_choice_none.c)
+- OpenAI 额外 header 分支: [smoke_real_provider_probe_openai_headers.c](/D:/Git/xllm/examples/smoke_real_provider_probe_openai_headers.c)
+- Anthropic 额外 header 分支: [smoke_real_provider_probe_anthropic_headers.c](/D:/Git/xllm/examples/smoke_real_provider_probe_anthropic_headers.c)
+- `tool_choice=named` 分支: [smoke_real_provider_probe_tool_choice_named.c](/D:/Git/xllm/examples/smoke_real_provider_probe_tool_choice_named.c)
+
+## 目标
+
+`real_provider_probe` 不是为了替代所有 smoke。
+
+更准确地说：
+
+- smoke 负责离线回归和协议细节
+- real probe 负责真实 key、真实网关、真实模型的联调确认
+
+只要 probe 能在真实环境里成功返回，就说明至少这些链路已经跑通：
+
+- `base_url` 可达
+- 鉴权生效
+- `xllm` 的请求格式与该 provider 主路径兼容
+- `xllm` 能正确解析该 provider 的真实响应
+
+即使最终状态是 `refused` 或 `content_filtered`，也仍然能说明协议主路径工作正常。
+
+## 先构建
+
+```powershell
+cmd /c build_real_provider_probe_example.bat
+```
+
+产物：
+
+- 可执行文件: [real_provider_probe.exe](/D:/Git/xllm/build/real_provider_probe.exe)
+
+## 单次 probe
+
+最少需要这些环境变量：
+
+- `XLLM_REAL_ADAPTER`
+- `XLLM_REAL_BASE_URL`
+- `XLLM_REAL_MODEL`
+
+常见示例：
+
+```powershell
+$env:XLLM_REAL_ADAPTER = "openai_compat"
+$env:XLLM_REAL_BASE_URL = "https://your-openai-compatible-endpoint/v1"
+$env:XLLM_REAL_MODEL = "your-model"
+$env:XLLM_REAL_API_KEY = "your-key"
+$env:XLLM_REAL_AUTH_KIND = "bearer"
+
+.\build\real_provider_probe.exe
+```
+
+probe 会输出两类信息：
+
+- 人类可读摘要
+  - `status`
+  - `finish_reason`
+  - `visible_text`
+  - `usage`
+  - `tool_calls`
+  - `events`
+  - `duration_ms`
+- 机器可读摘要
+  - `probe_summary_json: {...}`
+
+如果设置了 `XLLM_REAL_SUMMARY_PATH`，probe 还会把同样的 JSON 写入指定文件。
+
+即使 setup 很早就失败，比如缺少必需环境变量，也会尽量输出 `probe_summary_json`。
+
+## 期望断言
+
+`real_provider_probe` 支持轻量断言，这样真实联调不只是“能不能连通”，还能确认“结果是否符合预期”。
+
+支持这些环境变量：
+
+- `XLLM_REAL_EXPECT_STATUS`
+- `XLLM_REAL_EXPECT_TEXT_CONTAINS`
+- `XLLM_REAL_EXPECT_JSON_CONTAINS`
+- `XLLM_REAL_EXPECT_TOOL_CALLS_MIN`
+
+行为规则：
+
+- 如果请求成功到达 provider，但最终结果不满足这些期望，probe 会非 0 退出
+- 失败原因会写进 `probe_summary_json.error_message`
+- 当前这类失败统一映射为 `error_code=parse`
+
+示例：
+
+```powershell
+$env:XLLM_REAL_EXPECT_TEXT_CONTAINS = "pong"
+.\build\real_provider_probe.exe
+```
+
+如果模型返回文本里没有 `pong`，probe 会失败，并输出类似：
+
+```text
+expected visible_text to contain 'pong'
+```
+
+## 批量运行
+
+如果想批量跑一组真实场景：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\run_real_provider_probe_matrix.ps1
+```
+
+或者：
+
+```powershell
+cmd /c run_real_provider_probe_matrix.bat
+```
+
+runner 会：
+
+- 自动构建 probe
+- 逐个运行预设 case
+- 为每个 case 生成独立日志
+- 为每个 case 生成独立 summary JSON
+- 生成文本报告和 JSON 报告
+
+当前内置 case：
+
+- `text`
+- `stream`
+- `json`
+- 可选 `json_schema`
+- 可选 `thinking`
+- 可选 `tool`
+- 可选 `provider_tool`
+- 可选 `multimodal`
+
+这些 case 还带了最小断言：
+
+- `text` 和 `stream`
+  - 期望 `visible_text` 包含 `pong`
+- `json` 和 `json_schema`
+  - 期望 `json_output` 包含 `"value":"pong"`
+- `thinking`
+  - 期望 `visible_text` 包含 `pong`
+- `tool`
+  - 期望 `visible_text` 包含 `tool-pong`
+- `provider_tool`
+  - 默认不带固定文本断言，更适合验证 provider-native tool 能否被真实平台接受
+
+## 批量输出
+
+默认输出位置：
+
+- 文本报告: [real_provider_probe_report.txt](/D:/Git/xllm/build/real_provider_probe_report.txt)
+- JSON 报告: [real_provider_probe_report.json](/D:/Git/xllm/build/real_provider_probe_report.json)
+- case 日志: `build/real_provider_probe_logs/*.log`
+- case summary: `build/real_provider_probe_logs/*.summary.json`
+
+如果在 runner 启动前就缺少必需环境变量，它也会先生成 txt/json 报告，再以非 0 退出。
+
+可以通过 `XLLM_REAL_OUTPUT_DIR` 指定单独的输出目录，适合按平台、账号或批次留档。
+
+## 常用环境变量
+
+### 基础连接
+
+- `XLLM_REAL_ADAPTER`
+  - `openai_compat`
+  - `anthropic_native`
+  - `ollama_native`
+- `XLLM_REAL_BASE_URL`
+- `XLLM_REAL_MODEL`
+- `XLLM_REAL_API_KEY`
+- `XLLM_REAL_AUTH_KIND`
+  - `none`
+  - `bearer`
+  - `api_key_header`
+- `XLLM_REAL_AUTH_HEADER`
+- `XLLM_REAL_AUTH_SCHEME`
+- `XLLM_REAL_OPENAI_ORGANIZATION`
+- `XLLM_REAL_OPENAI_PROJECT`
+- `XLLM_REAL_ANTHROPIC_VERSION`
+- `XLLM_REAL_ANTHROPIC_BETA_HEADERS`
+- `XLLM_REAL_DEFAULT_HEADERS`
+- `XLLM_REAL_PROFILE_ID`
+- `XLLM_REAL_TIMEOUT_MS`
+- `XLLM_REAL_PROXY_KIND`
+- `XLLM_REAL_PROXY_HOST`
+- `XLLM_REAL_PROXY_PORT`
+- `XLLM_REAL_PROXY_USER`
+- `XLLM_REAL_PROXY_PASS`
+
+说明：
+
+- `XLLM_REAL_ANTHROPIC_BETA_HEADERS` 使用逗号分隔，例如 `beta-a,beta-b`
+- `XLLM_REAL_DEFAULT_HEADERS` 使用分号分隔的 `Name=Value` 列表，例如 `X-Demo=yes;X-Trace=123`
+
+### 请求内容
+
+- `XLLM_REAL_SYSTEM_PROMPT`
+- `XLLM_REAL_PROMPT`
+- `XLLM_REAL_MAX_OUTPUT_TOKENS`
+- `XLLM_REAL_STREAM`
+  - `0`
+  - `1`
+  - `auto`
+  - `prefer`
+  - `require`
+
+### 结构化输出
+
+- `XLLM_REAL_RESPONSE_FORMAT`
+  - `text`
+  - `json`
+  - `json_schema`
+- `XLLM_REAL_BEST_EFFORT_JSON`
+- `XLLM_REAL_JSON_SCHEMA`
+- `XLLM_REAL_SCHEMA_NAME`
+
+### reasoning / thinking
+
+- `XLLM_REAL_REASONING`
+  - `off`
+  - `low`
+  - `medium`
+  - `high`
+- `XLLM_REAL_EXPOSE_THINKING`
+- `XLLM_REAL_REASONING_BUDGET_TOKENS`
+
+### 高层自动工具循环
+
+- `XLLM_REAL_ENABLE_TOOL`
+- `XLLM_REAL_TOOL_KIND`
+  - `client`
+  - `provider`
+- `XLLM_REAL_TOOL_CHOICE`
+  - `auto`
+  - `none`
+  - `required`
+  - `named`
+- `XLLM_REAL_TOOL_CHOICE_NAME`
+- `XLLM_REAL_ALLOW_PARALLEL_TOOL_CALLS`
+- `XLLM_REAL_TOOL_REQUIRED`
+- `XLLM_REAL_TOOL_ID`
+- `XLLM_REAL_TOOL_WIRE_NAME`
+- `XLLM_REAL_TOOL_DESCRIPTION`
+- `XLLM_REAL_TOOL_SCHEMA`
+- `XLLM_REAL_TOOL_RESULT_TEXT`
+- `XLLM_REAL_PROVIDER_TOOL_JSON`
+
+说明：
+
+- `client` 模式会注册本地工具执行器，并使用 `XLLM_REAL_TOOL_SCHEMA`
+- `provider` 模式不会注册本地执行器，而是把 `XLLM_REAL_PROVIDER_TOOL_JSON` 直接作为 provider-native tool 透传
+- `XLLM_REAL_TOOL_CHOICE=named` 时，建议同时设置 `XLLM_REAL_TOOL_CHOICE_NAME`
+- 如果未设置 `XLLM_REAL_TOOL_CHOICE_NAME`，probe 会回退到 `XLLM_REAL_TOOL_WIRE_NAME`
+- `XLLM_REAL_TOOL_REQUIRED=1` 仍然保留，作为旧的兼容写法；如果未设置 `XLLM_REAL_TOOL_CHOICE`，它等价于 `required`
+- `XLLM_REAL_ALLOW_PARALLEL_TOOL_CALLS=1` 会把高层 tool policy 的并行开关打开
+- 如果未设置 `XLLM_REAL_PROVIDER_TOOL_JSON`，probe 会按 adapter 提供最小默认值
+  - `anthropic_native`: `web_search_20250305`
+  - `ollama_native`: `web_search`
+
+### 多模态输入
+
+图片输入：
+
+- `XLLM_REAL_IMAGE_URL`
+- `XLLM_REAL_IMAGE_PATH`
+- `XLLM_REAL_IMAGE_FILE_ID`
+- `XLLM_REAL_IMAGE_MIME`
+- `XLLM_REAL_MULTIMODAL_MODEL`
+
+文件输入：
+
+- `XLLM_REAL_FILE_URL`
+- `XLLM_REAL_FILE_PATH`
+- `XLLM_REAL_FILE_FILE_ID`
+- `XLLM_REAL_FILE_MIME`
+
+### probe 输出
+
+- `XLLM_REAL_SUMMARY_PATH`
+- `XLLM_REAL_CASE_NAME`
+
+### batch runner
+
+- `XLLM_REAL_OUTPUT_DIR`
+- `XLLM_REAL_CASE_FILTER`
+- `XLLM_REAL_RUN_JSON_SCHEMA_CASES`
+- `XLLM_REAL_RUN_THINKING_CASES`
+- `XLLM_REAL_RUN_TOOL_CASES`
+- `XLLM_REAL_RUN_PROVIDER_TOOL_CASES`
+- `XLLM_REAL_RUN_MULTIMODAL_CASES`
+
+说明：
+
+- `XLLM_REAL_CASE_FILTER` 使用逗号分隔，例如 `text,stream,json`
+- 如果 filter 指定了未知 case，runner 会把它记为 `skipped`
+- 如果 filter 指定了某个 case，但对应 `XLLM_REAL_RUN_*` 开关没开，runner 也会把它记为 `skipped`
+- `multimodal` case 被启用但没有提供任何图片或文件输入时，也会记为 `skipped`
+
+## 推荐测试顺序
+
+建议真实联调按下面的顺序推进：
+
+1. `text`
+2. `stream`
+3. `json`
+4. `thinking`
+5. `tool`
+6. `provider_tool`
+7. `multimodal`
+
+这样更容易定位问题：
+
+- 先确认基础连通性
+- 再确认流式
+- 再确认结构化输出
+- 最后再看工具和多模态
+
+## 建议
+
+- 保留现有 smoke，继续作为离线回归基线
+- 对难模拟、模拟价值低的 provider 特性，直接以真实 probe 结果为准
+- 最终平台适配是否稳定，以真实 key 联调结果为准
