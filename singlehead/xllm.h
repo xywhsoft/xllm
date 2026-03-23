@@ -11714,30 +11714,68 @@ static int xllm__openai_fill_request_headers(xhttprequest *pHttpRequest, const x
     return XRT_NET_OK;
 }
 
-static void xllm__openai_apply_transport(xhttprequest *pHttpRequest, const xllm_runtime *pRuntime, const xllm_profile *pProfile, const xllm_call_options *pOptions)
+static uint32 xllm__openai_resolve_connect_timeout_ms(const xllm_runtime *pRuntime, const xllm_profile *pProfile)
 {
     uint32 uTimeoutMs = 0u;
+
+    if ( pRuntime && pRuntime->tOptions.tTransportDefaults.tConnectTimeoutMs.bSet ) {
+        uTimeoutMs = pRuntime->tOptions.tTransportDefaults.tConnectTimeoutMs.iValue;
+    }
+    if ( pProfile && pProfile->tTransport.tConnectTimeoutMs.bSet ) {
+        uTimeoutMs = pProfile->tTransport.tConnectTimeoutMs.iValue;
+    }
+
+    return uTimeoutMs;
+}
+
+static uint32 xllm__openai_resolve_read_timeout_ms(const xllm_runtime *pRuntime, const xllm_profile *pProfile)
+{
+    uint32 uTimeoutMs = 0u;
+
+    if ( pRuntime && pRuntime->tOptions.tTransportDefaults.tReadTimeoutMs.bSet ) {
+        uTimeoutMs = pRuntime->tOptions.tTransportDefaults.tReadTimeoutMs.iValue;
+    }
+    if ( pProfile && pProfile->tTransport.tReadTimeoutMs.bSet ) {
+        uTimeoutMs = pProfile->tTransport.tReadTimeoutMs.iValue;
+    }
+
+    return uTimeoutMs;
+}
+
+static uint32 xllm__openai_resolve_request_timeout_ms(const xllm_call_options *pOptions)
+{
+    if ( pOptions && pOptions->uTimeoutMs > 0u ) {
+        return pOptions->uTimeoutMs;
+    }
+    return 0u;
+}
+
+static uint32 xllm__openai_resolve_live_connect_timeout_ms(uint32 uConnectTimeoutMs, const xhttprequest *pHttpRequest)
+{
+    if ( uConnectTimeoutMs > 0u ) {
+        return uConnectTimeoutMs;
+    }
+    if ( pHttpRequest && pHttpRequest->iTimeoutMs > 0u ) {
+        return pHttpRequest->iTimeoutMs;
+    }
+    if ( pHttpRequest && pHttpRequest->iIdleTimeoutMs > 0u ) {
+        return pHttpRequest->iIdleTimeoutMs;
+    }
+    return 30000u;
+}
+
+static void xllm__openai_apply_transport(xhttprequest *pHttpRequest, const xllm_runtime *pRuntime, const xllm_profile *pProfile, const xllm_call_options *pOptions)
+{
+    uint32 uReadTimeoutMs;
+    uint32 uRequestTimeoutMs;
     bool bVerifyPeer = true;
 
     if ( !pHttpRequest ) {
         return;
     }
 
-    if ( pRuntime && pRuntime->tOptions.tTransportDefaults.tReadTimeoutMs.bSet ) {
-        uTimeoutMs = pRuntime->tOptions.tTransportDefaults.tReadTimeoutMs.iValue;
-    } else if ( pRuntime && pRuntime->tOptions.tTransportDefaults.tConnectTimeoutMs.bSet ) {
-        uTimeoutMs = pRuntime->tOptions.tTransportDefaults.tConnectTimeoutMs.iValue;
-    }
-
-    if ( pProfile && pProfile->tTransport.tReadTimeoutMs.bSet ) {
-        uTimeoutMs = pProfile->tTransport.tReadTimeoutMs.iValue;
-    } else if ( pProfile && pProfile->tTransport.tConnectTimeoutMs.bSet ) {
-        uTimeoutMs = pProfile->tTransport.tConnectTimeoutMs.iValue;
-    }
-
-    if ( pOptions && pOptions->uTimeoutMs > 0u ) {
-        uTimeoutMs = pOptions->uTimeoutMs;
-    }
+    uReadTimeoutMs = xllm__openai_resolve_read_timeout_ms(pRuntime, pProfile);
+    uRequestTimeoutMs = xllm__openai_resolve_request_timeout_ms(pOptions);
 
     if ( pRuntime && pRuntime->tOptions.tTransportDefaults.tVerifyPeer.bSet ) {
         bVerifyPeer = pRuntime->tOptions.tTransportDefaults.tVerifyPeer.bValue;
@@ -11746,8 +11784,11 @@ static void xllm__openai_apply_transport(xhttprequest *pHttpRequest, const xllm_
         bVerifyPeer = pProfile->tTransport.tVerifyPeer.bValue;
     }
 
-    if ( uTimeoutMs > 0u ) {
-        xrtHttpRequestSetTimeout(pHttpRequest, uTimeoutMs);
+    if ( uRequestTimeoutMs > 0u ) {
+        xrtHttpRequestSetTimeout(pHttpRequest, uRequestTimeoutMs);
+    }
+    if ( uReadTimeoutMs > 0u ) {
+        xrtHttpRequestSetIdleTimeout(pHttpRequest, uReadTimeoutMs);
     }
     xrtHttpRequestSetVerifyPeer(pHttpRequest, bVerifyPeer);
 }
@@ -13618,9 +13659,11 @@ static int32 xllm__openai_compat_chat_stream_live(
     int iStatus = XRT_NET_ERROR;
     xvalue tRoot = NULL;
     double fDeadlineSec = 0.0;
+    double fIdleDeadlineSec = 0.0;
     size_t iChunkLen = 0u;
     uint32 uAttempt = 0u;
     uint32 uMaxAttempts = 1u;
+    uint32 uConnectTimeoutMs = 0u;
 
     if ( !pProfile || !pRequest || !ppResponse ) {
         return XRT_NET_ERROR;
@@ -13722,7 +13765,8 @@ static int32 xllm__openai_compat_chat_stream_live(
     xrtNetConnectConfigInit(&tConnectConfig);
     tConnectConfig.sHost = tHttpRequest.tURL.sHost;
     tConnectConfig.iPort = tHttpRequest.tURL.iPort;
-    tConnectConfig.iConnectTimeoutMs = tHttpRequest.iTimeoutMs ? tHttpRequest.iTimeoutMs : 30000u;
+    uConnectTimeoutMs = xllm__openai_resolve_connect_timeout_ms(pRuntime, pProfile);
+    tConnectConfig.iConnectTimeoutMs = xllm__openai_resolve_live_connect_timeout_ms(uConnectTimeoutMs, &tHttpRequest);
     tConnectConfig.iRecvLimit = 1024u * 1024u;
     if ( tHttpRequest.tURL.bHttps ) {
         tTlsConfig.sHostName = tHttpRequest.tURL.sHost;
@@ -13735,6 +13779,7 @@ retry_execute:
     iStatus = XRT_NET_ERROR;
     bRetryable = false;
     fDeadlineSec = 0.0;
+    fIdleDeadlineSec = 0.0;
     memset(&tSyntheticHttpResponse, 0, sizeof(tSyntheticHttpResponse));
 
     if ( !xllm__openai_build_http_request_bytes(&tHttpRequest, &tTransport.pRequestBytes, &tTransport.iRequestLen) ) {
@@ -13776,6 +13821,9 @@ retry_execute:
     if ( tHttpRequest.iTimeoutMs > 0u ) {
         fDeadlineSec = xrtTimer() + ((double)tHttpRequest.iTimeoutMs / 1000.0);
     }
+    if ( tHttpRequest.iIdleTimeoutMs > 0u ) {
+        fIdleDeadlineSec = xrtTimer() + ((double)tHttpRequest.iIdleTimeoutMs / 1000.0);
+    }
 
     if ( xrtNetStreamConnect(tTransport.pStream, &tConnectConfig) != XRT_NET_OK ) {
         xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream connect failed");
@@ -13794,7 +13842,8 @@ retry_execute:
             goto fail;
         }
 
-        if ( fDeadlineSec > 0.0 && xrtTimer() >= fDeadlineSec ) {
+        if ( (fDeadlineSec > 0.0 && xrtTimer() >= fDeadlineSec) ||
+             (fIdleDeadlineSec > 0.0 && xrtTimer() >= fIdleDeadlineSec) ) {
             xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "openai-compatible realtime stream timed out");
             iStatus = XRT_NET_TIMEOUT;
             goto fail;
@@ -13808,6 +13857,9 @@ retry_execute:
             xrtFree(sChunk);
             sChunk = NULL;
             iChunkLen = 0u;
+            if ( tHttpRequest.iIdleTimeoutMs > 0u ) {
+                fIdleDeadlineSec = xrtTimer() + ((double)tHttpRequest.iIdleTimeoutMs / 1000.0);
+            }
 
             iParseStatus = xllm__openai_live_try_parse_headers(&tDecoder, bClosed);
             if ( iParseStatus == XRT_NET_ERROR ) {
@@ -13848,21 +13900,34 @@ retry_execute:
                 }
             }
 
-            if ( !tDecoder.bBodyComplete && iCloseReason != XRT_NET_CLOSED && iCloseReason != XRT_NET_OK ) {
+            if ( !tDecoder.bBodyComplete ) {
+                if ( iCloseReason == XRT_NET_CLOSED || iCloseReason == XRT_NET_OK ||
+                     (tDecoder.bTreatAsSse && tStream.bDone) ) {
+                    break;
+                }
                 xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream closed unexpectedly");
                 goto fail;
             }
         }
 
-        if ( tDecoder.bBodyComplete ) {
+        if ( tDecoder.bBodyComplete || (tDecoder.bTreatAsSse && tStream.bDone) ) {
             break;
         }
 
         if ( tTransport.pMutex && tTransport.pCond ) {
             uint32 uWaitMs = 100u;
 
-            if ( fDeadlineSec > 0.0 ) {
-                double fRemainSec = fDeadlineSec - xrtTimer();
+            if ( fDeadlineSec > 0.0 || fIdleDeadlineSec > 0.0 ) {
+                double fRemainSec = -1.0;
+                if ( fDeadlineSec > 0.0 ) {
+                    fRemainSec = fDeadlineSec - xrtTimer();
+                }
+                if ( fIdleDeadlineSec > 0.0 ) {
+                    double fIdleRemainSec = fIdleDeadlineSec - xrtTimer();
+                    if ( fRemainSec < 0.0 || fIdleRemainSec < fRemainSec ) {
+                        fRemainSec = fIdleRemainSec;
+                    }
+                }
                 if ( fRemainSec <= 0.0 ) {
                     xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "openai-compatible realtime stream timed out");
                     iStatus = XRT_NET_TIMEOUT;
@@ -13878,7 +13943,7 @@ retry_execute:
 
             xrtMutexLock(tTransport.pMutex);
             if ( tTransport.tIncoming.iLen == 0u && !tTransport.bClosed && tTransport.iSysErr == 0 ) {
-                if ( fDeadlineSec > 0.0 ) {
+                if ( fDeadlineSec > 0.0 || fIdleDeadlineSec > 0.0 ) {
                     (void)xrtCondWaitTimeout(tTransport.pCond, tTransport.pMutex, uWaitMs);
                 } else {
                     xrtCondWait(tTransport.pCond, tTransport.pMutex);
