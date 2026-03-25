@@ -76,36 +76,17 @@ int main(void)
         return 5;
     }
 
-    if ( xllm_turn_add_user_text(&tTurn, "describe this remote image") != XRT_NET_OK ||
-         xllm_turn_add_image_url(&tTurn, "https://example.invalid/cat.png", "image/png") != XRT_NET_OK ) {
-        fprintf(stderr, "build url turn failed\n");
+    if ( xllm_turn_add_user_text(&tTurn, "describe this file-id image") != XRT_NET_OK ||
+         xllm_turn_add_image_file_id(&tTurn, "img-file-1", "image/png") != XRT_NET_OK ) {
+        fprintf(stderr, "build file-id turn failed\n");
         return 6;
     }
     iStatus = xllm_send_ex(pLlm, &tTurn, NULL, &pResponse, &tError);
     if ( iStatus == XRT_NET_OK || pResponse ) {
-        fprintf(stderr, "ollama image url unexpectedly succeeded\n");
+        fprintf(stderr, "ollama image file-id unexpectedly succeeded\n");
         return 7;
     }
-    iStatus = demo_expect_error_contains(&tError, "image url input", 8);
-    if ( iStatus != 0 ) {
-        return iStatus;
-    }
-
-    xllm_turn_reset(&tTurn);
-    xllm_error_reset(&tError);
-
-    xllm_turn_init(&tTurn);
-    if ( xllm_turn_add_user_text(&tTurn, "describe this file-id image") != XRT_NET_OK ||
-         xllm_turn_add_image_file_id(&tTurn, "img-file-1", "image/png") != XRT_NET_OK ) {
-        fprintf(stderr, "build file-id turn failed\n");
-        return 9;
-    }
-    iStatus = xllm_send_ex(pLlm, &tTurn, NULL, &pResponse, &tError);
-    if ( iStatus == XRT_NET_OK || pResponse ) {
-        fprintf(stderr, "ollama image file-id unexpectedly succeeded\n");
-        return 10;
-    }
-    iStatus = demo_expect_error_contains(&tError, "provider file_id", 11);
+    iStatus = demo_expect_error_contains(&tError, "provider file_id", 8);
     if ( iStatus != 0 ) {
         return iStatus;
     }

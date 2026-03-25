@@ -649,6 +649,39 @@ static int xllm__tool_exec_result_ensure_default_part(xllm_tool_exec_result *pRe
     return XRT_NET_OK;
 }
 
+static int xllm__tool_exec_result_clone(xllm_tool_exec_result *pOut, const xllm_tool_exec_result *pIn)
+{
+    size_t i;
+
+    if ( !pOut || !pIn ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    pOut->tVendorExtra = pIn->tVendorExtra;
+    xllm__xvalue_addref(pOut->tVendorExtra);
+
+    if ( pIn->iPartCount == 0u || !pIn->pParts ) {
+        return XRT_NET_OK;
+    }
+
+    pOut->pParts = (xllm_content_part *)xrtCalloc(pIn->iPartCount, sizeof(xllm_content_part));
+    if ( !pOut->pParts ) {
+        xllm__tool_exec_result_release(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    pOut->iPartCount = pIn->iPartCount;
+    for ( i = 0; i < pIn->iPartCount; ++i ) {
+        if ( xllm__content_part_clone(&pOut->pParts[i], &pIn->pParts[i]) != XRT_NET_OK ) {
+            xllm__tool_exec_result_release(pOut);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
 static int xllm__tool_call_clone_from_output(
     xllm_tool_call *pOut,
     const xllm_output_tool_call *pIn
@@ -873,9 +906,19 @@ static int xllm__tool_loop_append_round_messages(
     return xllm__request_append_owned_messages(pRequest, pOwnedMessages, iToolCount + 1u);
 }
 
-static bool xllm__tool_loop_can_run(const xllm *pLlm)
+static bool xllm__tool_loop_has_sync_executor(const xllm *pLlm)
 {
     return pLlm && pLlm->bHasToolExecutor && pLlm->tToolExecutor.pfnExecute;
+}
+
+static bool xllm__tool_loop_has_async_executor(const xllm *pLlm)
+{
+    return pLlm && pLlm->bHasToolExecutorAsync && pLlm->tToolExecutorAsync.pfnExecute;
+}
+
+static bool xllm__tool_loop_can_run(const xllm *pLlm)
+{
+    return xllm__tool_loop_has_sync_executor(pLlm) || xllm__tool_loop_has_async_executor(pLlm);
 }
 
 static int xllm__tool_loop_execute_sync(
@@ -889,7 +932,7 @@ static int xllm__tool_loop_execute_sync(
     xllm_error *pWorkError = pError ? pError : &tLocalError;
     int32 iStatus;
 
-    if ( !pLlm || !pExecRequest || !pExecResult || !xllm__tool_loop_can_run(pLlm) ) {
+    if ( !pLlm || !pExecRequest || !pExecResult || !xllm__tool_loop_has_sync_executor(pLlm) ) {
         if ( pWorkError ) {
             xllm_error_reset(pWorkError);
             xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "tool executor arguments are invalid");
@@ -917,6 +960,93 @@ static int xllm__tool_loop_execute_sync(
 
     if ( xllm__tool_exec_result_ensure_default_part(pExecResult) != XRT_NET_OK ) {
         xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "tool executor result normalization failed");
+        xllm__tool_exec_result_release(pExecResult);
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    xllm_error_free(&tLocalError);
+    return XRT_NET_OK;
+}
+
+static int xllm__tool_loop_execute_async_wait(
+    xllm *pLlm,
+    const xllm_tool_exec_request *pExecRequest,
+    xllm_tool_exec_result *pExecResult,
+    xllm_error *pError
+)
+{
+    xllm_error tLocalError;
+    xllm_error *pWorkError = pError ? pError : &tLocalError;
+    xfuture *pFuture;
+    xfuture_result tFutureResult;
+    const xllm_tool_exec_result *pAsyncResult;
+
+    if ( !pLlm || !pExecRequest || !pExecResult || !xllm__tool_loop_has_async_executor(pLlm) ) {
+        if ( pWorkError ) {
+            xllm_error_reset(pWorkError);
+            xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor arguments are invalid");
+        }
+        return XRT_NET_ERROR;
+    }
+
+    xllm_error_init(&tLocalError);
+    xllm_error_reset(pWorkError);
+    memset(pExecResult, 0, sizeof(*pExecResult));
+    memset(&tFutureResult, 0, sizeof(tFutureResult));
+
+    pFuture = pLlm->tToolExecutorAsync.pfnExecute(
+        pLlm->tToolExecutorAsync.pCtx,
+        pExecRequest
+    );
+    if ( !pFuture ) {
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor returned null future");
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    if ( !xFutureWait(pFuture) || !xFutureGetResult(pFuture, &tFutureResult) ) {
+        xFutureRelease(pFuture);
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor future wait failed");
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    if ( tFutureResult.iStatus != XRT_NET_OK ) {
+        xFutureRelease(pFuture);
+        if ( tFutureResult.iFlags & XFUTURE_RESULT_F_CANCELLED ) {
+            xllm__error_set(pWorkError, XLLM_ERROR_CANCELLED, "async tool executor cancelled");
+            xllm_error_free(&tLocalError);
+            return XRT_NET_CANCELLED;
+        }
+        if ( tFutureResult.sError ) {
+            xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, (const char *)tFutureResult.sError);
+        } else {
+            xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor failed");
+        }
+        xllm_error_free(&tLocalError);
+        return tFutureResult.iStatus;
+    }
+
+    pAsyncResult = (const xllm_tool_exec_result *)tFutureResult.pValue;
+    if ( !pAsyncResult ) {
+        xFutureRelease(pFuture);
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor returned null result");
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__tool_exec_result_clone(pExecResult, pAsyncResult) != XRT_NET_OK ) {
+        xFutureRelease(pFuture);
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor result clone failed");
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    xFutureRelease(pFuture);
+
+    if ( xllm__tool_exec_result_ensure_default_part(pExecResult) != XRT_NET_OK ) {
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor result normalization failed");
         xllm__tool_exec_result_release(pExecResult);
         xllm_error_free(&tLocalError);
         return XRT_NET_ERROR;
@@ -1093,7 +1223,11 @@ static int xllm__send_with_tool_loop(
             tExecRequest.tContinuation = pToolCall->tContinuation;
             tExecRequest.tVendorExtra = pToolCall->tVendorExtra;
 
-            iExecStatus = xllm__tool_loop_execute_sync(pLlm, &tExecRequest, &pResults[i], pWorkError);
+            if ( xllm__tool_loop_has_sync_executor(pLlm) ) {
+                iExecStatus = xllm__tool_loop_execute_sync(pLlm, &tExecRequest, &pResults[i], pWorkError);
+            } else {
+                iExecStatus = xllm__tool_loop_execute_async_wait(pLlm, &tExecRequest, &pResults[i], pWorkError);
+            }
             xllm__llm_logf(
                 pLlm,
                 iExecStatus == XRT_NET_OK ? XLLM_LOG_DEBUG : XLLM_LOG_WARN,
@@ -2262,6 +2396,8 @@ static bool xllm__session_should_auto_compact(xllm_session *pSession)
 static int xllm__session_commit_turn(
     xllm_session *pSession,
     const xllm_turn_request *pTurn,
+    const xllm_message *pExtraMessages,
+    size_t iExtraMessageCount,
     const xllm_response *pResponse
 )
 {
@@ -2273,6 +2409,8 @@ static int xllm__session_commit_turn(
 
     xllm__session_lock(pSession);
     if ( xllm__session_append_history_array_locked(pSession, pTurn->pMessages, pTurn->iMessageCount) != XRT_NET_OK ||
+         (iExtraMessageCount > 0u &&
+          xllm__session_append_history_array_locked(pSession, pExtraMessages, iExtraMessageCount) != XRT_NET_OK) ||
          xllm__session_commit_response_locked(pSession, pResponse) != XRT_NET_OK ) {
         iStatus = XRT_NET_ERROR;
     } else {
@@ -2817,6 +2955,40 @@ XLLM_API int xllm_session_set_system_prompt(xllm_session *pSession, const char *
     return XRT_NET_OK;
 }
 
+XLLM_API int xllm_session_set_tool_executor(xllm_session *pSession, const xllm_tool_executor *pExecutor)
+{
+    if ( !pSession ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pExecutor ) {
+        pSession->tToolExecutor = *pExecutor;
+        pSession->bHasToolExecutor = true;
+    } else {
+        memset(&pSession->tToolExecutor, 0, sizeof(pSession->tToolExecutor));
+        pSession->bHasToolExecutor = false;
+    }
+
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_session_set_tool_executor_async(xllm_session *pSession, const xllm_tool_executor_async *pExecutor)
+{
+    if ( !pSession ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pExecutor ) {
+        pSession->tToolExecutorAsync = *pExecutor;
+        pSession->bHasToolExecutorAsync = true;
+    } else {
+        memset(&pSession->tToolExecutorAsync, 0, sizeof(pSession->tToolExecutorAsync));
+        pSession->bHasToolExecutorAsync = false;
+    }
+
+    return XRT_NET_OK;
+}
+
 XLLM_API int xllm_session_clear_history(xllm_session *pSession)
 {
     if ( !pSession ) {
@@ -3008,6 +3180,7 @@ XLLM_API int xllm_session_chat_ex(
     xllm_error tLocalError;
     xllm_error *pWorkError = pError ? pError : &tLocalError;
     bool bShouldAutoCompact = false;
+    size_t iRequestMessageCountBeforeLoop = 0u;
     int32 iStatus;
 
     xllm_error_init(&tLocalError);
@@ -3026,9 +3199,30 @@ XLLM_API int xllm_session_chat_ex(
         return iStatus;
     }
 
-    iStatus = xllm_chat_ex(pSession->pRuntime, &tRequest, pOptions, ppResponse, pWorkError);
+    iRequestMessageCountBeforeLoop = tRequest.iMessageCount;
+    if ( (pSession->bHasToolExecutor && pSession->tToolExecutor.pfnExecute) ||
+         (pSession->bHasToolExecutorAsync && pSession->tToolExecutorAsync.pfnExecute) ) {
+        xllm tToolLoopLlm;
+
+        memset(&tToolLoopLlm, 0, sizeof(tToolLoopLlm));
+        tToolLoopLlm.pRuntime = pSession->pRuntime;
+        tToolLoopLlm.bHasToolExecutor = pSession->bHasToolExecutor;
+        tToolLoopLlm.tToolExecutor = pSession->tToolExecutor;
+        tToolLoopLlm.bHasToolExecutorAsync = pSession->bHasToolExecutorAsync;
+        tToolLoopLlm.tToolExecutorAsync = pSession->tToolExecutorAsync;
+        iStatus = xllm__send_with_tool_loop(&tToolLoopLlm, &tRequest, pOptions, ppResponse, pWorkError);
+    } else {
+        iStatus = xllm_chat_ex(pSession->pRuntime, &tRequest, pOptions, ppResponse, pWorkError);
+    }
     if ( iStatus == XRT_NET_OK && *ppResponse ) {
-        if ( xllm__session_commit_turn(pSession, pTurn, *ppResponse) == XRT_NET_OK ) {
+        const xllm_message *pExtraMessages = NULL;
+        size_t iExtraMessageCount = 0u;
+
+        if ( tRequest.iMessageCount > iRequestMessageCountBeforeLoop ) {
+            pExtraMessages = tRequest.pMessages + iRequestMessageCountBeforeLoop;
+            iExtraMessageCount = tRequest.iMessageCount - iRequestMessageCountBeforeLoop;
+        }
+        if ( xllm__session_commit_turn(pSession, pTurn, pExtraMessages, iExtraMessageCount, *ppResponse) == XRT_NET_OK ) {
             bShouldAutoCompact = xllm__session_should_auto_compact(pSession);
         }
     }

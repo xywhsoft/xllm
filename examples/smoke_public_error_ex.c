@@ -42,21 +42,19 @@ int main(void)
         return 1;
     }
 
-    if ( xllm_register_openai_compat_adapter(pRuntime) != XRT_NET_OK ) {
-        fprintf(stderr, "register openai-compatible adapter failed\n");
+    if ( xllm_register_ollama_native_adapter(pRuntime) != XRT_NET_OK ) {
+        fprintf(stderr, "register ollama-native adapter failed\n");
         xllm_runtime_destroy(pRuntime);
         return 2;
     }
 
-    tProfile.sId = "openai-public-error";
-    tProfile.sProvider = "openai";
-    tProfile.sAdapter = XLLM_ADAPTER_OPENAI_COMPAT;
-    tProfile.sBaseUrl = "http://127.0.0.1:1/v1";
-    tProfile.tAuth.eKind = XLLM_AUTH_BEARER;
-    tProfile.tAuth.sSecret = "test-key";
-    tProfile.tModels.tText.sModelId = "gpt-mock";
+    tProfile.sId = "ollama-public-error";
+    tProfile.sProvider = "ollama";
+    tProfile.sAdapter = XLLM_ADAPTER_OLLAMA_NATIVE;
+    tProfile.sBaseUrl = "http://127.0.0.1:1";
+    tProfile.tModels.tText.sModelId = "llama3.2";
     tProfile.tModels.tText.tCaps.uFlags = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT;
-    tProfile.tModels.tMultimodal.sModelId = "gpt-mock-mm";
+    tProfile.tModels.tMultimodal.sModelId = "llava";
     tProfile.tModels.tMultimodal.tCaps.uFlags = XLLM_CAP_TEXT_IN | XLLM_CAP_IMAGE_IN | XLLM_CAP_TEXT_OUT;
     if ( xllm_register_profile(pRuntime, &tProfile) != XRT_NET_OK ) {
         fprintf(stderr, "register profile failed\n");
@@ -70,14 +68,14 @@ int main(void)
         xllm_runtime_destroy(pRuntime);
         return 4;
     }
-    if ( xllm_bind_profile(pLlm, "openai-public-error") != XRT_NET_OK ) {
+    if ( xllm_bind_profile(pLlm, "ollama-public-error") != XRT_NET_OK ) {
         fprintf(stderr, "bind profile failed\n");
         xllm_destroy(pLlm);
         xllm_runtime_destroy(pRuntime);
         return 5;
     }
 
-    tSessionOptions.sProfileId = "openai-public-error";
+    tSessionOptions.sProfileId = "ollama-public-error";
     if ( xllm_session_create(pRuntime, &tSessionOptions, &pSession) != XRT_NET_OK || !pSession ) {
         fprintf(stderr, "create session failed\n");
         xllm_destroy(pLlm);

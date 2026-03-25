@@ -1048,6 +1048,8 @@ XLLM_API int xllm_session_create(
 XLLM_API void xllm_session_destroy(xllm_session *pSession);
 XLLM_API int xllm_session_set_system_prompt(xllm_session *pSession, const char *sText);
 XLLM_API int xllm_session_clear_history(xllm_session *pSession);
+XLLM_API int xllm_session_set_tool_executor(xllm_session *pSession, const xllm_tool_executor *pExecutor);
+XLLM_API int xllm_session_set_tool_executor_async(xllm_session *pSession, const xllm_tool_executor_async *pExecutor);
 
 XLLM_API int xllm_session_compact(
     xllm_session *pSession,

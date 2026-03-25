@@ -1059,6 +1059,8 @@ XLLM_API int xllm_session_create(
 XLLM_API void xllm_session_destroy(xllm_session *pSession);
 XLLM_API int xllm_session_set_system_prompt(xllm_session *pSession, const char *sText);
 XLLM_API int xllm_session_clear_history(xllm_session *pSession);
+XLLM_API int xllm_session_set_tool_executor(xllm_session *pSession, const xllm_tool_executor *pExecutor);
+XLLM_API int xllm_session_set_tool_executor_async(xllm_session *pSession, const xllm_tool_executor_async *pExecutor);
 
 XLLM_API int xllm_session_compact(
     xllm_session *pSession,
@@ -1209,6 +1211,10 @@ struct xllm_session {
     uint32 uCommittedTurns;
     uint32 uSummaryTurns;
     xllm_session_options tOptions;
+    bool bHasToolExecutor;
+    xllm_tool_executor tToolExecutor;
+    bool bHasToolExecutorAsync;
+    xllm_tool_executor_async tToolExecutorAsync;
 };
 
 struct xllm_cancel_token {
@@ -5768,6 +5774,39 @@ static int xllm__tool_exec_result_ensure_default_part(xllm_tool_exec_result *pRe
     return XRT_NET_OK;
 }
 
+static int xllm__tool_exec_result_clone(xllm_tool_exec_result *pOut, const xllm_tool_exec_result *pIn)
+{
+    size_t i;
+
+    if ( !pOut || !pIn ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pOut, 0, sizeof(*pOut));
+    pOut->tVendorExtra = pIn->tVendorExtra;
+    xllm__xvalue_addref(pOut->tVendorExtra);
+
+    if ( pIn->iPartCount == 0u || !pIn->pParts ) {
+        return XRT_NET_OK;
+    }
+
+    pOut->pParts = (xllm_content_part *)xrtCalloc(pIn->iPartCount, sizeof(xllm_content_part));
+    if ( !pOut->pParts ) {
+        xllm__tool_exec_result_release(pOut);
+        return XRT_NET_ERROR;
+    }
+
+    pOut->iPartCount = pIn->iPartCount;
+    for ( i = 0; i < pIn->iPartCount; ++i ) {
+        if ( xllm__content_part_clone(&pOut->pParts[i], &pIn->pParts[i]) != XRT_NET_OK ) {
+            xllm__tool_exec_result_release(pOut);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
 static int xllm__tool_call_clone_from_output(
     xllm_tool_call *pOut,
     const xllm_output_tool_call *pIn
@@ -5992,9 +6031,19 @@ static int xllm__tool_loop_append_round_messages(
     return xllm__request_append_owned_messages(pRequest, pOwnedMessages, iToolCount + 1u);
 }
 
-static bool xllm__tool_loop_can_run(const xllm *pLlm)
+static bool xllm__tool_loop_has_sync_executor(const xllm *pLlm)
 {
     return pLlm && pLlm->bHasToolExecutor && pLlm->tToolExecutor.pfnExecute;
+}
+
+static bool xllm__tool_loop_has_async_executor(const xllm *pLlm)
+{
+    return pLlm && pLlm->bHasToolExecutorAsync && pLlm->tToolExecutorAsync.pfnExecute;
+}
+
+static bool xllm__tool_loop_can_run(const xllm *pLlm)
+{
+    return xllm__tool_loop_has_sync_executor(pLlm) || xllm__tool_loop_has_async_executor(pLlm);
 }
 
 static int xllm__tool_loop_execute_sync(
@@ -6008,7 +6057,7 @@ static int xllm__tool_loop_execute_sync(
     xllm_error *pWorkError = pError ? pError : &tLocalError;
     int32 iStatus;
 
-    if ( !pLlm || !pExecRequest || !pExecResult || !xllm__tool_loop_can_run(pLlm) ) {
+    if ( !pLlm || !pExecRequest || !pExecResult || !xllm__tool_loop_has_sync_executor(pLlm) ) {
         if ( pWorkError ) {
             xllm_error_reset(pWorkError);
             xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "tool executor arguments are invalid");
@@ -6036,6 +6085,93 @@ static int xllm__tool_loop_execute_sync(
 
     if ( xllm__tool_exec_result_ensure_default_part(pExecResult) != XRT_NET_OK ) {
         xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "tool executor result normalization failed");
+        xllm__tool_exec_result_release(pExecResult);
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    xllm_error_free(&tLocalError);
+    return XRT_NET_OK;
+}
+
+static int xllm__tool_loop_execute_async_wait(
+    xllm *pLlm,
+    const xllm_tool_exec_request *pExecRequest,
+    xllm_tool_exec_result *pExecResult,
+    xllm_error *pError
+)
+{
+    xllm_error tLocalError;
+    xllm_error *pWorkError = pError ? pError : &tLocalError;
+    xfuture *pFuture;
+    xfuture_result tFutureResult;
+    const xllm_tool_exec_result *pAsyncResult;
+
+    if ( !pLlm || !pExecRequest || !pExecResult || !xllm__tool_loop_has_async_executor(pLlm) ) {
+        if ( pWorkError ) {
+            xllm_error_reset(pWorkError);
+            xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor arguments are invalid");
+        }
+        return XRT_NET_ERROR;
+    }
+
+    xllm_error_init(&tLocalError);
+    xllm_error_reset(pWorkError);
+    memset(pExecResult, 0, sizeof(*pExecResult));
+    memset(&tFutureResult, 0, sizeof(tFutureResult));
+
+    pFuture = pLlm->tToolExecutorAsync.pfnExecute(
+        pLlm->tToolExecutorAsync.pCtx,
+        pExecRequest
+    );
+    if ( !pFuture ) {
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor returned null future");
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    if ( !xFutureWait(pFuture) || !xFutureGetResult(pFuture, &tFutureResult) ) {
+        xFutureRelease(pFuture);
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor future wait failed");
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    if ( tFutureResult.iStatus != XRT_NET_OK ) {
+        xFutureRelease(pFuture);
+        if ( tFutureResult.iFlags & XFUTURE_RESULT_F_CANCELLED ) {
+            xllm__error_set(pWorkError, XLLM_ERROR_CANCELLED, "async tool executor cancelled");
+            xllm_error_free(&tLocalError);
+            return XRT_NET_CANCELLED;
+        }
+        if ( tFutureResult.sError ) {
+            xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, (const char *)tFutureResult.sError);
+        } else {
+            xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor failed");
+        }
+        xllm_error_free(&tLocalError);
+        return tFutureResult.iStatus;
+    }
+
+    pAsyncResult = (const xllm_tool_exec_result *)tFutureResult.pValue;
+    if ( !pAsyncResult ) {
+        xFutureRelease(pFuture);
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor returned null result");
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__tool_exec_result_clone(pExecResult, pAsyncResult) != XRT_NET_OK ) {
+        xFutureRelease(pFuture);
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor result clone failed");
+        xllm_error_free(&tLocalError);
+        return XRT_NET_ERROR;
+    }
+
+    xFutureRelease(pFuture);
+
+    if ( xllm__tool_exec_result_ensure_default_part(pExecResult) != XRT_NET_OK ) {
+        xllm__error_set(pWorkError, XLLM_ERROR_INTERNAL, "async tool executor result normalization failed");
         xllm__tool_exec_result_release(pExecResult);
         xllm_error_free(&tLocalError);
         return XRT_NET_ERROR;
@@ -6212,7 +6348,11 @@ static int xllm__send_with_tool_loop(
             tExecRequest.tContinuation = pToolCall->tContinuation;
             tExecRequest.tVendorExtra = pToolCall->tVendorExtra;
 
-            iExecStatus = xllm__tool_loop_execute_sync(pLlm, &tExecRequest, &pResults[i], pWorkError);
+            if ( xllm__tool_loop_has_sync_executor(pLlm) ) {
+                iExecStatus = xllm__tool_loop_execute_sync(pLlm, &tExecRequest, &pResults[i], pWorkError);
+            } else {
+                iExecStatus = xllm__tool_loop_execute_async_wait(pLlm, &tExecRequest, &pResults[i], pWorkError);
+            }
             xllm__llm_logf(
                 pLlm,
                 iExecStatus == XRT_NET_OK ? XLLM_LOG_DEBUG : XLLM_LOG_WARN,
@@ -7381,6 +7521,8 @@ static bool xllm__session_should_auto_compact(xllm_session *pSession)
 static int xllm__session_commit_turn(
     xllm_session *pSession,
     const xllm_turn_request *pTurn,
+    const xllm_message *pExtraMessages,
+    size_t iExtraMessageCount,
     const xllm_response *pResponse
 )
 {
@@ -7392,6 +7534,8 @@ static int xllm__session_commit_turn(
 
     xllm__session_lock(pSession);
     if ( xllm__session_append_history_array_locked(pSession, pTurn->pMessages, pTurn->iMessageCount) != XRT_NET_OK ||
+         (iExtraMessageCount > 0u &&
+          xllm__session_append_history_array_locked(pSession, pExtraMessages, iExtraMessageCount) != XRT_NET_OK) ||
          xllm__session_commit_response_locked(pSession, pResponse) != XRT_NET_OK ) {
         iStatus = XRT_NET_ERROR;
     } else {
@@ -7936,6 +8080,40 @@ XLLM_API int xllm_session_set_system_prompt(xllm_session *pSession, const char *
     return XRT_NET_OK;
 }
 
+XLLM_API int xllm_session_set_tool_executor(xllm_session *pSession, const xllm_tool_executor *pExecutor)
+{
+    if ( !pSession ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pExecutor ) {
+        pSession->tToolExecutor = *pExecutor;
+        pSession->bHasToolExecutor = true;
+    } else {
+        memset(&pSession->tToolExecutor, 0, sizeof(pSession->tToolExecutor));
+        pSession->bHasToolExecutor = false;
+    }
+
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_session_set_tool_executor_async(xllm_session *pSession, const xllm_tool_executor_async *pExecutor)
+{
+    if ( !pSession ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pExecutor ) {
+        pSession->tToolExecutorAsync = *pExecutor;
+        pSession->bHasToolExecutorAsync = true;
+    } else {
+        memset(&pSession->tToolExecutorAsync, 0, sizeof(pSession->tToolExecutorAsync));
+        pSession->bHasToolExecutorAsync = false;
+    }
+
+    return XRT_NET_OK;
+}
+
 XLLM_API int xllm_session_clear_history(xllm_session *pSession)
 {
     if ( !pSession ) {
@@ -8127,6 +8305,7 @@ XLLM_API int xllm_session_chat_ex(
     xllm_error tLocalError;
     xllm_error *pWorkError = pError ? pError : &tLocalError;
     bool bShouldAutoCompact = false;
+    size_t iRequestMessageCountBeforeLoop = 0u;
     int32 iStatus;
 
     xllm_error_init(&tLocalError);
@@ -8145,9 +8324,30 @@ XLLM_API int xllm_session_chat_ex(
         return iStatus;
     }
 
-    iStatus = xllm_chat_ex(pSession->pRuntime, &tRequest, pOptions, ppResponse, pWorkError);
+    iRequestMessageCountBeforeLoop = tRequest.iMessageCount;
+    if ( (pSession->bHasToolExecutor && pSession->tToolExecutor.pfnExecute) ||
+         (pSession->bHasToolExecutorAsync && pSession->tToolExecutorAsync.pfnExecute) ) {
+        xllm tToolLoopLlm;
+
+        memset(&tToolLoopLlm, 0, sizeof(tToolLoopLlm));
+        tToolLoopLlm.pRuntime = pSession->pRuntime;
+        tToolLoopLlm.bHasToolExecutor = pSession->bHasToolExecutor;
+        tToolLoopLlm.tToolExecutor = pSession->tToolExecutor;
+        tToolLoopLlm.bHasToolExecutorAsync = pSession->bHasToolExecutorAsync;
+        tToolLoopLlm.tToolExecutorAsync = pSession->tToolExecutorAsync;
+        iStatus = xllm__send_with_tool_loop(&tToolLoopLlm, &tRequest, pOptions, ppResponse, pWorkError);
+    } else {
+        iStatus = xllm_chat_ex(pSession->pRuntime, &tRequest, pOptions, ppResponse, pWorkError);
+    }
     if ( iStatus == XRT_NET_OK && *ppResponse ) {
-        if ( xllm__session_commit_turn(pSession, pTurn, *ppResponse) == XRT_NET_OK ) {
+        const xllm_message *pExtraMessages = NULL;
+        size_t iExtraMessageCount = 0u;
+
+        if ( tRequest.iMessageCount > iRequestMessageCountBeforeLoop ) {
+            pExtraMessages = tRequest.pMessages + iRequestMessageCountBeforeLoop;
+            iExtraMessageCount = tRequest.iMessageCount - iRequestMessageCountBeforeLoop;
+        }
+        if ( xllm__session_commit_turn(pSession, pTurn, pExtraMessages, iExtraMessageCount, *ppResponse) == XRT_NET_OK ) {
             bShouldAutoCompact = xllm__session_should_auto_compact(pSession);
         }
     }
@@ -9044,6 +9244,7 @@ typedef struct {
     size_t iOutputCapacity;
     size_t iParsedBytes;
     size_t iMessageOutputIndex;
+    size_t iMessagePartCapacity;
     size_t iThinkingOutputIndex;
     size_t iRefusalOutputIndex;
     size_t *pToolOutputIndices;
@@ -10715,6 +10916,16 @@ static uint32 xllm__json_table_get_u32(xvalue pValue, const char *sKey)
     if ( xvoType(pField) == XVO_DT_INT ) {
         return (uint32)xvoGetInt(pField);
     }
+    if ( xvoType(pField) == XVO_DT_FLOAT ) {
+        double fValue = xvoGetFloat(pField);
+        if ( fValue <= 0.0 ) {
+            return 0u;
+        }
+        if ( fValue >= 4294967295.0 ) {
+            return 4294967295u;
+        }
+        return (uint32)fValue;
+    }
 
     return 0;
 }
@@ -11127,19 +11338,34 @@ static int xllm__openai_append_image_part(
     }
 }
 
+static int xllm__openai_apply_transport(
+    xhttprequest *pHttpRequest,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_call_options *pOptions,
+    xllm_error *pError
+);
+
 static int xllm__openai_append_file_part(
     xllm__json_builder *pBuilder,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_call_options *pOptions,
     const xllm_content_part *pPart,
     xllm_error *pError
 )
 {
     const char *sMimeType;
     const char *sName;
+    xhttprequest tHttpRequest;
+    xhttpresponse *pHttpResponse = NULL;
+    xnet_result iNetStatus = XRT_NET_ERROR;
 
     if ( !pBuilder || !pPart ) {
         return XRT_NET_ERROR;
     }
 
+    memset(&tHttpRequest, 0, sizeof(tHttpRequest));
     sMimeType = pPart->as.tSource.sMimeType ? pPart->as.tSource.sMimeType : "application/octet-stream";
     sName = pPart->as.tSource.sName ? pPart->as.tSource.sName : "upload.bin";
 
@@ -11191,19 +11417,79 @@ static int xllm__openai_append_file_part(
             xrtFree(sBase64);
             return XRT_NET_OK;
         }
-        case XLLM_SOURCE_URL:
-            xllm__error_set(
-                pError,
-                XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
-                "openai-compatible chat file input does not support url sources; use provider file_id or inline bytes"
-            );
-            return XRT_NET_ERROR;
+        case XLLM_SOURCE_URL: {
+            char *sBase64 = NULL;
+
+            if ( !pPart->as.tSource.as.sUrl || !pPart->as.tSource.as.sUrl[0] ) {
+                xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "openai-compatible file url input is empty");
+                return XRT_NET_ERROR;
+            }
+
+            xrtHttpRequestInit(&tHttpRequest);
+            if ( !xrtHttpRequestSetURL(&tHttpRequest, pPart->as.tSource.as.sUrl) ) {
+                xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "failed to set openai-compatible file url request");
+                xrtHttpRequestUnit(&tHttpRequest);
+                return XRT_NET_ERROR;
+            }
+            if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) {
+                xrtHttpRequestUnit(&tHttpRequest);
+                return XRT_NET_ERROR;
+            }
+
+            pHttpResponse = xrtHttpExecuteSync(NULL, &tHttpRequest, &iNetStatus);
+            xrtHttpRequestUnit(&tHttpRequest);
+            if ( !pHttpResponse ) {
+                if ( iNetStatus == XRT_NET_TIMEOUT ) {
+                    xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "openai-compatible file url download timed out");
+                } else {
+                    xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible file url download failed");
+                }
+                return XRT_NET_ERROR;
+            }
+            if ( pHttpResponse->iStatusCode >= 400u ) {
+                if ( pHttpResponse->iStatusCode >= 500u ) {
+                    xllm__error_set(pError, XLLM_ERROR_UPSTREAM_5XX, "openai-compatible file url download returned 5xx");
+                } else {
+                    xllm__error_set(pError, XLLM_ERROR_UPSTREAM_4XX, "openai-compatible file url download returned 4xx");
+                }
+                pError->iHttpStatus = (int)pHttpResponse->iStatusCode;
+                xrtHttpResponseDestroy(pHttpResponse);
+                return XRT_NET_ERROR;
+            }
+            if ( !pHttpResponse->pBody || pHttpResponse->iBodyLen == 0u ) {
+                xllm__error_set(pError, XLLM_ERROR_PARSE, "openai-compatible file url download returned empty body");
+                xrtHttpResponseDestroy(pHttpResponse);
+                return XRT_NET_ERROR;
+            }
+
+            sBase64 = (char *)xrtBase64Encode((ptr)pHttpResponse->pBody, pHttpResponse->iBodyLen, NULL);
+            xrtHttpResponseDestroy(pHttpResponse);
+            pHttpResponse = NULL;
+            if ( !sBase64 ) {
+                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to base64 encode downloaded file bytes");
+                return XRT_NET_ERROR;
+            }
+
+            if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"file\",\"file\":{\"filename\":") ||
+                 !xllm__json_builder_append_escaped(pBuilder, sName) ||
+                 !xllm__json_builder_append_cstr(pBuilder, ",\"mime_type\":") ||
+                 !xllm__json_builder_append_escaped(pBuilder, sMimeType) ||
+                 !xllm__json_builder_append_cstr(pBuilder, ",\"file_data\":") ||
+                 !xllm__json_builder_append_escaped(pBuilder, sBase64) ||
+                 !xllm__json_builder_append_cstr(pBuilder, "}}") ) {
+                xrtFree(sBase64);
+                return XRT_NET_ERROR;
+            }
+
+            xrtFree(sBase64);
+            return XRT_NET_OK;
+        }
         case XLLM_SOURCE_INLINE_TEXT:
         default:
             xllm__error_set(
                 pError,
                 XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
-                "openai-compatible file input only supports provider file_id or inline bytes"
+                "openai-compatible file input only supports provider file_id, url, or inline bytes"
             );
             return XRT_NET_ERROR;
     }
@@ -11211,6 +11497,9 @@ static int xllm__openai_append_file_part(
 
 static int xllm__openai_append_message_content_array(
     xllm__json_builder *pBuilder,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_call_options *pOptions,
     const xllm_message *pMessage,
     xllm_error *pError
 )
@@ -11222,11 +11511,13 @@ static int xllm__openai_append_message_content_array(
         return XRT_NET_ERROR;
     }
 
-    if ( pMessage->eRole != XLLM_ROLE_USER ) {
+    if ( pMessage->eRole != XLLM_ROLE_USER &&
+         pMessage->eRole != XLLM_ROLE_ASSISTANT &&
+         pMessage->eRole != XLLM_ROLE_TOOL ) {
         xllm__error_set(
             pError,
             XLLM_ERROR_UNSUPPORTED_CAPABILITY,
-            "openai-compatible adapter multimodal content currently only supports user messages"
+            "openai-compatible adapter multimodal content currently only supports user, assistant, and tool messages"
         );
         return XRT_NET_ERROR;
     }
@@ -11285,7 +11576,7 @@ static int xllm__openai_append_message_content_array(
                 }
                 break;
             case XLLM_PART_FILE:
-                if ( xllm__openai_append_file_part(pBuilder, pPart, pError) != XRT_NET_OK ) {
+                if ( xllm__openai_append_file_part(pBuilder, pRuntime, pProfile, pOptions, pPart, pError) != XRT_NET_OK ) {
                     return XRT_NET_ERROR;
                 }
                 break;
@@ -11340,7 +11631,14 @@ static int xllm__openai_append_message_tool_calls(xllm__json_builder *pBuilder, 
     return XRT_NET_OK;
 }
 
-static int xllm__openai_append_message(xllm__json_builder *pBuilder, const xllm_message *pMessage, xllm_error *pError)
+static int xllm__openai_append_message(
+    xllm__json_builder *pBuilder,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_call_options *pOptions,
+    const xllm_message *pMessage,
+    xllm_error *pError
+)
 {
     const char *sRole;
     char *sContent = NULL;
@@ -11376,7 +11674,7 @@ static int xllm__openai_append_message(xllm__json_builder *pBuilder, const xllm_
         if ( !xllm__json_builder_append_cstr(pBuilder, ",\"content\":null}") ) goto fail;
     } else if ( bUseContentArray ) {
         if ( !xllm__json_builder_append_cstr(pBuilder, ",\"content\":") ) goto fail;
-        if ( xllm__openai_append_message_content_array(pBuilder, pMessage, pError) != XRT_NET_OK ) goto fail;
+        if ( xllm__openai_append_message_content_array(pBuilder, pRuntime, pProfile, pOptions, pMessage, pError) != XRT_NET_OK ) goto fail;
         if ( !xllm__json_builder_append_char(pBuilder, '}') ) goto fail;
     } else {
         if ( !xllm__json_builder_append_cstr(pBuilder, ",\"content\":") ) goto fail;
@@ -11392,7 +11690,14 @@ fail:
     return XRT_NET_ERROR;
 }
 
-static int xllm__openai_append_context_messages(xllm__json_builder *pBuilder, const xllm_request *pRequest, xllm_error *pError)
+static int xllm__openai_append_context_messages(
+    xllm__json_builder *pBuilder,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_error *pError
+)
 {
     size_t i;
     bool bNeedComma = false;
@@ -11411,7 +11716,13 @@ static int xllm__openai_append_context_messages(xllm__json_builder *pBuilder, co
             if ( bNeedComma && !xllm__json_builder_append_char(pBuilder, ',') ) {
                 return XRT_NET_ERROR;
             }
-            if ( xllm__openai_append_message(pBuilder, &pRequest->pContextBlocks[i].pMessages[j], pError) != XRT_NET_OK ) {
+            if ( xllm__openai_append_message(
+                     pBuilder,
+                     pRuntime,
+                     pProfile,
+                     pOptions,
+                     &pRequest->pContextBlocks[i].pMessages[j],
+                     pError) != XRT_NET_OK ) {
                 return XRT_NET_ERROR;
             }
             bNeedComma = true;
@@ -11422,7 +11733,13 @@ static int xllm__openai_append_context_messages(xllm__json_builder *pBuilder, co
         if ( bNeedComma && !xllm__json_builder_append_char(pBuilder, ',') ) {
             return XRT_NET_ERROR;
         }
-        if ( xllm__openai_append_message(pBuilder, &pRequest->pMessages[i], pError) != XRT_NET_OK ) {
+        if ( xllm__openai_append_message(
+                 pBuilder,
+                 pRuntime,
+                 pProfile,
+                 pOptions,
+                 &pRequest->pMessages[i],
+                 pError) != XRT_NET_OK ) {
             return XRT_NET_ERROR;
         }
         bNeedComma = true;
@@ -11451,9 +11768,29 @@ static int xllm__openai_append_tools(xllm__json_builder *pBuilder, const xllm_re
         const xllm_tool_def *pTool = &pRequest->pTools[i];
         const char *sWireName = pTool->sWireName ? pTool->sWireName : pTool->sToolId;
         char *sSchema = NULL;
+        char *sProviderToolJson = NULL;
 
         if ( i > 0u && !xllm__json_builder_append_char(pBuilder, ',') ) {
             return XRT_NET_ERROR;
+        }
+
+        if ( pTool->eKind == XLLM_TOOL_PROVIDER ) {
+            if ( !pTool->tVendorExtra || xvoType(pTool->tVendorExtra) != XVO_DT_TABLE ) {
+                return XRT_NET_ERROR;
+            }
+
+            sProviderToolJson = (char *)xrtStringifyJSON(pTool->tVendorExtra, 0, NULL);
+            if ( !sProviderToolJson ) {
+                return XRT_NET_ERROR;
+            }
+
+            if ( !xllm__json_builder_append_cstr(pBuilder, sProviderToolJson) ) {
+                xrtFree(sProviderToolJson);
+                return XRT_NET_ERROR;
+            }
+
+            xrtFree(sProviderToolJson);
+            continue;
         }
 
         if ( pTool->tInputSchema && xvoType(pTool->tInputSchema) != XVO_DT_NULL ) {
@@ -12128,13 +12465,93 @@ static void xllm__openai_fill_error_from_http(xllm_error *pError, const xhttpres
 }
 
 
-static int xllm__openai_extract_text_content(xvalue tContent, char **psText, char **psRefusalText)
+static size_t xllm__openai_base64_decoded_size(const char *sBase64)
 {
-    xllm__json_builder tBuilder;
-    size_t i;
+    size_t iLen;
+    size_t iOut;
 
-    if ( psText ) {
-        *psText = NULL;
+    if ( !sBase64 ) {
+        return 0u;
+    }
+
+    iLen = strlen(sBase64);
+    if ( iLen == 0u ) {
+        return 0u;
+    }
+
+    iOut = (iLen / 4u) * 3u;
+    if ( iLen > 0u && sBase64[iLen - 1u] == '=' ) {
+        --iOut;
+    }
+    if ( iLen > 1u && sBase64[iLen - 2u] == '=' ) {
+        --iOut;
+    }
+    return iOut;
+}
+
+static const char *xllm__openai_content_object_text(xvalue tObject, const char *sPrimaryKey, const char *sFallbackKey)
+{
+    const char *sValue = NULL;
+
+    if ( tObject && xvoType(tObject) == XVO_DT_TABLE ) {
+        if ( sPrimaryKey ) {
+            sValue = xllm__json_table_get_text(tObject, sPrimaryKey);
+        }
+        if ( !sValue && sFallbackKey ) {
+            sValue = xllm__json_table_get_text(tObject, sFallbackKey);
+        }
+    }
+
+    return sValue;
+}
+
+static int xllm__openai_message_add_part(
+    xllm_content_part **ppParts,
+    size_t *piPartCount,
+    size_t *piPartCapacity,
+    xllm_content_part *pPart
+)
+{
+    if ( !ppParts || !piPartCount || !piPartCapacity || !pPart ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__append_buffer(
+            (void **)ppParts,
+            sizeof(*pPart),
+            piPartCount,
+            piPartCapacity,
+            pPart
+         ) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(pPart, 0, sizeof(*pPart));
+    return XRT_NET_OK;
+}
+
+static int xllm__openai_parse_message_content(
+    xvalue tContent,
+    xllm_content_part **ppParts,
+    size_t *piPartCount,
+    char **psVisibleText,
+    char **psRefusalText,
+    xllm_error *pError
+)
+{
+    xllm__json_builder tVisibleText;
+    xllm_content_part *pParts = NULL;
+    size_t iPartCount = 0u;
+    size_t iPartCapacity = 0u;
+
+    if ( ppParts ) {
+        *ppParts = NULL;
+    }
+    if ( piPartCount ) {
+        *piPartCount = 0u;
+    }
+    if ( psVisibleText ) {
+        *psVisibleText = NULL;
     }
     if ( psRefusalText ) {
         *psRefusalText = NULL;
@@ -12144,57 +12561,199 @@ static int xllm__openai_extract_text_content(xvalue tContent, char **psText, cha
         return XRT_NET_OK;
     }
 
+    memset(&tVisibleText, 0, sizeof(tVisibleText));
+
     if ( xvoType(tContent) == XVO_DT_TEXT ) {
-        if ( psText ) {
-            *psText = xllm__dup_cstr((const char *)xvoGetText(tContent));
-            return *psText ? XRT_NET_OK : XRT_NET_ERROR;
+        xllm_content_part tPart;
+        const char *sText = (const char *)xvoGetText(tContent);
+
+        memset(&tPart, 0, sizeof(tPart));
+        tPart.eKind = XLLM_PART_TEXT;
+        tPart.as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+        tPart.as.tSource.sMimeType = xllm__dup_cstr("text/plain");
+        tPart.as.tSource.as.sText = xllm__dup_cstr(sText ? sText : "");
+        if ( !tPart.as.tSource.sMimeType || !tPart.as.tSource.as.sText ) {
+            xllm__content_part_free(&tPart);
+            return XRT_NET_ERROR;
         }
-        return XRT_NET_OK;
-    }
-
-    if ( xvoType(tContent) != XVO_DT_ARRAY ) {
-        return XRT_NET_OK;
-    }
-
-    memset(&tBuilder, 0, sizeof(tBuilder));
-
-    for ( i = 0; i < (size_t)xvoArrayItemCount(tContent); ++i ) {
-        xvalue tItem = xvoArrayGetValue(tContent, (uint32)i);
-        const char *sType;
-
-        if ( !tItem || xvoType(tItem) != XVO_DT_TABLE ) {
-            continue;
+        if ( xllm__openai_message_add_part(&pParts, &iPartCount, &iPartCapacity, &tPart) != XRT_NET_OK ) {
+            xllm__content_part_free(&tPart);
+            goto fail;
         }
+        if ( sText && sText[0] && !xllm__json_builder_append_cstr(&tVisibleText, sText) ) {
+            goto fail;
+        }
+    } else if ( xvoType(tContent) == XVO_DT_ARRAY ) {
+        size_t i;
 
-        sType = xllm__json_table_get_text(tItem, "type");
-        if ( sType && (strcmp(sType, "text") == 0 || strcmp(sType, "output_text") == 0) ) {
-            const char *sText = xllm__json_table_get_text(tItem, "text");
-            if ( sText ) {
-                if ( tBuilder.iLen > 0u && !xllm__json_builder_append_char(&tBuilder, '\n') ) {
-                    xllm__json_builder_reset(&tBuilder);
-                    return XRT_NET_ERROR;
+        for ( i = 0; i < (size_t)xvoArrayItemCount(tContent); ++i ) {
+            xvalue tItem = xvoArrayGetValue(tContent, (uint32)i);
+            const char *sType;
+
+            if ( !tItem || xvoType(tItem) != XVO_DT_TABLE ) {
+                continue;
+            }
+
+            sType = xllm__json_table_get_text(tItem, "type");
+            if ( sType && (strcmp(sType, "text") == 0 || strcmp(sType, "output_text") == 0) ) {
+                const char *sText = xllm__json_table_get_text(tItem, "text");
+                xllm_content_part tPart;
+
+                if ( !sText ) {
+                    continue;
                 }
-                if ( !xllm__json_builder_append_cstr(&tBuilder, sText) ) {
-                    xllm__json_builder_reset(&tBuilder);
-                    return XRT_NET_ERROR;
+
+                memset(&tPart, 0, sizeof(tPart));
+                tPart.eKind = XLLM_PART_TEXT;
+                tPart.as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+                tPart.as.tSource.sMimeType = xllm__dup_cstr("text/plain");
+                tPart.as.tSource.as.sText = xllm__dup_cstr(sText);
+                if ( !tPart.as.tSource.sMimeType || !tPart.as.tSource.as.sText ) {
+                    xllm__content_part_free(&tPart);
+                    goto fail;
                 }
-            }
-        } else if ( sType && strcmp(sType, "refusal") == 0 ) {
-            const char *sRefusal = xllm__json_table_get_text(tItem, "refusal");
-            if ( !sRefusal ) {
-                sRefusal = xllm__json_table_get_text(tItem, "text");
-            }
-            if ( sRefusal && psRefusalText && !*psRefusalText ) {
-                *psRefusalText = xllm__dup_cstr(sRefusal);
+                if ( xllm__openai_message_add_part(&pParts, &iPartCount, &iPartCapacity, &tPart) != XRT_NET_OK ) {
+                    xllm__content_part_free(&tPart);
+                    goto fail;
+                }
+                if ( tVisibleText.iLen > 0u && !xllm__json_builder_append_char(&tVisibleText, '\n') ) {
+                    goto fail;
+                }
+                if ( !xllm__json_builder_append_cstr(&tVisibleText, sText) ) {
+                    goto fail;
+                }
+            } else if ( sType && strcmp(sType, "refusal") == 0 ) {
+                const char *sRefusal = xllm__json_table_get_text(tItem, "refusal");
+                if ( !sRefusal ) {
+                    sRefusal = xllm__json_table_get_text(tItem, "text");
+                }
+                if ( sRefusal && psRefusalText && !*psRefusalText ) {
+                    *psRefusalText = xllm__dup_cstr(sRefusal);
+                    if ( !*psRefusalText ) {
+                        goto fail;
+                    }
+                }
+            } else if ( sType && strcmp(sType, "image_url") == 0 ) {
+                xvalue tImage = xllm__json_table_get(tItem, "image_url");
+                const char *sUrl = xllm__openai_content_object_text(tImage, "url", NULL);
+                const char *sMimeType = xllm__openai_content_object_text(tImage, "mime_type", NULL);
+                const char *sName = xllm__openai_content_object_text(tImage, "filename", "name");
+                xllm_content_part tPart;
+
+                if ( !sUrl || !sUrl[0] ) {
+                    continue;
+                }
+
+                memset(&tPart, 0, sizeof(tPart));
+                tPart.eKind = XLLM_PART_IMAGE;
+                tPart.as.tSource.eKind = XLLM_SOURCE_URL;
+                tPart.as.tSource.sMimeType = xllm__dup_cstr(sMimeType);
+                tPart.as.tSource.sName = xllm__dup_cstr(sName);
+                tPart.as.tSource.as.sUrl = xllm__dup_cstr(sUrl);
+                if ( !tPart.as.tSource.as.sUrl ) {
+                    xllm__content_part_free(&tPart);
+                    goto fail;
+                }
+                if ( xllm__openai_message_add_part(&pParts, &iPartCount, &iPartCapacity, &tPart) != XRT_NET_OK ) {
+                    xllm__content_part_free(&tPart);
+                    goto fail;
+                }
+            } else if ( sType && strcmp(sType, "file") == 0 ) {
+                xvalue tFile = xllm__json_table_get(tItem, "file");
+                const char *sFileId = xllm__openai_content_object_text(tFile, "file_id", NULL);
+                const char *sUrl = xllm__openai_content_object_text(tFile, "url", NULL);
+                const char *sFileData = xllm__openai_content_object_text(tFile, "file_data", NULL);
+                const char *sMimeType = xllm__openai_content_object_text(tFile, "mime_type", NULL);
+                const char *sName = xllm__openai_content_object_text(tFile, "filename", "name");
+                xllm_content_part tPart;
+
+                if ( !tFile || xvoType(tFile) != XVO_DT_TABLE ) {
+                    tFile = tItem;
+                    sFileId = xllm__openai_content_object_text(tFile, "file_id", NULL);
+                    sUrl = xllm__openai_content_object_text(tFile, "url", NULL);
+                    sFileData = xllm__openai_content_object_text(tFile, "file_data", NULL);
+                    sMimeType = xllm__openai_content_object_text(tFile, "mime_type", NULL);
+                    sName = xllm__openai_content_object_text(tFile, "filename", "name");
+                }
+
+                memset(&tPart, 0, sizeof(tPart));
+                tPart.eKind = XLLM_PART_FILE;
+                tPart.as.tSource.sMimeType = xllm__dup_cstr(sMimeType);
+                tPart.as.tSource.sName = xllm__dup_cstr(sName);
+
+                if ( sFileId && sFileId[0] ) {
+                    tPart.as.tSource.eKind = XLLM_SOURCE_PROVIDER_FILE_ID;
+                    tPart.as.tSource.as.sFileId = xllm__dup_cstr(sFileId);
+                    if ( !tPart.as.tSource.as.sFileId ) {
+                        xllm__content_part_free(&tPart);
+                        goto fail;
+                    }
+                } else if ( sUrl && sUrl[0] ) {
+                    tPart.as.tSource.eKind = XLLM_SOURCE_URL;
+                    tPart.as.tSource.as.sUrl = xllm__dup_cstr(sUrl);
+                    if ( !tPart.as.tSource.as.sUrl ) {
+                        xllm__content_part_free(&tPart);
+                        goto fail;
+                    }
+                } else if ( sFileData && sFileData[0] ) {
+                    size_t iDecodedSize = xllm__openai_base64_decoded_size(sFileData);
+                    void *pDecoded = xrtBase64Decode((str)sFileData, strlen(sFileData), NULL);
+
+                    if ( !pDecoded ) {
+                        xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to decode openai-compatible file output");
+                        xllm__content_part_free(&tPart);
+                        goto fail;
+                    }
+
+                    tPart.as.tSource.eKind = XLLM_SOURCE_INLINE_BYTES;
+                    tPart.as.tSource.as.tBytes.pData = pDecoded;
+                    tPart.as.tSource.as.tBytes.iSize = iDecodedSize;
+                } else {
+                    xllm__content_part_free(&tPart);
+                    continue;
+                }
+
+                if ( xllm__openai_message_add_part(&pParts, &iPartCount, &iPartCapacity, &tPart) != XRT_NET_OK ) {
+                    xllm__content_part_free(&tPart);
+                    goto fail;
+                }
             }
         }
     }
 
-    if ( psText && tBuilder.iLen > 0u ) {
-        *psText = xllm__json_builder_detach(&tBuilder);
+    if ( psVisibleText && tVisibleText.iLen > 0u ) {
+        *psVisibleText = xllm__json_builder_detach(&tVisibleText);
+        if ( tVisibleText.iLen > 0u && !*psVisibleText ) {
+            goto fail;
+        }
     }
-    xllm__json_builder_reset(&tBuilder);
+    xllm__json_builder_reset(&tVisibleText);
+
+    if ( ppParts ) {
+        *ppParts = pParts;
+        pParts = NULL;
+    }
+    if ( piPartCount ) {
+        *piPartCount = iPartCount;
+    }
     return XRT_NET_OK;
+
+fail:
+    if ( pParts ) {
+        size_t i;
+        for ( i = 0; i < iPartCount; ++i ) {
+            xllm__content_part_free(&pParts[i]);
+        }
+        xrtFree(pParts);
+    }
+    if ( psVisibleText && *psVisibleText ) {
+        xllm__free_cstr(psVisibleText);
+    }
+    if ( psRefusalText && *psRefusalText ) {
+        xllm__free_cstr(psRefusalText);
+    }
+    xllm__json_builder_reset(&tVisibleText);
+    return XRT_NET_ERROR;
 }
 
 static int xllm__openai_apply_terminal_status(
@@ -12259,9 +12818,11 @@ static int xllm__openai_build_response(
     xvalue tToolCalls;
     xvalue tUsage;
     const char *sFinishReason;
-    char *sMessageText = NULL;
+    char *sVisibleText = NULL;
     char *sRefusalText = NULL;
     char *sNormalizedJson = NULL;
+    xllm_content_part *pMessageParts = NULL;
+    size_t iMessagePartCount = 0u;
     size_t iToolCallCount = 0u;
     bool bJsonOutput = false;
     size_t iOutputCount = 0u;
@@ -12303,7 +12864,14 @@ static int xllm__openai_build_response(
         return XRT_NET_ERROR;
     }
 
-    if ( xllm__openai_extract_text_content(xllm__json_table_get(tMessage, "content"), &sMessageText, &sRefusalText) != XRT_NET_OK ) {
+    if ( xllm__openai_parse_message_content(
+            xllm__json_table_get(tMessage, "content"),
+            &pMessageParts,
+            &iMessagePartCount,
+            &sVisibleText,
+            &sRefusalText,
+            pError
+         ) != XRT_NET_OK ) {
         xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible content");
         goto fail;
     }
@@ -12315,11 +12883,11 @@ static int xllm__openai_build_response(
         }
     }
 
-    if ( tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sMessageText && sMessageText[0] ) {
+    if ( tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sVisibleText && sVisibleText[0] ) {
         if ( xllm__openai_parse_structured_output(
                 &tEffectiveParams.tResponseFormat,
                 pOptions,
-                sMessageText,
+                sVisibleText,
                 &tJsonValue,
                 &sNormalizedJson,
                 pError
@@ -12328,8 +12896,8 @@ static int xllm__openai_build_response(
         }
         bJsonOutput = (tJsonValue != NULL);
         if ( bJsonOutput && sNormalizedJson ) {
-            xllm__free_cstr(&sMessageText);
-            sMessageText = sNormalizedJson;
+            xllm__free_cstr(&sVisibleText);
+            sVisibleText = sNormalizedJson;
             sNormalizedJson = NULL;
         }
     }
@@ -12339,7 +12907,7 @@ static int xllm__openai_build_response(
         iToolCallCount = (size_t)xvoArrayItemCount(tToolCalls);
     }
 
-    if ( sMessageText && sMessageText[0] ) {
+    if ( iMessagePartCount > 0u ) {
         ++iOutputCount;
     }
     iOutputCount += iToolCallCount;
@@ -12359,7 +12927,7 @@ static int xllm__openai_build_response(
     pResponse->sModel = xllm__dup_cstr(sModel ? sModel : xllm__openai_select_model(pProfile, pRequest, NULL));
     sFinishReason = xllm__json_table_get_text(tChoice, "finish_reason");
     pResponse->sFinishReason = xllm__dup_cstr(sFinishReason ? sFinishReason : "stop");
-    pResponse->sVisibleText = xllm__dup_cstr((sRefusalText && sRefusalText[0]) ? sRefusalText : sMessageText);
+    pResponse->sVisibleText = xllm__dup_cstr((sRefusalText && sRefusalText[0]) ? sRefusalText : sVisibleText);
 
     if ( iOutputCount > 0u ) {
         pResponse->pOutputs = (xllm_output_item *)xrtCalloc(iOutputCount, sizeof(xllm_output_item));
@@ -12371,26 +12939,58 @@ static int xllm__openai_build_response(
         pResponse->iOutputCount = iOutputCount;
     }
 
-    if ( sMessageText && sMessageText[0] ) {
+    if ( iMessagePartCount > 0u ) {
         xllm_output_item *pOutput = &pResponse->pOutputs[iOutputIndex++];
         pOutput->eKind = XLLM_OUTPUT_MESSAGE;
-        pOutput->as.tMessage.iPartCount = 1u;
-        pOutput->as.tMessage.pParts = (xllm_content_part *)xrtCalloc(1, sizeof(xllm_content_part));
-        if ( !pOutput->as.tMessage.pParts ) {
-            xllm_response_free(pResponse);
-            pResponse = NULL;
-            goto fail;
-        }
+        pOutput->as.tMessage.iPartCount = iMessagePartCount;
+        pOutput->as.tMessage.pParts = pMessageParts;
+        pMessageParts = NULL;
 
         if ( bJsonOutput && tJsonValue ) {
-            pOutput->as.tMessage.pParts[0].eKind = XLLM_PART_JSON;
-            pOutput->as.tMessage.pParts[0].as.tJsonValue = tJsonValue;
-            tJsonValue = NULL;
-        } else {
-            pOutput->as.tMessage.pParts[0].eKind = XLLM_PART_TEXT;
-            pOutput->as.tMessage.pParts[0].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
-            pOutput->as.tMessage.pParts[0].as.tSource.sMimeType = xllm__dup_cstr("text/plain");
-            pOutput->as.tMessage.pParts[0].as.tSource.as.sText = xllm__dup_cstr(sMessageText);
+            size_t iFirstText = (size_t)-1;
+            size_t iRead;
+            size_t iWrite = 0u;
+
+            for ( iRead = 0u; iRead < pOutput->as.tMessage.iPartCount; ++iRead ) {
+                if ( iFirstText == (size_t)-1 &&
+                     pOutput->as.tMessage.pParts[iRead].eKind == XLLM_PART_TEXT &&
+                     pOutput->as.tMessage.pParts[iRead].as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT ) {
+                    iFirstText = iRead;
+                    break;
+                }
+            }
+
+            if ( iFirstText != (size_t)-1 ) {
+                xllm__content_part_free(&pOutput->as.tMessage.pParts[iFirstText]);
+                pOutput->as.tMessage.pParts[iFirstText].eKind = XLLM_PART_JSON;
+                pOutput->as.tMessage.pParts[iFirstText].as.tJsonValue = tJsonValue;
+                tJsonValue = NULL;
+
+                for ( iRead = 0u; iRead < pOutput->as.tMessage.iPartCount; ++iRead ) {
+                    if ( iRead == iFirstText ) {
+                        if ( iWrite != iRead ) {
+                            pOutput->as.tMessage.pParts[iWrite] = pOutput->as.tMessage.pParts[iRead];
+                            memset(&pOutput->as.tMessage.pParts[iRead], 0, sizeof(xllm_content_part));
+                        }
+                        ++iWrite;
+                        continue;
+                    }
+
+                    if ( pOutput->as.tMessage.pParts[iRead].eKind == XLLM_PART_TEXT &&
+                         pOutput->as.tMessage.pParts[iRead].as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT ) {
+                        xllm__content_part_free(&pOutput->as.tMessage.pParts[iRead]);
+                        continue;
+                    }
+
+                    if ( iWrite != iRead ) {
+                        pOutput->as.tMessage.pParts[iWrite] = pOutput->as.tMessage.pParts[iRead];
+                        memset(&pOutput->as.tMessage.pParts[iRead], 0, sizeof(xllm_content_part));
+                    }
+                    ++iWrite;
+                }
+
+                pOutput->as.tMessage.iPartCount = iWrite;
+            }
         }
     }
 
@@ -12444,18 +13044,32 @@ static int xllm__openai_build_response(
     pResponse->tRaw = tRoot;
 
     *ppResponse = pResponse;
-    xllm__free_cstr(&sMessageText);
+    xllm__free_cstr(&sVisibleText);
     xllm__free_cstr(&sRefusalText);
     xllm__free_cstr(&sNormalizedJson);
+    if ( pMessageParts ) {
+        size_t i;
+        for ( i = 0u; i < iMessagePartCount; ++i ) {
+            xllm__content_part_free(&pMessageParts[i]);
+        }
+        xrtFree(pMessageParts);
+    }
     if ( tJsonValue ) {
         xvoUnref(tJsonValue);
     }
     return XRT_NET_OK;
 
 fail:
-    xllm__free_cstr(&sMessageText);
+    xllm__free_cstr(&sVisibleText);
     xllm__free_cstr(&sRefusalText);
     xllm__free_cstr(&sNormalizedJson);
+    if ( pMessageParts ) {
+        size_t i;
+        for ( i = 0u; i < iMessagePartCount; ++i ) {
+            xllm__content_part_free(&pMessageParts[i]);
+        }
+        xrtFree(pMessageParts);
+    }
     xllm__effective_params_reset(&tEffectiveParams);
     if ( tJsonValue ) {
         xvoUnref(tJsonValue);
@@ -12657,20 +13271,6 @@ static int xllm__openai_stream_ensure_message_output(
     }
 
     pOutput = &pCtx->pResponse->pOutputs[pCtx->iMessageOutputIndex];
-    pOutput->as.tMessage.iPartCount = 1u;
-    pOutput->as.tMessage.pParts = (xllm_content_part *)xrtCalloc(1, sizeof(xllm_content_part));
-    if ( !pOutput->as.tMessage.pParts ) {
-        return XRT_NET_ERROR;
-    }
-    pOutput->as.tMessage.pParts[0].eKind = XLLM_PART_TEXT;
-    pOutput->as.tMessage.pParts[0].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
-    pOutput->as.tMessage.pParts[0].as.tSource.sMimeType = xllm__dup_cstr("text/plain");
-    pOutput->as.tMessage.pParts[0].as.tSource.as.sText = xllm__dup_cstr("");
-    if ( !pOutput->as.tMessage.pParts[0].as.tSource.sMimeType ||
-         !pOutput->as.tMessage.pParts[0].as.tSource.as.sText ) {
-        return XRT_NET_ERROR;
-    }
-
     if ( xllm__openai_stream_emit_output_begin(pCtx, pCtx->iMessageOutputIndex, XLLM_OUTPUT_MESSAGE) != XRT_NET_OK ) {
         return XRT_NET_CANCELLED;
     }
@@ -12679,19 +13279,230 @@ static int xllm__openai_stream_ensure_message_output(
     return XRT_NET_OK;
 }
 
-static int xllm__openai_stream_append_text(xllm__openai_stream_context *pCtx, const char *sDelta)
+static int xllm__openai_stream_ensure_message_text_part(
+    xllm__openai_stream_context *pCtx,
+    xllm_output_item **ppOutput,
+    size_t *piPartIndex
+)
 {
     xllm_output_item *pOutput;
-    xllm_event tEvent;
+    size_t i;
+    xllm_content_part tPart;
 
-    if ( !pCtx || !sDelta || !sDelta[0] ) {
-        return XRT_NET_OK;
+    if ( !pCtx || !ppOutput || !piPartIndex ) {
+        return XRT_NET_ERROR;
     }
 
     if ( xllm__openai_stream_ensure_message_output(pCtx, &pOutput) != XRT_NET_OK ) {
         return XRT_NET_ERROR;
     }
-    if ( xllm__append_owned_text((char **)&pOutput->as.tMessage.pParts[0].as.tSource.as.sText, sDelta) != XRT_NET_OK ) {
+
+    for ( i = 0u; i < pOutput->as.tMessage.iPartCount; ++i ) {
+        xllm_content_part *pPart = &pOutput->as.tMessage.pParts[i];
+        if ( pPart->eKind == XLLM_PART_TEXT &&
+             pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT ) {
+            *ppOutput = pOutput;
+            *piPartIndex = i;
+            return XRT_NET_OK;
+        }
+    }
+
+    memset(&tPart, 0, sizeof(tPart));
+    tPart.eKind = XLLM_PART_TEXT;
+    tPart.as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+    tPart.as.tSource.sMimeType = xllm__dup_cstr("text/plain");
+    tPart.as.tSource.as.sText = xllm__dup_cstr("");
+    if ( !tPart.as.tSource.sMimeType || !tPart.as.tSource.as.sText ) {
+        xllm__content_part_free(&tPart);
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__openai_message_add_part(
+            &pOutput->as.tMessage.pParts,
+            &pOutput->as.tMessage.iPartCount,
+            &pCtx->iMessagePartCapacity,
+            &tPart
+         ) != XRT_NET_OK ) {
+        xllm__content_part_free(&tPart);
+        return XRT_NET_ERROR;
+    }
+
+    *ppOutput = pOutput;
+    *piPartIndex = pOutput->as.tMessage.iPartCount - 1u;
+    return XRT_NET_OK;
+}
+
+static int xllm__openai_stream_emit_artifact_part(
+    xllm__openai_stream_context *pCtx,
+    size_t iOutputIndex,
+    size_t iPartIndex,
+    const xllm_content_part *pPart
+)
+{
+    xllm_artifact_info tInfo;
+    xllm_event tEvent;
+    char sArtifactId[64];
+    bool bSinkStarted = false;
+
+    if ( !pCtx || !pPart ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pPart->eKind != XLLM_PART_IMAGE &&
+         pPart->eKind != XLLM_PART_FILE &&
+         pPart->eKind != XLLM_PART_AUDIO &&
+         pPart->eKind != XLLM_PART_VIDEO ) {
+        return XRT_NET_OK;
+    }
+
+    memset(&tInfo, 0, sizeof(tInfo));
+    (void)snprintf(
+        sArtifactId,
+        sizeof(sArtifactId),
+        "output_%u_part_%u",
+        (unsigned)iOutputIndex,
+        (unsigned)iPartIndex
+    );
+    tInfo.sArtifactId = sArtifactId;
+    tInfo.sMimeType = pPart->as.tSource.sMimeType;
+    tInfo.sName = pPart->as.tSource.sName;
+    tInfo.uExpectedSize = (pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_BYTES)
+                              ? (uint64)pPart->as.tSource.as.tBytes.iSize
+                              : 0u;
+    tInfo.uOutputIndex = (uint32)iOutputIndex;
+
+    memset(&tEvent, 0, sizeof(tEvent));
+    tEvent.eType = XLLM_EVENT_ARTIFACT_BEGIN;
+    tEvent.uOutputIndex = (uint32)iOutputIndex;
+    tEvent.as.tArtifactBegin.tInfo = tInfo;
+    if ( xllm__openai_stream_dispatch(pCtx, &tEvent) != XRT_NET_OK ) {
+        return XRT_NET_CANCELLED;
+    }
+
+    if ( pCtx->pOptions && pCtx->pOptions->pArtifactSink && pCtx->pOptions->pArtifactSink->pfnBegin ) {
+        bSinkStarted = pCtx->pOptions->pArtifactSink->pfnBegin(
+            pCtx->pOptions->pArtifactSink->pCtx,
+            &tInfo
+        );
+        if ( !bSinkStarted ) {
+            return XRT_NET_CANCELLED;
+        }
+    }
+
+    if ( pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_BYTES &&
+         pPart->as.tSource.as.tBytes.pData &&
+         pPart->as.tSource.as.tBytes.iSize > 0u ) {
+        memset(&tEvent, 0, sizeof(tEvent));
+        tEvent.eType = XLLM_EVENT_ARTIFACT_CHUNK;
+        tEvent.uOutputIndex = (uint32)iOutputIndex;
+        tEvent.as.tArtifactChunk.sArtifactId = sArtifactId;
+        tEvent.as.tArtifactChunk.pData = pPart->as.tSource.as.tBytes.pData;
+        tEvent.as.tArtifactChunk.iSize = pPart->as.tSource.as.tBytes.iSize;
+        if ( xllm__openai_stream_dispatch(pCtx, &tEvent) != XRT_NET_OK ) {
+            if ( pCtx->pOptions && pCtx->pOptions->pArtifactSink && pCtx->pOptions->pArtifactSink->pfnEnd && bSinkStarted ) {
+                pCtx->pOptions->pArtifactSink->pfnEnd(
+                    pCtx->pOptions->pArtifactSink->pCtx,
+                    sArtifactId,
+                    false
+                );
+            }
+            return XRT_NET_CANCELLED;
+        }
+
+        if ( pCtx->pOptions && pCtx->pOptions->pArtifactSink && pCtx->pOptions->pArtifactSink->pfnWrite ) {
+            if ( !pCtx->pOptions->pArtifactSink->pfnWrite(
+                    pCtx->pOptions->pArtifactSink->pCtx,
+                    sArtifactId,
+                    pPart->as.tSource.as.tBytes.pData,
+                    pPart->as.tSource.as.tBytes.iSize
+                 ) ) {
+                if ( pCtx->pOptions->pArtifactSink->pfnEnd && bSinkStarted ) {
+                    pCtx->pOptions->pArtifactSink->pfnEnd(
+                        pCtx->pOptions->pArtifactSink->pCtx,
+                        sArtifactId,
+                        false
+                    );
+                }
+                return XRT_NET_CANCELLED;
+            }
+        }
+    }
+
+    memset(&tEvent, 0, sizeof(tEvent));
+    tEvent.eType = XLLM_EVENT_ARTIFACT_READY;
+    tEvent.uOutputIndex = (uint32)iOutputIndex;
+    tEvent.as.tArtifactReady.tInfo = tInfo;
+    if ( xllm__openai_stream_dispatch(pCtx, &tEvent) != XRT_NET_OK ) {
+        if ( pCtx->pOptions && pCtx->pOptions->pArtifactSink && pCtx->pOptions->pArtifactSink->pfnEnd && bSinkStarted ) {
+            pCtx->pOptions->pArtifactSink->pfnEnd(
+                pCtx->pOptions->pArtifactSink->pCtx,
+                sArtifactId,
+                false
+            );
+        }
+        return XRT_NET_CANCELLED;
+    }
+
+    if ( pCtx->pOptions && pCtx->pOptions->pArtifactSink && pCtx->pOptions->pArtifactSink->pfnEnd && bSinkStarted ) {
+        if ( !pCtx->pOptions->pArtifactSink->pfnEnd(
+                pCtx->pOptions->pArtifactSink->pCtx,
+                sArtifactId,
+                true
+             ) ) {
+            return XRT_NET_CANCELLED;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__openai_stream_append_message_part(
+    xllm__openai_stream_context *pCtx,
+    xllm_content_part *pPart
+)
+{
+    xllm_output_item *pOutput;
+    size_t iPartIndex;
+
+    if ( !pCtx || !pPart ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__openai_stream_ensure_message_output(pCtx, &pOutput) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__openai_message_add_part(
+            &pOutput->as.tMessage.pParts,
+            &pOutput->as.tMessage.iPartCount,
+            &pCtx->iMessagePartCapacity,
+            pPart
+         ) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    iPartIndex = pOutput->as.tMessage.iPartCount - 1u;
+    return xllm__openai_stream_emit_artifact_part(
+        pCtx,
+        pCtx->iMessageOutputIndex,
+        iPartIndex,
+        &pOutput->as.tMessage.pParts[iPartIndex]
+    );
+}
+
+static int xllm__openai_stream_append_text(xllm__openai_stream_context *pCtx, const char *sDelta)
+{
+    xllm_output_item *pOutput;
+    xllm_event tEvent;
+    size_t iPartIndex;
+
+    if ( !pCtx || !sDelta || !sDelta[0] ) {
+        return XRT_NET_OK;
+    }
+
+    if ( xllm__openai_stream_ensure_message_text_part(pCtx, &pOutput, &iPartIndex) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__append_owned_text((char **)&pOutput->as.tMessage.pParts[iPartIndex].as.tSource.as.sText, sDelta) != XRT_NET_OK ) {
         return XRT_NET_ERROR;
     }
     ++pCtx->uTextDeltaCount;
@@ -13038,13 +13849,23 @@ static int xllm__openai_stream_process_payload(
 
             tDelta = xllm__json_table_get(tChoice, "delta");
             if ( tDelta && xvoType(tDelta) == XVO_DT_TABLE ) {
-                char *sText = NULL;
+                xllm_content_part *pMessageParts = NULL;
+                size_t iMessagePartCount = 0u;
                 char *sRefusal = NULL;
+                char *sVisibleText = NULL;
                 xvalue tToolCalls;
+                size_t j;
 
-                if ( xllm__openai_extract_text_content(xllm__json_table_get(tDelta, "content"), &sText, &sRefusal) != XRT_NET_OK ) {
+                if ( xllm__openai_parse_message_content(
+                        xllm__json_table_get(tDelta, "content"),
+                        &pMessageParts,
+                        &iMessagePartCount,
+                        &sVisibleText,
+                        &sRefusal,
+                        pCtx->pError
+                     ) != XRT_NET_OK ) {
                     xllm__error_set(pCtx->pError, XLLM_ERROR_PARSE, "failed to parse openai-compatible stream delta");
-                    xllm__free_cstr(&sText);
+                    xllm__free_cstr(&sVisibleText);
                     xllm__free_cstr(&sRefusal);
                     xvoUnref(tRoot);
                     return XRT_NET_ERROR;
@@ -13057,25 +13878,59 @@ static int xllm__openai_stream_process_payload(
                     }
                 }
 
-                if ( sText && xllm__openai_stream_append_text(pCtx, sText) != XRT_NET_OK ) {
-                    xllm__free_cstr(&sText);
+                if ( sVisibleText && xllm__openai_stream_append_text(pCtx, sVisibleText) != XRT_NET_OK ) {
+                    xllm__free_cstr(&sVisibleText);
                     xllm__free_cstr(&sRefusal);
+                    if ( pMessageParts ) {
+                        for ( j = 0u; j < iMessagePartCount; ++j ) {
+                            xllm__content_part_free(&pMessageParts[j]);
+                        }
+                        xrtFree(pMessageParts);
+                    }
                     xvoUnref(tRoot);
                     return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
                 }
                 if ( sRefusal && xllm__openai_stream_append_refusal(pCtx, sRefusal) != XRT_NET_OK ) {
-                    xllm__free_cstr(&sText);
+                    xllm__free_cstr(&sVisibleText);
                     xllm__free_cstr(&sRefusal);
+                    if ( pMessageParts ) {
+                        for ( j = 0u; j < iMessagePartCount; ++j ) {
+                            xllm__content_part_free(&pMessageParts[j]);
+                        }
+                        xrtFree(pMessageParts);
+                    }
                     xvoUnref(tRoot);
                     return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
                 }
 
-                xllm__free_cstr(&sText);
+                xllm__free_cstr(&sVisibleText);
                 xllm__free_cstr(&sRefusal);
+
+                for ( j = 0u; j < iMessagePartCount; ++j ) {
+                    if ( pMessageParts[j].eKind == XLLM_PART_TEXT ) {
+                        continue;
+                    }
+                    if ( xllm__openai_stream_append_message_part(pCtx, &pMessageParts[j]) != XRT_NET_OK ) {
+                        size_t k;
+                        if ( pMessageParts ) {
+                            for ( k = 0u; k < iMessagePartCount; ++k ) {
+                                xllm__content_part_free(&pMessageParts[k]);
+                            }
+                            xrtFree(pMessageParts);
+                        }
+                        xvoUnref(tRoot);
+                        return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+                    }
+                }
+                if ( pMessageParts ) {
+                    for ( j = 0u; j < iMessagePartCount; ++j ) {
+                        xllm__content_part_free(&pMessageParts[j]);
+                    }
+                    xrtFree(pMessageParts);
+                }
 
                 tToolCalls = xllm__json_table_get(tDelta, "tool_calls");
                 if ( tToolCalls && xvoType(tToolCalls) == XVO_DT_ARRAY ) {
-                    size_t j;
                     for ( j = 0; j < (size_t)xvoArrayItemCount(tToolCalls); ++j ) {
                         xvalue tToolCall = xvoArrayGetValue(tToolCalls, (uint32)j);
                         xvalue tFunction;
@@ -13253,14 +14108,41 @@ static int xllm__openai_stream_finalize_response(xllm__openai_stream_context *pC
 
     if ( pCtx->iMessageOutputIndex != (size_t)-1 ) {
         xllm_output_item *pOutput = &pCtx->pResponse->pOutputs[pCtx->iMessageOutputIndex];
-        xllm_content_part *pPart = &pOutput->as.tMessage.pParts[0];
-        const char *sText = pPart->as.tSource.as.sText;
+        xllm_content_part *pJsonTargetPart = NULL;
+        xllm__json_builder tVisibleText;
+        const char *sText = NULL;
         char *sNormalizedJson = NULL;
+        size_t i;
+
+        memset(&tVisibleText, 0, sizeof(tVisibleText));
+        for ( i = 0u; i < pOutput->as.tMessage.iPartCount; ++i ) {
+            xllm_content_part *pPart = &pOutput->as.tMessage.pParts[i];
+            if ( pPart->eKind == XLLM_PART_TEXT &&
+                 pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT ) {
+                const char *sPartText = pPart->as.tSource.as.sText;
+                if ( !pJsonTargetPart ) {
+                    pJsonTargetPart = pPart;
+                }
+                if ( sPartText && sPartText[0] ) {
+                    if ( tVisibleText.iLen > 0u && !xllm__json_builder_append_char(&tVisibleText, '\n') ) {
+                        xllm__json_builder_reset(&tVisibleText);
+                        return XRT_NET_ERROR;
+                    }
+                    if ( !xllm__json_builder_append_cstr(&tVisibleText, sPartText) ) {
+                        xllm__json_builder_reset(&tVisibleText);
+                        return XRT_NET_ERROR;
+                    }
+                }
+            }
+        }
+        sText = tVisibleText.pData;
 
         xllm__free_cstr((char **)&pCtx->pResponse->sVisibleText);
-        pCtx->pResponse->sVisibleText = xllm__dup_cstr(sText);
+        pCtx->pResponse->sVisibleText = xllm__json_builder_detach(&tVisibleText);
 
-        if ( pCtx->pResponse->tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sText && sText[0] ) {
+        if ( pCtx->pResponse->tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT &&
+             pJsonTargetPart &&
+             sText && sText[0] ) {
             xvalue tJsonValue = NULL;
             if ( xllm__openai_parse_structured_output(
                     &pCtx->pResponse->tEffectiveParams.tResponseFormat,
@@ -13274,10 +14156,10 @@ static int xllm__openai_stream_finalize_response(xllm__openai_stream_context *pC
                 return XRT_NET_ERROR;
             }
             if ( tJsonValue ) {
-                xllm__content_part_free(pPart);
-                memset(pPart, 0, sizeof(*pPart));
-                pPart->eKind = XLLM_PART_JSON;
-                pPart->as.tJsonValue = tJsonValue;
+                xllm__content_part_free(pJsonTargetPart);
+                memset(pJsonTargetPart, 0, sizeof(*pJsonTargetPart));
+                pJsonTargetPart->eKind = XLLM_PART_JSON;
+                pJsonTargetPart->as.tJsonValue = tJsonValue;
                 if ( sNormalizedJson ) {
                     xllm__free_cstr((char **)&pCtx->pResponse->sVisibleText);
                     pCtx->pResponse->sVisibleText = sNormalizedJson;
@@ -13348,6 +14230,7 @@ static int xllm__openai_stream_finalize_response(xllm__openai_stream_context *pC
 
 static int xllm__openai_build_chat_body(
     xllm__json_builder *pBody,
+    const xllm_runtime *pRuntime,
     const xllm_profile *pProfile,
     const xllm_request *pRequest,
     const xllm_effective_params *pEffectiveParams,
@@ -13365,7 +14248,7 @@ static int xllm__openai_build_chat_body(
     if ( !xllm__json_builder_append_cstr(pBody, "\"model\":") ) return XRT_NET_ERROR;
     if ( !xllm__json_builder_append_escaped(pBody, sModel) ) return XRT_NET_ERROR;
     if ( !xllm__json_builder_append_cstr(pBody, bStream ? ",\"stream\":true," : ",\"stream\":false,") ) return XRT_NET_ERROR;
-    if ( xllm__openai_append_context_messages(pBody, pRequest, pError) != XRT_NET_OK ) return XRT_NET_ERROR;
+    if ( xllm__openai_append_context_messages(pBody, pRuntime, pProfile, pRequest, pOptions, pError) != XRT_NET_OK ) return XRT_NET_ERROR;
 
     if ( pEffectiveParams->tGeneration.tTemperature.bSet ) {
         if ( !xllm__json_builder_append_cstr(pBody, ",\"temperature\":") ) return XRT_NET_ERROR;
@@ -13416,17 +14299,19 @@ static int xllm__openai_emit_synthetic_events(const xllm_response *pResponse, co
     xllm_event tEvent;
     size_t i;
 
-    if ( !pResponse || !pOptions || !pOptions->pfnOnEvent ) {
+    if ( !pResponse || !pOptions ) {
         return XRT_NET_OK;
     }
 
-    memset(&tEvent, 0, sizeof(tEvent));
-    tEvent.eType = XLLM_EVENT_START;
-    tEvent.bSynthetic = true;
-    tEvent.as.tStart.sResponseId = pResponse->sId;
-    tEvent.as.tStart.sModel = pResponse->sModel;
-    if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
-        return XRT_NET_CANCELLED;
+    if ( pOptions->pfnOnEvent ) {
+        memset(&tEvent, 0, sizeof(tEvent));
+        tEvent.eType = XLLM_EVENT_START;
+        tEvent.bSynthetic = true;
+        tEvent.as.tStart.sResponseId = pResponse->sId;
+        tEvent.as.tStart.sModel = pResponse->sModel;
+        if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+            return XRT_NET_CANCELLED;
+        }
     }
 
     for ( i = 0; i < pResponse->iOutputCount; ++i ) {
@@ -13436,13 +14321,15 @@ static int xllm__openai_emit_synthetic_events(const xllm_response *pResponse, co
             return XRT_NET_CANCELLED;
         }
 
-        memset(&tEvent, 0, sizeof(tEvent));
-        tEvent.eType = XLLM_EVENT_OUTPUT_BEGIN;
-        tEvent.bSynthetic = true;
-        tEvent.uOutputIndex = (uint32)i;
-        tEvent.as.tOutputBegin.eKind = pOutput->eKind;
-        if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
-            return XRT_NET_CANCELLED;
+        if ( pOptions->pfnOnEvent ) {
+            memset(&tEvent, 0, sizeof(tEvent));
+            tEvent.eType = XLLM_EVENT_OUTPUT_BEGIN;
+            tEvent.bSynthetic = true;
+            tEvent.uOutputIndex = (uint32)i;
+            tEvent.as.tOutputBegin.eKind = pOutput->eKind;
+            if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+                return XRT_NET_CANCELLED;
+            }
         }
 
         switch ( pOutput->eKind ) {
@@ -13458,8 +14345,112 @@ static int xllm__openai_emit_synthetic_events(const xllm_response *pResponse, co
                             tEvent.bSynthetic = true;
                             tEvent.uOutputIndex = (uint32)i;
                             tEvent.as.tTextDelta.sText = pPart->as.tSource.as.sText;
+                            if ( pOptions->pfnOnEvent &&
+                                 !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+                                return XRT_NET_CANCELLED;
+                            }
+                        } else if ( pPart->eKind == XLLM_PART_IMAGE ||
+                                    pPart->eKind == XLLM_PART_FILE ||
+                                    pPart->eKind == XLLM_PART_AUDIO ||
+                                    pPart->eKind == XLLM_PART_VIDEO ) {
+                            char sArtifactId[64];
+                            xllm_artifact_info tInfo;
+                            bool bSinkStarted = false;
+
+                            memset(&tInfo, 0, sizeof(tInfo));
+                            (void)snprintf(
+                                sArtifactId,
+                                sizeof(sArtifactId),
+                                "output_%u_part_%u",
+                                (unsigned)i,
+                                (unsigned)j
+                            );
+                            tInfo.sArtifactId = sArtifactId;
+                            tInfo.sMimeType = pPart->as.tSource.sMimeType;
+                            tInfo.sName = pPart->as.tSource.sName;
+                            tInfo.uExpectedSize = (pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_BYTES)
+                                                      ? (uint64)pPart->as.tSource.as.tBytes.iSize
+                                                      : 0u;
+                            tInfo.uOutputIndex = (uint32)i;
+
+                            memset(&tEvent, 0, sizeof(tEvent));
+                            tEvent.eType = XLLM_EVENT_ARTIFACT_BEGIN;
+                            tEvent.bSynthetic = true;
+                            tEvent.uOutputIndex = (uint32)i;
+                            tEvent.as.tArtifactBegin.tInfo = tInfo;
                             if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
                                 return XRT_NET_CANCELLED;
+                            }
+
+                            if ( pOptions->pArtifactSink && pOptions->pArtifactSink->pfnBegin ) {
+                                bSinkStarted = pOptions->pArtifactSink->pfnBegin(
+                                    pOptions->pArtifactSink->pCtx,
+                                    &tInfo
+                                );
+                                if ( !bSinkStarted ) {
+                                    return XRT_NET_CANCELLED;
+                                }
+                            }
+
+                            if ( pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_BYTES &&
+                                 pPart->as.tSource.as.tBytes.pData &&
+                                 pPart->as.tSource.as.tBytes.iSize > 0u ) {
+                                memset(&tEvent, 0, sizeof(tEvent));
+                                tEvent.eType = XLLM_EVENT_ARTIFACT_CHUNK;
+                                tEvent.bSynthetic = true;
+                                tEvent.uOutputIndex = (uint32)i;
+                                tEvent.as.tArtifactChunk.sArtifactId = sArtifactId;
+                                tEvent.as.tArtifactChunk.pData = pPart->as.tSource.as.tBytes.pData;
+                                tEvent.as.tArtifactChunk.iSize = pPart->as.tSource.as.tBytes.iSize;
+                                if ( pOptions->pfnOnEvent &&
+                                     !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+                                    return XRT_NET_CANCELLED;
+                                }
+
+                                if ( pOptions->pArtifactSink && pOptions->pArtifactSink->pfnWrite ) {
+                                    if ( !pOptions->pArtifactSink->pfnWrite(
+                                            pOptions->pArtifactSink->pCtx,
+                                            sArtifactId,
+                                            pPart->as.tSource.as.tBytes.pData,
+                                            pPart->as.tSource.as.tBytes.iSize
+                                         ) ) {
+                                        if ( pOptions->pArtifactSink->pfnEnd && bSinkStarted ) {
+                                            pOptions->pArtifactSink->pfnEnd(
+                                                pOptions->pArtifactSink->pCtx,
+                                                sArtifactId,
+                                                false
+                                            );
+                                        }
+                                        return XRT_NET_CANCELLED;
+                                    }
+                                }
+                            }
+
+                            memset(&tEvent, 0, sizeof(tEvent));
+                            tEvent.eType = XLLM_EVENT_ARTIFACT_READY;
+                            tEvent.bSynthetic = true;
+                            tEvent.uOutputIndex = (uint32)i;
+                            tEvent.as.tArtifactReady.tInfo = tInfo;
+                            if ( pOptions->pfnOnEvent &&
+                                 !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+                                if ( pOptions->pArtifactSink && pOptions->pArtifactSink->pfnEnd && bSinkStarted ) {
+                                    pOptions->pArtifactSink->pfnEnd(
+                                        pOptions->pArtifactSink->pCtx,
+                                        sArtifactId,
+                                        false
+                                    );
+                                }
+                                return XRT_NET_CANCELLED;
+                            }
+
+                            if ( pOptions->pArtifactSink && pOptions->pArtifactSink->pfnEnd && bSinkStarted ) {
+                                if ( !pOptions->pArtifactSink->pfnEnd(
+                                        pOptions->pArtifactSink->pCtx,
+                                        sArtifactId,
+                                        true
+                                     ) ) {
+                                    return XRT_NET_CANCELLED;
+                                }
                             }
                         }
                     }
@@ -13471,7 +14462,8 @@ static int xllm__openai_emit_synthetic_events(const xllm_response *pResponse, co
                 tEvent.bSynthetic = true;
                 tEvent.uOutputIndex = (uint32)i;
                 tEvent.as.tToolCallReady.tToolCall = pOutput->as.tToolCall;
-                if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+                if ( pOptions->pfnOnEvent &&
+                     !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
                     return XRT_NET_CANCELLED;
                 }
                 break;
@@ -13481,7 +14473,8 @@ static int xllm__openai_emit_synthetic_events(const xllm_response *pResponse, co
                 tEvent.bSynthetic = true;
                 tEvent.uOutputIndex = (uint32)i;
                 tEvent.as.tRefusal.tRefusal = pOutput->as.tRefusal;
-                if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+                if ( pOptions->pfnOnEvent &&
+                     !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
                     return XRT_NET_CANCELLED;
                 }
                 break;
@@ -13489,28 +14482,34 @@ static int xllm__openai_emit_synthetic_events(const xllm_response *pResponse, co
                 break;
         }
 
+        if ( pOptions->pfnOnEvent ) {
+            memset(&tEvent, 0, sizeof(tEvent));
+            tEvent.eType = XLLM_EVENT_OUTPUT_END;
+            tEvent.bSynthetic = true;
+            tEvent.uOutputIndex = (uint32)i;
+            if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+                return XRT_NET_CANCELLED;
+            }
+        }
+    }
+
+    if ( pOptions->pfnOnEvent ) {
         memset(&tEvent, 0, sizeof(tEvent));
-        tEvent.eType = XLLM_EVENT_OUTPUT_END;
+        tEvent.eType = XLLM_EVENT_USAGE;
         tEvent.bSynthetic = true;
-        tEvent.uOutputIndex = (uint32)i;
+        tEvent.as.tUsage.tUsage = pResponse->tUsage;
         if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
             return XRT_NET_CANCELLED;
         }
     }
 
-    memset(&tEvent, 0, sizeof(tEvent));
-    tEvent.eType = XLLM_EVENT_USAGE;
-    tEvent.bSynthetic = true;
-    tEvent.as.tUsage.tUsage = pResponse->tUsage;
-    if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
-        return XRT_NET_CANCELLED;
-    }
-
-    memset(&tEvent, 0, sizeof(tEvent));
-    tEvent.eType = XLLM_EVENT_END;
-    tEvent.bSynthetic = true;
-    if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
-        return XRT_NET_CANCELLED;
+    if ( pOptions->pfnOnEvent ) {
+        memset(&tEvent, 0, sizeof(tEvent));
+        tEvent.eType = XLLM_EVENT_END;
+        tEvent.bSynthetic = true;
+        if ( !pOptions->pfnOnEvent(&tEvent, pOptions->pUserData) ) {
+            return XRT_NET_CANCELLED;
+        }
     }
 
     return XRT_NET_OK;
@@ -13582,12 +14581,13 @@ static int32 xllm__openai_compat_chat_stream_buffered(
             pOptions ? pOptions->eStreamMode : XLLM_STREAM_PREFER
          ) != XRT_NET_OK ) goto fail;
 
-    if ( xllm__openai_build_chat_body(
-            &tBody,
-            pProfile,
-            pRequest,
-            &tEffectiveParams,
-            pOptions,
+            if ( xllm__openai_build_chat_body(
+                    &tBody,
+                    pRuntime,
+                    pProfile,
+                    pRequest,
+                    &tEffectiveParams,
+                    pOptions,
             sModel,
             true,
             pError
@@ -13993,12 +14993,13 @@ static int32 xllm__openai_compat_chat_stream_live(
         goto fail;
     }
 
-    if ( xllm__openai_build_chat_body(
-            &tBody,
-            pProfile,
-            pRequest,
-            &tEffectiveParams,
-            pOptions,
+        if ( xllm__openai_build_chat_body(
+                &tBody,
+                pRuntime,
+                pProfile,
+                pRequest,
+                &tEffectiveParams,
+                pOptions,
             sModel,
             true,
             pError
@@ -14189,8 +15190,7 @@ retry_execute:
             }
 
             if ( !tDecoder.bBodyComplete ) {
-                if ( iCloseReason == XRT_NET_CLOSED || iCloseReason == XRT_NET_OK ||
-                     (tDecoder.bTreatAsSse && tStream.bDone) ) {
+                if ( iCloseReason == XRT_NET_CLOSED || iCloseReason == XRT_NET_OK ) {
                     break;
                 }
                 xllm__error_set(pError, XLLM_ERROR_NETWORK, "openai-compatible realtime stream closed unexpectedly");
@@ -14198,7 +15198,7 @@ retry_execute:
             }
         }
 
-        if ( tDecoder.bBodyComplete || (tDecoder.bTreatAsSse && tStream.bDone) ) {
+        if ( tDecoder.bBodyComplete ) {
             break;
         }
 
@@ -14554,12 +15554,13 @@ static int32 xllm__openai_compat_chat(
             XLLM_STREAM_OFF
          ) != XRT_NET_OK ) goto fail;
 
-    if ( xllm__openai_build_chat_body(
-            &tBody,
-            pProfile,
-            pRequest,
-            &tEffectiveParams,
-            pOptions,
+        if ( xllm__openai_build_chat_body(
+                &tBody,
+                pRuntime,
+                pProfile,
+                pRequest,
+                &tEffectiveParams,
+                pOptions,
             sModel,
             false,
             pError
@@ -15301,12 +16302,36 @@ static bool xllm__anthropic_message_requires_array_content(const xllm_message *p
     }
 
     return
-        (pMessage->eRole == XLLM_ROLE_USER &&
+        ((pMessage->eRole == XLLM_ROLE_USER || pMessage->eRole == XLLM_ROLE_ASSISTANT) &&
          (xllm__anthropic_message_has_image_parts(pMessage) ||
           xllm__anthropic_message_has_file_parts(pMessage))) ||
         pMessage->eRole == XLLM_ROLE_TOOL ||
         (pMessage->eRole == XLLM_ROLE_ASSISTANT &&
          (pMessage->iToolCallCount > 0u || xllm__anthropic_message_has_thinking_parts(pMessage)));
+}
+
+static bool xllm__anthropic_tool_result_requires_block_array(const xllm_message *pMessage)
+{
+    size_t i;
+
+    if ( !pMessage || !pMessage->pParts || pMessage->iPartCount == 0u ) {
+        return false;
+    }
+
+    for ( i = 0; i < pMessage->iPartCount; ++i ) {
+        switch ( pMessage->pParts[i].eKind ) {
+            case XLLM_PART_TEXT:
+            case XLLM_PART_JSON:
+                break;
+            case XLLM_PART_IMAGE:
+            case XLLM_PART_FILE:
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    return false;
 }
 
 static int xllm__anthropic_append_image_block(
@@ -15492,6 +16517,86 @@ static int xllm__anthropic_append_file_block(
     return XRT_NET_OK;
 }
 
+static int xllm__anthropic_append_tool_result_content_array(
+    xllm__json_builder *pBuilder,
+    const xllm_message *pMessage,
+    xllm_error *pError
+)
+{
+    size_t i;
+
+    if ( !pBuilder || !pMessage ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( !xllm__json_builder_append_char(pBuilder, '[') ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0; i < pMessage->iPartCount; ++i ) {
+        const xllm_content_part *pPart = &pMessage->pParts[i];
+        char *sJson = NULL;
+
+        if ( i > 0u && !xllm__json_builder_append_char(pBuilder, ',') ) {
+            return XRT_NET_ERROR;
+        }
+
+        switch ( pPart->eKind ) {
+            case XLLM_PART_TEXT:
+                if ( pPart->as.tSource.eKind != XLLM_SOURCE_INLINE_TEXT ) {
+                    xllm__error_set(
+                        pError,
+                        XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
+                        "anthropic-native tool result text content must be inline text"
+                    );
+                    return XRT_NET_ERROR;
+                }
+                if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"text\",\"text\":") ||
+                     !xllm__json_builder_append_escaped(
+                        pBuilder,
+                        pPart->as.tSource.as.sText ? pPart->as.tSource.as.sText : ""
+                     ) ||
+                     !xllm__json_builder_append_char(pBuilder, '}') ) {
+                    return XRT_NET_ERROR;
+                }
+                break;
+            case XLLM_PART_JSON:
+                sJson = (char *)xrtStringifyJSON(pPart->as.tJsonValue, 0, NULL);
+                if ( !sJson ) {
+                    xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to stringify anthropic-native tool result json part");
+                    return XRT_NET_ERROR;
+                }
+                if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"text\",\"text\":") ||
+                     !xllm__json_builder_append_escaped(pBuilder, sJson) ||
+                     !xllm__json_builder_append_char(pBuilder, '}') ) {
+                    xrtFree(sJson);
+                    return XRT_NET_ERROR;
+                }
+                xrtFree(sJson);
+                break;
+            case XLLM_PART_IMAGE:
+                if ( xllm__anthropic_append_image_block(pBuilder, pPart, pError) != XRT_NET_OK ) {
+                    return XRT_NET_ERROR;
+                }
+                break;
+            case XLLM_PART_FILE:
+                if ( xllm__anthropic_append_file_block(pBuilder, pPart, pError) != XRT_NET_OK ) {
+                    return XRT_NET_ERROR;
+                }
+                break;
+            default:
+                xllm__error_set(
+                    pError,
+                    XLLM_ERROR_UNSUPPORTED_CAPABILITY,
+                    "anthropic-native tool result currently only supports text, json, image, and file parts"
+                );
+                return XRT_NET_ERROR;
+        }
+    }
+
+    return xllm__json_builder_append_char(pBuilder, ']') ? XRT_NET_OK : XRT_NET_ERROR;
+}
+
 static int xllm__anthropic_append_message_blocks(
     xllm__json_builder *pBuilder,
     const xllm_message *pMessage,
@@ -15511,29 +16616,31 @@ static int xllm__anthropic_append_message_blocks(
     }
 
     if ( pMessage->eRole == XLLM_ROLE_TOOL ) {
-        if ( xllm__anthropic_message_to_text(pMessage, &sToolText, pError) != XRT_NET_OK ) {
-            return XRT_NET_ERROR;
-        }
         if ( !pMessage->sToolCallId || !pMessage->sToolCallId[0] ) {
             xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "anthropic-native tool result message missing tool_call_id");
-            xllm__free_cstr(&sToolText);
             return XRT_NET_ERROR;
         }
         if ( !xllm__json_builder_append_cstr(pBuilder, "{\"type\":\"tool_result\",\"tool_use_id\":") ) {
-            xllm__free_cstr(&sToolText);
             return XRT_NET_ERROR;
         }
         if ( !xllm__json_builder_append_escaped(pBuilder, pMessage->sToolCallId) ) {
-            xllm__free_cstr(&sToolText);
             return XRT_NET_ERROR;
         }
         if ( !xllm__json_builder_append_cstr(pBuilder, ",\"content\":") ) {
-            xllm__free_cstr(&sToolText);
             return XRT_NET_ERROR;
         }
-        if ( !xllm__json_builder_append_escaped(pBuilder, sToolText ? sToolText : "") ) {
-            xllm__free_cstr(&sToolText);
-            return XRT_NET_ERROR;
+        if ( xllm__anthropic_tool_result_requires_block_array(pMessage) ) {
+            if ( xllm__anthropic_append_tool_result_content_array(pBuilder, pMessage, pError) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        } else {
+            if ( xllm__anthropic_message_to_text(pMessage, &sToolText, pError) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            if ( !xllm__json_builder_append_escaped(pBuilder, sToolText ? sToolText : "") ) {
+                xllm__free_cstr(&sToolText);
+                return XRT_NET_ERROR;
+            }
         }
         if ( !xllm__json_builder_append_char(pBuilder, '}') ) {
             xllm__free_cstr(&sToolText);
@@ -15606,11 +16713,12 @@ static int xllm__anthropic_append_message_blocks(
                     xrtFree(sJson);
                     break;
                 case XLLM_PART_IMAGE:
-                    if ( pMessage->eRole != XLLM_ROLE_USER ) {
+                    if ( pMessage->eRole != XLLM_ROLE_USER &&
+                         pMessage->eRole != XLLM_ROLE_ASSISTANT ) {
                         xllm__error_set(
                             pError,
                             XLLM_ERROR_UNSUPPORTED_CAPABILITY,
-                            "anthropic-native multimodal input currently only supports user image messages"
+                            "anthropic-native multimodal input currently only supports user and assistant image messages"
                         );
                         return XRT_NET_ERROR;
                     }
@@ -15619,11 +16727,12 @@ static int xllm__anthropic_append_message_blocks(
                     }
                     break;
                 case XLLM_PART_FILE:
-                    if ( pMessage->eRole != XLLM_ROLE_USER ) {
+                    if ( pMessage->eRole != XLLM_ROLE_USER &&
+                         pMessage->eRole != XLLM_ROLE_ASSISTANT ) {
                         xllm__error_set(
                             pError,
                             XLLM_ERROR_UNSUPPORTED_CAPABILITY,
-                            "anthropic-native multimodal input currently only supports user document messages"
+                            "anthropic-native multimodal input currently only supports user and assistant document messages"
                         );
                         return XRT_NET_ERROR;
                     }
@@ -16339,19 +17448,31 @@ static void xllm__anthropic_fill_error_from_http(xllm_error *pError, const xhttp
     }
 }
 
-static int xllm__anthropic_extract_content(
+static int xllm__anthropic_parse_content(
     xvalue tContent,
-    char **psText,
+    xllm_content_part **ppParts,
+    size_t *piPartCount,
+    char **psVisibleText,
     char **psThinking,
-    size_t *piToolUseCount
+    size_t *piToolUseCount,
+    xllm_error *pError
 )
 {
-    xllm__json_builder tText;
+    xllm__json_builder tVisibleText;
     xllm__json_builder tThinking;
+    xllm_content_part *pParts = NULL;
+    size_t iPartCount = 0u;
+    size_t iPartCapacity = 0u;
     size_t i;
 
-    if ( psText ) {
-        *psText = NULL;
+    if ( ppParts ) {
+        *ppParts = NULL;
+    }
+    if ( piPartCount ) {
+        *piPartCount = 0u;
+    }
+    if ( psVisibleText ) {
+        *psVisibleText = NULL;
     }
     if ( psThinking ) {
         *psThinking = NULL;
@@ -16363,7 +17484,7 @@ static int xllm__anthropic_extract_content(
         return XRT_NET_OK;
     }
 
-    memset(&tText, 0, sizeof(tText));
+    memset(&tVisibleText, 0, sizeof(tVisibleText));
     memset(&tThinking, 0, sizeof(tThinking));
 
     for ( i = 0; i < (size_t)xvoArrayItemCount(tContent); ++i ) {
@@ -16377,9 +17498,30 @@ static int xllm__anthropic_extract_content(
         sType = xllm__json_table_get_text(tItem, "type");
         if ( sType && strcmp(sType, "text") == 0 ) {
             const char *sText = xllm__json_table_get_text(tItem, "text");
-            if ( sText && sText[0] ) {
-                if ( tText.iLen > 0u && !xllm__json_builder_append_char(&tText, '\n') ) goto fail;
-                if ( !xllm__json_builder_append_cstr(&tText, sText) ) goto fail;
+            xllm_content_part tPart;
+
+            if ( !sText ) {
+                continue;
+            }
+
+            memset(&tPart, 0, sizeof(tPart));
+            tPart.eKind = XLLM_PART_TEXT;
+            tPart.as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+            tPart.as.tSource.sMimeType = xllm__dup_cstr("text/plain");
+            tPart.as.tSource.as.sText = xllm__dup_cstr(sText);
+            if ( !tPart.as.tSource.sMimeType || !tPart.as.tSource.as.sText ) {
+                xllm__content_part_free(&tPart);
+                goto fail;
+            }
+            if ( xllm__openai_message_add_part(&pParts, &iPartCount, &iPartCapacity, &tPart) != XRT_NET_OK ) {
+                xllm__content_part_free(&tPart);
+                goto fail;
+            }
+            if ( tVisibleText.iLen > 0u && !xllm__json_builder_append_char(&tVisibleText, '\n') ) {
+                goto fail;
+            }
+            if ( !xllm__json_builder_append_cstr(&tVisibleText, sText) ) {
+                goto fail;
             }
         } else if ( sType && strcmp(sType, "thinking") == 0 ) {
             const char *sThinking = xllm__json_table_get_text(tItem, "thinking");
@@ -16394,32 +17536,114 @@ static int xllm__anthropic_extract_content(
             if ( piToolUseCount ) {
                 ++(*piToolUseCount);
             }
+        } else if ( sType && (strcmp(sType, "image") == 0 || strcmp(sType, "document") == 0) ) {
+            xvalue tSource = xllm__json_table_get(tItem, "source");
+            const char *sSourceType = xllm__json_table_get_text(tSource, "type");
+            const char *sMimeType = xllm__json_table_get_text(tSource, "media_type");
+            const char *sName = xllm__json_table_get_text(tItem, "name");
+            xllm_content_part tPart;
+
+            memset(&tPart, 0, sizeof(tPart));
+            tPart.eKind = (strcmp(sType, "image") == 0) ? XLLM_PART_IMAGE : XLLM_PART_FILE;
+            tPart.as.tSource.sMimeType = xllm__dup_cstr(sMimeType);
+            tPart.as.tSource.sName = xllm__dup_cstr(sName);
+
+            if ( sSourceType && strcmp(sSourceType, "url") == 0 ) {
+                const char *sUrl = xllm__json_table_get_text(tSource, "url");
+                if ( !sUrl || !sUrl[0] ) {
+                    xllm__content_part_free(&tPart);
+                    continue;
+                }
+                tPart.as.tSource.eKind = XLLM_SOURCE_URL;
+                tPart.as.tSource.as.sUrl = xllm__dup_cstr(sUrl);
+                if ( !tPart.as.tSource.as.sUrl ) {
+                    xllm__content_part_free(&tPart);
+                    goto fail;
+                }
+            } else if ( sSourceType && strcmp(sSourceType, "file") == 0 ) {
+                const char *sFileId = xllm__json_table_get_text(tSource, "file_id");
+                if ( !sFileId || !sFileId[0] ) {
+                    xllm__content_part_free(&tPart);
+                    continue;
+                }
+                tPart.as.tSource.eKind = XLLM_SOURCE_PROVIDER_FILE_ID;
+                tPart.as.tSource.as.sFileId = xllm__dup_cstr(sFileId);
+                if ( !tPart.as.tSource.as.sFileId ) {
+                    xllm__content_part_free(&tPart);
+                    goto fail;
+                }
+            } else if ( sSourceType && strcmp(sSourceType, "base64") == 0 ) {
+                const char *sData = xllm__json_table_get_text(tSource, "data");
+                size_t iDecodedSize;
+                void *pDecoded;
+
+                if ( !sData || !sData[0] ) {
+                    xllm__content_part_free(&tPart);
+                    continue;
+                }
+
+                iDecodedSize = xllm__openai_base64_decoded_size(sData);
+                pDecoded = xrtBase64Decode((str)sData, strlen(sData), NULL);
+                if ( !pDecoded ) {
+                    xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to decode anthropic-native artifact block");
+                    xllm__content_part_free(&tPart);
+                    goto fail;
+                }
+
+                tPart.as.tSource.eKind = XLLM_SOURCE_INLINE_BYTES;
+                tPart.as.tSource.as.tBytes.pData = pDecoded;
+                tPart.as.tSource.as.tBytes.iSize = iDecodedSize;
+            } else {
+                xllm__content_part_free(&tPart);
+                continue;
+            }
+
+            if ( xllm__openai_message_add_part(&pParts, &iPartCount, &iPartCapacity, &tPart) != XRT_NET_OK ) {
+                xllm__content_part_free(&tPart);
+                goto fail;
+            }
         }
     }
 
-    if ( psText && tText.iLen > 0u ) {
-        *psText = xllm__json_builder_detach(&tText);
-        if ( tText.iLen > 0u && !*psText ) goto fail;
+    if ( psVisibleText && tVisibleText.iLen > 0u ) {
+        *psVisibleText = xllm__json_builder_detach(&tVisibleText);
+        if ( tVisibleText.iLen > 0u && !*psVisibleText ) goto fail;
     }
     if ( psThinking && tThinking.iLen > 0u ) {
         *psThinking = xllm__json_builder_detach(&tThinking);
         if ( tThinking.iLen > 0u && !*psThinking ) goto fail;
     }
 
-    xllm__json_builder_reset(&tText);
+    xllm__json_builder_reset(&tVisibleText);
     xllm__json_builder_reset(&tThinking);
+
+    if ( ppParts ) {
+        *ppParts = pParts;
+        pParts = NULL;
+    }
+    if ( piPartCount ) {
+        *piPartCount = iPartCount;
+    }
+
     return XRT_NET_OK;
 
 fail:
-    if ( psText && *psText ) {
-        xrtFree(*psText);
-        *psText = NULL;
+    if ( pParts ) {
+        size_t j;
+        for ( j = 0u; j < iPartCount; ++j ) {
+            xllm__content_part_free(&pParts[j]);
+        }
+        xrtFree(pParts);
+    }
+    if ( psVisibleText && *psVisibleText ) {
+        xrtFree(*psVisibleText);
+        *psVisibleText = NULL;
     }
     if ( psThinking && *psThinking ) {
         xrtFree(*psThinking);
         *psThinking = NULL;
     }
-    xllm__json_builder_reset(&tText);
+    xllm__json_builder_reset(&tVisibleText);
     xllm__json_builder_reset(&tThinking);
     return XRT_NET_ERROR;
 }
@@ -16439,7 +17663,9 @@ static int xllm__anthropic_build_response(
     xvalue tUsage;
     const char *sStopReason;
     const char *sModel;
-    char *sMessageText = NULL;
+    xllm_content_part *pMessageParts = NULL;
+    size_t iMessagePartCount = 0u;
+    char *sVisibleText = NULL;
     char *sThinkingText = NULL;
     char *sThinkingSignature = NULL;
     char *sNormalizedJson = NULL;
@@ -16462,7 +17688,15 @@ static int xllm__anthropic_build_response(
     }
 
     tContent = xllm__json_table_get(tRoot, "content");
-    if ( xllm__anthropic_extract_content(tContent, &sMessageText, &sThinkingText, &iToolUseCount) != XRT_NET_OK ) {
+    if ( xllm__anthropic_parse_content(
+            tContent,
+            &pMessageParts,
+            &iMessagePartCount,
+            &sVisibleText,
+            &sThinkingText,
+            &iToolUseCount,
+            pError
+         ) != XRT_NET_OK ) {
         xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to parse anthropic-native content");
         goto fail;
     }
@@ -16473,18 +17707,21 @@ static int xllm__anthropic_build_response(
         sStopReason = "end_turn";
     }
 
-    if ( strcmp(sStopReason, "refusal") == 0 && sMessageText && sMessageText[0] ) {
-        sRefusalText = xllm__dup_cstr(sMessageText);
+    if ( strcmp(sStopReason, "refusal") == 0 && sVisibleText && sVisibleText[0] ) {
+        sRefusalText = xllm__dup_cstr(sVisibleText);
         if ( !sRefusalText ) {
             goto fail;
         }
     }
 
-    if ( !sRefusalText && tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sMessageText && sMessageText[0] ) {
+    if ( !sRefusalText &&
+         tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT &&
+         sVisibleText &&
+         sVisibleText[0] ) {
         if ( xllm__openai_parse_structured_output(
                 &tEffectiveParams.tResponseFormat,
                 pOptions,
-                sMessageText,
+                sVisibleText,
                 &tJsonValue,
                 &sNormalizedJson,
                 pError
@@ -16493,8 +17730,8 @@ static int xllm__anthropic_build_response(
         }
         bJsonOutput = (tJsonValue != NULL);
         if ( bJsonOutput && sNormalizedJson ) {
-            xllm__free_cstr(&sMessageText);
-            sMessageText = sNormalizedJson;
+            xllm__free_cstr(&sVisibleText);
+            sVisibleText = sNormalizedJson;
             sNormalizedJson = NULL;
         }
     }
@@ -16504,7 +17741,7 @@ static int xllm__anthropic_build_response(
     }
     if ( sRefusalText && sRefusalText[0] ) {
         ++iOutputCount;
-    } else if ( sMessageText && sMessageText[0] ) {
+    } else if ( iMessagePartCount > 0u ) {
         ++iOutputCount;
     }
     iOutputCount += iToolUseCount;
@@ -16520,7 +17757,7 @@ static int xllm__anthropic_build_response(
     sModel = xllm__json_table_get_text(tRoot, "model");
     pResponse->sModel = xllm__dup_cstr(sModel ? sModel : xllm__openai_select_model(pProfile, pRequest, NULL));
     pResponse->sFinishReason = xllm__dup_cstr(sStopReason);
-    pResponse->sVisibleText = xllm__dup_cstr(sRefusalText ? sRefusalText : sMessageText);
+    pResponse->sVisibleText = xllm__dup_cstr(sRefusalText ? sRefusalText : sVisibleText);
 
     if ( iOutputCount > 0u ) {
         pResponse->pOutputs = (xllm_output_item *)xrtCalloc(iOutputCount, sizeof(xllm_output_item));
@@ -16547,24 +17784,59 @@ static int xllm__anthropic_build_response(
         pOutput->as.tRefusal.sText = xllm__dup_cstr(sRefusalText);
         pResponse->tRefusal.sText = xllm__dup_cstr(sRefusalText);
         pResponse->eStatus = XLLM_STATUS_REFUSED;
-    } else if ( sMessageText && sMessageText[0] ) {
+    } else if ( iMessagePartCount > 0u ) {
         xllm_output_item *pOutput = &pResponse->pOutputs[iOutputIndex++];
         pOutput->eKind = XLLM_OUTPUT_MESSAGE;
-        pOutput->as.tMessage.iPartCount = 1u;
-        pOutput->as.tMessage.pParts = (xllm_content_part *)xrtCalloc(1, sizeof(xllm_content_part));
-        if ( !pOutput->as.tMessage.pParts ) {
-            goto fail;
-        }
+        pOutput->as.tMessage.iPartCount = iMessagePartCount;
+        pOutput->as.tMessage.pParts = pMessageParts;
+        pMessageParts = NULL;
+        iMessagePartCount = 0u;
 
         if ( bJsonOutput && tJsonValue ) {
-            pOutput->as.tMessage.pParts[0].eKind = XLLM_PART_JSON;
-            pOutput->as.tMessage.pParts[0].as.tJsonValue = tJsonValue;
-            tJsonValue = NULL;
-        } else {
-            pOutput->as.tMessage.pParts[0].eKind = XLLM_PART_TEXT;
-            pOutput->as.tMessage.pParts[0].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
-            pOutput->as.tMessage.pParts[0].as.tSource.sMimeType = xllm__dup_cstr("text/plain");
-            pOutput->as.tMessage.pParts[0].as.tSource.as.sText = xllm__dup_cstr(sMessageText);
+            size_t iFirstText = (size_t)-1;
+            size_t iRead;
+            size_t iWrite = 0u;
+
+            for ( iRead = 0u; iRead < pOutput->as.tMessage.iPartCount; ++iRead ) {
+                if ( iFirstText == (size_t)-1 &&
+                     pOutput->as.tMessage.pParts[iRead].eKind == XLLM_PART_TEXT &&
+                     pOutput->as.tMessage.pParts[iRead].as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT ) {
+                    iFirstText = iRead;
+                    break;
+                }
+            }
+
+            if ( iFirstText != (size_t)-1 ) {
+                xllm__content_part_free(&pOutput->as.tMessage.pParts[iFirstText]);
+                pOutput->as.tMessage.pParts[iFirstText].eKind = XLLM_PART_JSON;
+                pOutput->as.tMessage.pParts[iFirstText].as.tJsonValue = tJsonValue;
+                tJsonValue = NULL;
+
+                for ( iRead = 0u; iRead < pOutput->as.tMessage.iPartCount; ++iRead ) {
+                    if ( iRead == iFirstText ) {
+                        if ( iWrite != iRead ) {
+                            pOutput->as.tMessage.pParts[iWrite] = pOutput->as.tMessage.pParts[iRead];
+                            memset(&pOutput->as.tMessage.pParts[iRead], 0, sizeof(xllm_content_part));
+                        }
+                        ++iWrite;
+                        continue;
+                    }
+
+                    if ( pOutput->as.tMessage.pParts[iRead].eKind == XLLM_PART_TEXT &&
+                         pOutput->as.tMessage.pParts[iRead].as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT ) {
+                        xllm__content_part_free(&pOutput->as.tMessage.pParts[iRead]);
+                        continue;
+                    }
+
+                    if ( iWrite != iRead ) {
+                        pOutput->as.tMessage.pParts[iWrite] = pOutput->as.tMessage.pParts[iRead];
+                        memset(&pOutput->as.tMessage.pParts[iRead], 0, sizeof(xllm_content_part));
+                    }
+                    ++iWrite;
+                }
+
+                pOutput->as.tMessage.iPartCount = iWrite;
+            }
         }
     }
 
@@ -16630,7 +17902,7 @@ static int xllm__anthropic_build_response(
     pResponse->tRaw = tRoot;
 
     *ppResponse = pResponse;
-    xllm__free_cstr(&sMessageText);
+    xllm__free_cstr(&sVisibleText);
     xllm__free_cstr(&sThinkingText);
     xllm__free_cstr(&sThinkingSignature);
     xllm__free_cstr(&sNormalizedJson);
@@ -16641,7 +17913,14 @@ static int xllm__anthropic_build_response(
     return XRT_NET_OK;
 
 fail:
-    xllm__free_cstr(&sMessageText);
+    if ( pMessageParts ) {
+        size_t j;
+        for ( j = 0u; j < iMessagePartCount; ++j ) {
+            xllm__content_part_free(&pMessageParts[j]);
+        }
+        xrtFree(pMessageParts);
+    }
+    xllm__free_cstr(&sVisibleText);
     xllm__free_cstr(&sThinkingText);
     xllm__free_cstr(&sThinkingSignature);
     xllm__free_cstr(&sNormalizedJson);
@@ -16889,6 +18168,80 @@ static int xllm__anthropic_stream_process_payload(
                     return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
                 }
                 xrtFree(sArguments);
+            } else if ( sBlockType && (strcmp(sBlockType, "image") == 0 || strcmp(sBlockType, "document") == 0) ) {
+                xvalue tSource = xllm__json_table_get(tBlock, "source");
+                const char *sSourceType = xllm__json_table_get_text(tSource, "type");
+                const char *sMimeType = xllm__json_table_get_text(tSource, "media_type");
+                const char *sName = xllm__json_table_get_text(tBlock, "name");
+                bool bHavePart = false;
+                xllm_content_part tPart;
+
+                memset(&tPart, 0, sizeof(tPart));
+                tPart.eKind = (strcmp(sBlockType, "image") == 0) ? XLLM_PART_IMAGE : XLLM_PART_FILE;
+                tPart.as.tSource.sMimeType = xllm__dup_cstr(sMimeType);
+                tPart.as.tSource.sName = xllm__dup_cstr(sName);
+
+                if ( sSourceType && strcmp(sSourceType, "url") == 0 ) {
+                    const char *sUrl = xllm__json_table_get_text(tSource, "url");
+                    if ( !sUrl || !sUrl[0] ) {
+                        xllm__content_part_free(&tPart);
+                    } else {
+                        tPart.as.tSource.eKind = XLLM_SOURCE_URL;
+                        tPart.as.tSource.as.sUrl = xllm__dup_cstr(sUrl);
+                        if ( !tPart.as.tSource.as.sUrl ) {
+                            xllm__content_part_free(&tPart);
+                            xvoUnref(tRoot);
+                            return XRT_NET_ERROR;
+                        }
+                        bHavePart = true;
+                    }
+                } else if ( sSourceType && strcmp(sSourceType, "file") == 0 ) {
+                    const char *sFileId = xllm__json_table_get_text(tSource, "file_id");
+                    if ( !sFileId || !sFileId[0] ) {
+                        xllm__content_part_free(&tPart);
+                    } else {
+                        tPart.as.tSource.eKind = XLLM_SOURCE_PROVIDER_FILE_ID;
+                        tPart.as.tSource.as.sFileId = xllm__dup_cstr(sFileId);
+                        if ( !tPart.as.tSource.as.sFileId ) {
+                            xllm__content_part_free(&tPart);
+                            xvoUnref(tRoot);
+                            return XRT_NET_ERROR;
+                        }
+                        bHavePart = true;
+                    }
+                } else if ( sSourceType && strcmp(sSourceType, "base64") == 0 ) {
+                    const char *sData = xllm__json_table_get_text(tSource, "data");
+                    size_t iDecodedSize;
+                    void *pDecoded;
+
+                    if ( !sData || !sData[0] ) {
+                        xllm__content_part_free(&tPart);
+                    } else {
+                        iDecodedSize = xllm__openai_base64_decoded_size(sData);
+                        pDecoded = xrtBase64Decode((str)sData, strlen(sData), NULL);
+                        if ( !pDecoded ) {
+                            xllm__error_set(pCtx->pError, XLLM_ERROR_PARSE, "failed to decode anthropic-native streamed artifact block");
+                            xllm__content_part_free(&tPart);
+                            xvoUnref(tRoot);
+                            return XRT_NET_ERROR;
+                        }
+
+                        tPart.as.tSource.eKind = XLLM_SOURCE_INLINE_BYTES;
+                        tPart.as.tSource.as.tBytes.pData = pDecoded;
+                        tPart.as.tSource.as.tBytes.iSize = iDecodedSize;
+                        bHavePart = true;
+                    }
+                } else {
+                    xllm__content_part_free(&tPart);
+                }
+
+                if ( bHavePart ) {
+                    if ( xllm__openai_stream_append_message_part(pCtx, &tPart) != XRT_NET_OK ) {
+                        xllm__content_part_free(&tPart);
+                        xvoUnref(tRoot);
+                        return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+                    }
+                }
             }
         }
     } else if ( strcmp(sType, "content_block_delta") == 0 ) {
@@ -18069,11 +19422,19 @@ static int xllm__ollama_append_message_tool_calls(
 
 static int xllm__ollama_append_image_input(
     xllm__json_builder *pBuilder,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_call_options *pOptions,
     const xllm_content_part *pPart,
     xllm_error *pError
 )
 {
     char *sBase64 = NULL;
+    xhttprequest tHttpRequest;
+    xhttpresponse *pHttpResponse = NULL;
+    xnet_result iNetStatus = XRT_NET_ERROR;
+
+    memset(&tHttpRequest, 0, sizeof(tHttpRequest));
 
     if ( !pBuilder || !pPart ) {
         return XRT_NET_ERROR;
@@ -18083,12 +19444,53 @@ static int xllm__ollama_append_image_input(
         case XLLM_SOURCE_INLINE_BYTES:
             break;
         case XLLM_SOURCE_URL:
-            xllm__error_set(
-                pError,
-                XLLM_ERROR_UNSUPPORTED_INPUT_TYPE,
-                "ollama-native image url input is not supported by the REST chat API; use inline bytes"
-            );
-            return XRT_NET_ERROR;
+            if ( !pPart->as.tSource.as.sUrl || !pPart->as.tSource.as.sUrl[0] ) {
+                xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "ollama-native image url input is empty");
+                return XRT_NET_ERROR;
+            }
+            xrtHttpRequestInit(&tHttpRequest);
+            if ( !xrtHttpRequestSetURL(&tHttpRequest, pPart->as.tSource.as.sUrl) ) {
+                xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "failed to set ollama-native image url request");
+                xrtHttpRequestUnit(&tHttpRequest);
+                return XRT_NET_ERROR;
+            }
+            if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) {
+                xrtHttpRequestUnit(&tHttpRequest);
+                return XRT_NET_ERROR;
+            }
+            pHttpResponse = xrtHttpExecuteSync(NULL, &tHttpRequest, &iNetStatus);
+            xrtHttpRequestUnit(&tHttpRequest);
+            if ( !pHttpResponse ) {
+                if ( iNetStatus == XRT_NET_TIMEOUT ) {
+                    xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "ollama-native image url download timed out");
+                } else {
+                    xllm__error_set(pError, XLLM_ERROR_NETWORK, "ollama-native image url download failed");
+                }
+                return XRT_NET_ERROR;
+            }
+            if ( pHttpResponse->iStatusCode >= 400u ) {
+                if ( pHttpResponse->iStatusCode >= 500u ) {
+                    xllm__error_set(pError, XLLM_ERROR_UPSTREAM_5XX, "ollama-native image url download returned 5xx");
+                } else {
+                    xllm__error_set(pError, XLLM_ERROR_UPSTREAM_4XX, "ollama-native image url download returned 4xx");
+                }
+                pError->iHttpStatus = (int)pHttpResponse->iStatusCode;
+                xrtHttpResponseDestroy(pHttpResponse);
+                return XRT_NET_ERROR;
+            }
+            if ( !pHttpResponse->pBody || pHttpResponse->iBodyLen == 0u ) {
+                xllm__error_set(pError, XLLM_ERROR_PARSE, "ollama-native image url download returned empty body");
+                xrtHttpResponseDestroy(pHttpResponse);
+                return XRT_NET_ERROR;
+            }
+            sBase64 = (char *)xrtBase64Encode((ptr)pHttpResponse->pBody, pHttpResponse->iBodyLen, NULL);
+            xrtHttpResponseDestroy(pHttpResponse);
+            pHttpResponse = NULL;
+            if ( !sBase64 ) {
+                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to base64 encode downloaded ollama-native image bytes");
+                return XRT_NET_ERROR;
+            }
+            break;
         case XLLM_SOURCE_PROVIDER_FILE_ID:
             xllm__error_set(
                 pError,
@@ -18106,19 +19508,20 @@ static int xllm__ollama_append_image_input(
             return XRT_NET_ERROR;
     }
 
-    if ( !pPart->as.tSource.as.tBytes.pData || pPart->as.tSource.as.tBytes.iSize == 0u ) {
-        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "ollama-native image bytes input is empty");
-        return XRT_NET_ERROR;
-    }
-
-    sBase64 = (char *)xrtBase64Encode(
-        (ptr)pPart->as.tSource.as.tBytes.pData,
-        pPart->as.tSource.as.tBytes.iSize,
-        NULL
-    );
     if ( !sBase64 ) {
-        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to base64 encode ollama-native image bytes");
-        return XRT_NET_ERROR;
+        if ( !pPart->as.tSource.as.tBytes.pData || pPart->as.tSource.as.tBytes.iSize == 0u ) {
+            xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "ollama-native image bytes input is empty");
+            return XRT_NET_ERROR;
+        }
+        sBase64 = (char *)xrtBase64Encode(
+            (ptr)pPart->as.tSource.as.tBytes.pData,
+            pPart->as.tSource.as.tBytes.iSize,
+            NULL
+        );
+        if ( !sBase64 ) {
+            xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to base64 encode ollama-native image bytes");
+            return XRT_NET_ERROR;
+        }
     }
 
     if ( !xllm__json_builder_append_escaped(pBuilder, sBase64) ) {
@@ -18132,6 +19535,9 @@ static int xllm__ollama_append_image_input(
 
 static int xllm__ollama_append_message(
     xllm__json_builder *pBuilder,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
+    const xllm_call_options *pOptions,
     const xllm_message *pMessage,
     xllm_error *pError
 )
@@ -18201,11 +19607,12 @@ static int xllm__ollama_append_message(
                 break;
             }
             case XLLM_PART_IMAGE:
-                if ( pMessage->eRole != XLLM_ROLE_USER ) {
+                if ( pMessage->eRole != XLLM_ROLE_USER &&
+                     pMessage->eRole != XLLM_ROLE_ASSISTANT ) {
                     xllm__error_set(
                         pError,
                         XLLM_ERROR_UNSUPPORTED_CAPABILITY,
-                        "ollama-native multimodal input currently only supports user image messages"
+                        "ollama-native multimodal input currently only supports user or assistant image messages"
                     );
                     goto fail;
                 }
@@ -18214,7 +19621,7 @@ static int xllm__ollama_append_message(
                 } else if ( !xllm__json_builder_append_char(&tImages, ',') ) {
                     goto fail;
                 }
-                if ( xllm__ollama_append_image_input(&tImages, pPart, pError) != XRT_NET_OK ) goto fail;
+                if ( xllm__ollama_append_image_input(&tImages, pRuntime, pProfile, pOptions, pPart, pError) != XRT_NET_OK ) goto fail;
                 bHasImages = true;
                 break;
             default:
@@ -18256,7 +19663,10 @@ fail:
 
 static int xllm__ollama_append_context_messages(
     xllm__json_builder *pBuilder,
+    const xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
     const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
     xllm_error *pError
 )
 {
@@ -18277,7 +19687,13 @@ static int xllm__ollama_append_context_messages(
             if ( bNeedComma && !xllm__json_builder_append_char(pBuilder, ',') ) {
                 return XRT_NET_ERROR;
             }
-            if ( xllm__ollama_append_message(pBuilder, &pRequest->pContextBlocks[i].pMessages[j], pError) != XRT_NET_OK ) {
+            if ( xllm__ollama_append_message(
+                     pBuilder,
+                     pRuntime,
+                     pProfile,
+                     pOptions,
+                     &pRequest->pContextBlocks[i].pMessages[j],
+                     pError) != XRT_NET_OK ) {
                 return XRT_NET_ERROR;
             }
             bNeedComma = true;
@@ -18288,7 +19704,7 @@ static int xllm__ollama_append_context_messages(
         if ( bNeedComma && !xllm__json_builder_append_char(pBuilder, ',') ) {
             return XRT_NET_ERROR;
         }
-        if ( xllm__ollama_append_message(pBuilder, &pRequest->pMessages[i], pError) != XRT_NET_OK ) {
+        if ( xllm__ollama_append_message(pBuilder, pRuntime, pProfile, pOptions, &pRequest->pMessages[i], pError) != XRT_NET_OK ) {
             return XRT_NET_ERROR;
         }
         bNeedComma = true;
@@ -18496,6 +19912,7 @@ static int xllm__ollama_append_reasoning(
 
 static int xllm__ollama_build_chat_body(
     xllm__json_builder *pBody,
+    const xllm_runtime *pRuntime,
     const xllm_profile *pProfile,
     const xllm_request *pRequest,
     const xllm_effective_params *pEffectiveParams,
@@ -18529,7 +19946,7 @@ static int xllm__ollama_build_chat_body(
     if ( !xllm__json_builder_append_cstr(pBody, "\"model\":") ) return XRT_NET_ERROR;
     if ( !xllm__json_builder_append_escaped(pBody, sModel) ) return XRT_NET_ERROR;
     if ( !xllm__json_builder_append_cstr(pBody, bStream ? ",\"stream\":true," : ",\"stream\":false,") ) return XRT_NET_ERROR;
-    if ( xllm__ollama_append_context_messages(pBody, pRequest, pError) != XRT_NET_OK ) return XRT_NET_ERROR;
+    if ( xllm__ollama_append_context_messages(pBody, pRuntime, pProfile, pRequest, pOptions, pError) != XRT_NET_OK ) return XRT_NET_ERROR;
     if ( xllm__ollama_append_tools(pBody, pRequest, pError) != XRT_NET_OK ) return XRT_NET_ERROR;
     if ( xllm__ollama_append_tool_policy(pBody, pRequest, pError) != XRT_NET_OK ) return XRT_NET_ERROR;
     if ( bSendNativeResponseFormat &&
@@ -18635,6 +20052,127 @@ static int xllm__ollama_apply_terminal_status(
     return XRT_NET_OK;
 }
 
+static int xllm__ollama_build_image_part(
+    const char *sBase64,
+    size_t iImageIndex,
+    xllm_content_part *pPart,
+    xllm_error *pError
+)
+{
+    char sName[64];
+    size_t iDecodedSize;
+    void *pDecoded;
+
+    if ( !sBase64 || !sBase64[0] || !pPart ) {
+        xllm__error_set(pError, XLLM_ERROR_PARSE, "ollama-native image output is empty");
+        return XRT_NET_ERROR;
+    }
+
+    memset(pPart, 0, sizeof(*pPart));
+    iDecodedSize = xllm__openai_base64_decoded_size(sBase64);
+    pDecoded = xrtBase64Decode((str)sBase64, strlen(sBase64), NULL);
+    if ( !pDecoded ) {
+        xllm__error_set(pError, XLLM_ERROR_PARSE, "failed to decode ollama-native image output");
+        return XRT_NET_ERROR;
+    }
+
+    (void)snprintf(sName, sizeof(sName), "ollama-image-%u.bin", (unsigned)iImageIndex);
+    pPart->eKind = XLLM_PART_IMAGE;
+    pPart->as.tSource.eKind = XLLM_SOURCE_INLINE_BYTES;
+    pPart->as.tSource.sMimeType = xllm__dup_cstr("image/*");
+    pPart->as.tSource.sName = xllm__dup_cstr(sName);
+    pPart->as.tSource.as.tBytes.pData = pDecoded;
+    pPart->as.tSource.as.tBytes.iSize = iDecodedSize;
+    if ( !pPart->as.tSource.sMimeType || !pPart->as.tSource.sName ) {
+        xllm__content_part_free(pPart);
+        return XRT_NET_ERROR;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__ollama_append_output_images(
+    xvalue tImages,
+    xllm_content_part **ppParts,
+    size_t *piPartCount,
+    size_t *piPartCapacity,
+    xllm_error *pError
+)
+{
+    size_t i;
+
+    if ( !tImages || xvoType(tImages) != XVO_DT_ARRAY ) {
+        return XRT_NET_OK;
+    }
+    if ( !ppParts || !piPartCount || !piPartCapacity ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0u; i < (size_t)xvoArrayItemCount(tImages); ++i ) {
+        xvalue tImage = xvoArrayGetValue(tImages, (uint32)i);
+        const char *sBase64 = NULL;
+        xllm_content_part tPart;
+
+        if ( !tImage || xvoType(tImage) != XVO_DT_TEXT ) {
+            xllm__error_set(pError, XLLM_ERROR_PARSE, "ollama-native image output item is not a base64 string");
+            return XRT_NET_ERROR;
+        }
+
+        sBase64 = (const char *)xvoGetText(tImage);
+        if ( !sBase64 || !sBase64[0] ) {
+            continue;
+        }
+
+        if ( xllm__ollama_build_image_part(sBase64, i, &tPart, pError) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__openai_message_add_part(ppParts, piPartCount, piPartCapacity, &tPart) != XRT_NET_OK ) {
+            xllm__content_part_free(&tPart);
+            return XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__ollama_stream_append_images(
+    xllm__openai_stream_context *pCtx,
+    xvalue tImages
+)
+{
+    size_t i;
+
+    if ( !pCtx || !tImages || xvoType(tImages) != XVO_DT_ARRAY ) {
+        return XRT_NET_OK;
+    }
+
+    for ( i = 0u; i < (size_t)xvoArrayItemCount(tImages); ++i ) {
+        xvalue tImage = xvoArrayGetValue(tImages, (uint32)i);
+        const char *sBase64 = NULL;
+        xllm_content_part tPart;
+
+        if ( !tImage || xvoType(tImage) != XVO_DT_TEXT ) {
+            xllm__error_set(pCtx->pError, XLLM_ERROR_PARSE, "ollama-native streamed image output item is not a base64 string");
+            return XRT_NET_ERROR;
+        }
+
+        sBase64 = (const char *)xvoGetText(tImage);
+        if ( !sBase64 || !sBase64[0] ) {
+            continue;
+        }
+
+        if ( xllm__ollama_build_image_part(sBase64, i, &tPart, pCtx->pError) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__openai_stream_append_message_part(pCtx, &tPart) != XRT_NET_OK ) {
+            xllm__content_part_free(&tPart);
+            return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
 static int xllm__ollama_build_response(
     const xllm_profile *pProfile,
     const xllm_request *pRequest,
@@ -18647,7 +20185,9 @@ static int xllm__ollama_build_response(
     xllm_response *pResponse = NULL;
     xllm_effective_params tEffectiveParams;
     xvalue tMessage;
+    xvalue tImages;
     xvalue tToolCalls;
+    xllm_content_part *pMessageParts = NULL;
     const char *sText;
     const char *sThinking;
     const char *sModel;
@@ -18656,6 +20196,9 @@ static int xllm__ollama_build_response(
     xvalue tJsonValue = NULL;
     bool bJsonOutput = false;
     bool bDone = true;
+    size_t iMessagePartCount = 0u;
+    size_t iMessagePartCapacity = 0u;
+    size_t iImageCount = 0u;
     size_t iToolCallCount = 0u;
     size_t iOutputCount = 0u;
 
@@ -18678,6 +20221,10 @@ static int xllm__ollama_build_response(
 
     sText = xllm__json_table_get_text(tMessage, "content");
     sThinking = xllm__json_table_get_text(tMessage, "thinking");
+    tImages = xllm__json_table_get(tMessage, "images");
+    if ( tImages && xvoType(tImages) == XVO_DT_ARRAY ) {
+        iImageCount = (size_t)xvoArrayItemCount(tImages);
+    }
     tToolCalls = xllm__json_table_get(tMessage, "tool_calls");
     if ( tToolCalls && xvoType(tToolCalls) == XVO_DT_ARRAY ) {
         iToolCallCount = (size_t)xvoArrayItemCount(tToolCalls);
@@ -18705,6 +20252,36 @@ static int xllm__ollama_build_response(
         bJsonOutput = (tJsonValue != NULL);
     }
 
+    if ( sText && sText[0] ) {
+        xllm_content_part tPart;
+
+        memset(&tPart, 0, sizeof(tPart));
+        if ( bJsonOutput && tJsonValue ) {
+            tPart.eKind = XLLM_PART_JSON;
+            tPart.as.tJsonValue = tJsonValue;
+            tJsonValue = NULL;
+        } else {
+            tPart.eKind = XLLM_PART_TEXT;
+            tPart.as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+            tPart.as.tSource.sMimeType = xllm__dup_cstr("text/plain");
+            tPart.as.tSource.as.sText = xllm__dup_cstr(sNormalizedJson ? sNormalizedJson : sText);
+            if ( !tPart.as.tSource.sMimeType || !tPart.as.tSource.as.sText ) {
+                xllm__content_part_free(&tPart);
+                goto fail;
+            }
+        }
+
+        if ( xllm__openai_message_add_part(&pMessageParts, &iMessagePartCount, &iMessagePartCapacity, &tPart) != XRT_NET_OK ) {
+            xllm__content_part_free(&tPart);
+            goto fail;
+        }
+    }
+
+    if ( iImageCount > 0u &&
+         xllm__ollama_append_output_images(tImages, &pMessageParts, &iMessagePartCount, &iMessagePartCapacity, pError) != XRT_NET_OK ) {
+        goto fail;
+    }
+
     pResponse = (xllm_response *)xrtCalloc(1u, sizeof(*pResponse));
     if ( !pResponse ) {
         xllm__effective_params_reset(&tEffectiveParams);
@@ -18728,7 +20305,7 @@ static int xllm__ollama_build_response(
     if ( sThinking && sThinking[0] ) {
         ++iOutputCount;
     }
-    if ( sText && sText[0] ) {
+    if ( iMessagePartCount > 0u ) {
         ++iOutputCount;
     }
     iOutputCount += iToolCallCount;
@@ -18758,28 +20335,13 @@ static int xllm__ollama_build_response(
             ++iOutputIndex;
         }
 
-        if ( sText && sText[0] ) {
+        if ( iMessagePartCount > 0u ) {
             pResponse->pOutputs[iOutputIndex].eKind = XLLM_OUTPUT_MESSAGE;
-            pResponse->pOutputs[iOutputIndex].as.tMessage.iPartCount = 1u;
-            pResponse->pOutputs[iOutputIndex].as.tMessage.pParts = (xllm_content_part *)xrtCalloc(1u, sizeof(xllm_content_part));
-            if ( !pResponse->pOutputs[iOutputIndex].as.tMessage.pParts ) {
-                goto fail;
-            }
-            if ( bJsonOutput && tJsonValue ) {
-                pResponse->pOutputs[iOutputIndex].as.tMessage.pParts[0].eKind = XLLM_PART_JSON;
-                pResponse->pOutputs[iOutputIndex].as.tMessage.pParts[0].as.tJsonValue = tJsonValue;
-                tJsonValue = NULL;
-            } else {
-                pResponse->pOutputs[iOutputIndex].as.tMessage.pParts[0].eKind = XLLM_PART_TEXT;
-                pResponse->pOutputs[iOutputIndex].as.tMessage.pParts[0].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
-                pResponse->pOutputs[iOutputIndex].as.tMessage.pParts[0].as.tSource.sMimeType = xllm__dup_cstr("text/plain");
-                pResponse->pOutputs[iOutputIndex].as.tMessage.pParts[0].as.tSource.as.sText =
-                    xllm__dup_cstr(sNormalizedJson ? sNormalizedJson : sText);
-                if ( !pResponse->pOutputs[iOutputIndex].as.tMessage.pParts[0].as.tSource.sMimeType ||
-                     !pResponse->pOutputs[iOutputIndex].as.tMessage.pParts[0].as.tSource.as.sText ) {
-                    goto fail;
-                }
-            }
+            pResponse->pOutputs[iOutputIndex].as.tMessage.pParts = pMessageParts;
+            pResponse->pOutputs[iOutputIndex].as.tMessage.iPartCount = iMessagePartCount;
+            pMessageParts = NULL;
+            iMessagePartCount = 0u;
+            iMessagePartCapacity = 0u;
             ++iOutputIndex;
         }
 
@@ -18828,6 +20390,13 @@ static int xllm__ollama_build_response(
     return XRT_NET_OK;
 
 fail:
+    if ( pMessageParts ) {
+        size_t i;
+        for ( i = 0u; i < iMessagePartCount; ++i ) {
+            xllm__content_part_free(&pMessageParts[i]);
+        }
+        xrtFree(pMessageParts);
+    }
     xllm__free_cstr(&sNormalizedJson);
     if ( tJsonValue ) {
         xvoUnref(tJsonValue);
@@ -18870,6 +20439,7 @@ static int xllm__ollama_stream_process_payload(
 {
     xvalue tRoot = NULL;
     xvalue tMessage;
+    xvalue tImages;
     xvalue tToolCalls;
     char *sPayloadCopy = NULL;
     const char *sModel;
@@ -18923,6 +20493,13 @@ static int xllm__ollama_stream_process_payload(
         }
         sContent = xllm__json_table_get_text(tMessage, "content");
         if ( sContent && xllm__openai_stream_append_text(pCtx, sContent) != XRT_NET_OK ) {
+            xrtFree(sPayloadCopy);
+            xvoUnref(tRoot);
+            return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+        }
+
+        tImages = xllm__json_table_get(tMessage, "images");
+        if ( tImages && xllm__ollama_stream_append_images(pCtx, tImages) != XRT_NET_OK ) {
             xrtFree(sPayloadCopy);
             xvoUnref(tRoot);
             return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
@@ -19168,7 +20745,7 @@ static int32 xllm__ollama_native_chat_stream_buffered(
         iStatus = XRT_NET_ERROR;
         goto fail;
     }
-    if ( xllm__ollama_build_chat_body(&tBody, pProfile, pRequest, &tEffectiveParams, pOptions, sModel, true, pError) != XRT_NET_OK ) {
+    if ( xllm__ollama_build_chat_body(&tBody, pRuntime, pProfile, pRequest, &tEffectiveParams, pOptions, sModel, true, pError) != XRT_NET_OK ) {
         iStatus = XRT_NET_ERROR;
         goto fail;
     }
@@ -19418,7 +20995,7 @@ static int32 xllm__ollama_native_chat(
         iStatus = XRT_NET_ERROR;
         goto fail;
     }
-    if ( xllm__ollama_build_chat_body(&tBody, pProfile, pRequest, &tEffectiveParams, pOptions, sModel, false, pError) != XRT_NET_OK ) {
+    if ( xllm__ollama_build_chat_body(&tBody, pRuntime, pProfile, pRequest, &tEffectiveParams, pOptions, sModel, false, pError) != XRT_NET_OK ) {
         iStatus = XRT_NET_ERROR;
         goto fail;
     }

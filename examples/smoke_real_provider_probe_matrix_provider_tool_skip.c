@@ -70,7 +70,7 @@ int main(void)
     char *sReport = NULL;
     int iRc;
 
-    smoke_set_env("XLLM_REAL_ADAPTER", "openai_compat");
+    smoke_set_env("XLLM_REAL_ADAPTER", "demo_adapter");
     smoke_set_env("XLLM_REAL_BASE_URL", "http://127.0.0.1:9");
     smoke_set_env("XLLM_REAL_MODEL", "demo-model");
     smoke_set_env("XLLM_REAL_API_KEY", "demo-key");
@@ -107,7 +107,7 @@ int main(void)
         free(sReport);
         return 1;
     }
-    if ( strstr(sReport, "\"reason\":  \"provider_tool case is only supported for anthropic_native and ollama_native\"") == NULL ) {
+    if ( strstr(sReport, "\"reason\":  \"provider_tool case is only supported for openai_compat, anthropic_native, and ollama_native\"") == NULL ) {
         fprintf(stderr, "expected provider_tool skip reason in report\n");
         free(sReport);
         return 1;

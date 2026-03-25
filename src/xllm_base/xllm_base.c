@@ -38,6 +38,10 @@ struct xllm_session {
     uint32 uCommittedTurns;
     uint32 uSummaryTurns;
     xllm_session_options tOptions;
+    bool bHasToolExecutor;
+    xllm_tool_executor tToolExecutor;
+    bool bHasToolExecutorAsync;
+    xllm_tool_executor_async tToolExecutorAsync;
 };
 
 struct xllm_cancel_token {

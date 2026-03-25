@@ -104,12 +104,31 @@ probe 会输出两类信息：
 - `XLLM_REAL_EXPECT_TEXT_CONTAINS`
 - `XLLM_REAL_EXPECT_JSON_CONTAINS`
 - `XLLM_REAL_EXPECT_TOOL_CALLS_MIN`
+- `XLLM_REAL_EXPECT_IMAGE_PARTS_MIN`
+- `XLLM_REAL_EXPECT_FILE_PARTS_MIN`
+- `XLLM_REAL_EXPECT_ARTIFACT_PARTS_MIN`
+- `XLLM_REAL_EXPECT_ARTIFACT_BEGIN_MIN`
+- `XLLM_REAL_EXPECT_ARTIFACT_CHUNK_MIN`
+- `XLLM_REAL_EXPECT_ARTIFACT_READY_MIN`
 
 行为规则：
 
 - 如果请求成功到达 provider，但最终结果不满足这些期望，probe 会非 0 退出
 - 失败原因会写进 `probe_summary_json.error_message`
 - 当前这类失败统一映射为 `error_code=parse`
+
+如果 provider 返回了图片、文件、音频或视频输出，probe 现在还会在 summary 里记录：
+
+- `text_part_count`
+- `image_part_count`
+- `file_part_count`
+- `audio_part_count`
+- `video_part_count`
+- `json_part_count`
+- `artifact_part_count`
+- `event_artifact_begin_count`
+- `event_artifact_chunk_count`
+- `event_artifact_ready_count`
 
 示例：
 
@@ -212,6 +231,9 @@ runner 会：
 - `XLLM_REAL_PROXY_PORT`
 - `XLLM_REAL_PROXY_USER`
 - `XLLM_REAL_PROXY_PASS`
+- `XLLM_REAL_PROXY_TEST_URL`
+- `XLLM_REAL_PROXY_PREFLIGHT_ONLY`
+- `XLLM_REAL_PROXY_PREFLIGHT_ONLY=1` 时，runner 只执行代理预检，不要求 `XLLM_REAL_ADAPTER`、`XLLM_REAL_BASE_URL`、`XLLM_REAL_MODEL`
 
 说明：
 
@@ -269,6 +291,13 @@ runner 会：
 - `XLLM_REAL_TOOL_DESCRIPTION`
 - `XLLM_REAL_TOOL_SCHEMA`
 - `XLLM_REAL_TOOL_RESULT_TEXT`
+- `XLLM_REAL_TOOL_RESULT_IMAGE_URL`
+- `XLLM_REAL_TOOL_RESULT_IMAGE_FILE_ID`
+- `XLLM_REAL_TOOL_RESULT_IMAGE_MIME`
+- `XLLM_REAL_TOOL_RESULT_FILE_URL`
+- `XLLM_REAL_TOOL_RESULT_FILE_FILE_ID`
+- `XLLM_REAL_TOOL_RESULT_FILE_MIME`
+- `XLLM_REAL_TOOL_RESULT_FILE_NAME`
 - `XLLM_REAL_PROVIDER_TOOL_JSON`
 
 说明：
@@ -291,6 +320,7 @@ runner 会：
 - `XLLM_REAL_IMAGE_PATH`
 - `XLLM_REAL_IMAGE_FILE_ID`
 - `XLLM_REAL_IMAGE_MIME`
+- `XLLM_REAL_IMAGE_NAME`
 - `XLLM_REAL_MULTIMODAL_MODEL`
 
 文件输入：
@@ -299,6 +329,7 @@ runner 会：
 - `XLLM_REAL_FILE_PATH`
 - `XLLM_REAL_FILE_FILE_ID`
 - `XLLM_REAL_FILE_MIME`
+- `XLLM_REAL_FILE_NAME`
 
 ### probe 输出
 
@@ -314,6 +345,7 @@ runner 会：
 - `XLLM_REAL_RUN_TOOL_CASES`
 - `XLLM_REAL_RUN_PROVIDER_TOOL_CASES`
 - `XLLM_REAL_RUN_MULTIMODAL_CASES`
+- If proxy env is configured, the matrix runner performs a lightweight proxy preflight before running cases.
 
 说明：
 

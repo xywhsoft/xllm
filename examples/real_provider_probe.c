@@ -16,6 +16,9 @@ typedef struct {
     int iTextDeltaCount;
     int iThinkingDeltaCount;
     int iToolReadyCount;
+    int iArtifactBeginCount;
+    int iArtifactChunkCount;
+    int iArtifactReadyCount;
     int iEndCount;
 } demo_event_state;
 
@@ -86,6 +89,19 @@ static bool demo_env_bool(const char *sName, bool bDefaultValue)
         return false;
     }
     return bDefaultValue;
+}
+
+static bool demo_env_has_value(const char *sName);
+
+static bool demo_should_capture_events(xllm_stream_mode eStreamMode)
+{
+    if ( eStreamMode != XLLM_STREAM_OFF ) {
+        return true;
+    }
+
+    return demo_env_has_value("XLLM_REAL_EXPECT_ARTIFACT_BEGIN_MIN") ||
+           demo_env_has_value("XLLM_REAL_EXPECT_ARTIFACT_CHUNK_MIN") ||
+           demo_env_has_value("XLLM_REAL_EXPECT_ARTIFACT_READY_MIN");
 }
 
 static uint32 demo_env_u32(const char *sName, uint32 uDefaultValue)
@@ -477,6 +493,9 @@ static int demo_apply_tool_choice_from_env(xllm_turn *pTurn)
 
 static const char *demo_default_provider_tool_json(const char *sAdapter)
 {
+    if ( sAdapter != NULL && strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return "{\"type\":\"web_search_preview\"}";
+    }
     if ( sAdapter != NULL && strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
         return "{\"type\":\"web_search_20250305\",\"name\":\"web_search\",\"max_uses\":2}";
     }
@@ -586,6 +605,66 @@ static void demo_summary_set_int(xvalue tSummary, const char *sKey, int64 iValue
     (void)xvoTableSetInt(tSummary, (str)sKey, 0u, iValue);
 }
 
+static void demo_count_output_parts(
+    const xllm_response *pResponse,
+    size_t *piTextCount,
+    size_t *piImageCount,
+    size_t *piFileCount,
+    size_t *piAudioCount,
+    size_t *piVideoCount,
+    size_t *piJsonCount
+)
+{
+    size_t i;
+
+    if ( piTextCount ) *piTextCount = 0u;
+    if ( piImageCount ) *piImageCount = 0u;
+    if ( piFileCount ) *piFileCount = 0u;
+    if ( piAudioCount ) *piAudioCount = 0u;
+    if ( piVideoCount ) *piVideoCount = 0u;
+    if ( piJsonCount ) *piJsonCount = 0u;
+
+    if ( pResponse == NULL ) {
+        return;
+    }
+
+    for ( i = 0u; i < pResponse->iOutputCount; ++i ) {
+        const xllm_output_item *pOutput = &pResponse->pOutputs[i];
+        size_t j;
+
+        if ( pOutput->eKind != XLLM_OUTPUT_MESSAGE ) {
+            continue;
+        }
+
+        for ( j = 0u; j < pOutput->as.tMessage.iPartCount; ++j ) {
+            const xllm_content_part *pPart = &pOutput->as.tMessage.pParts[j];
+
+            switch ( pPart->eKind ) {
+                case XLLM_PART_TEXT:
+                    if ( piTextCount ) ++(*piTextCount);
+                    break;
+                case XLLM_PART_IMAGE:
+                    if ( piImageCount ) ++(*piImageCount);
+                    break;
+                case XLLM_PART_FILE:
+                    if ( piFileCount ) ++(*piFileCount);
+                    break;
+                case XLLM_PART_AUDIO:
+                    if ( piAudioCount ) ++(*piAudioCount);
+                    break;
+                case XLLM_PART_VIDEO:
+                    if ( piVideoCount ) ++(*piVideoCount);
+                    break;
+                case XLLM_PART_JSON:
+                    if ( piJsonCount ) ++(*piJsonCount);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+}
+
 static void demo_write_summary_file(const char *sPath, const char *sJson)
 {
     FILE *pFile;
@@ -631,6 +710,12 @@ static void demo_emit_json_summary(
     const char *sSummaryPath = demo_env_optional("XLLM_REAL_SUMMARY_PATH", NULL);
     const char *sCaseName = demo_env_optional("XLLM_REAL_CASE_NAME", NULL);
     char *sSummary = NULL;
+    size_t iTextCount = 0u;
+    size_t iImageCount = 0u;
+    size_t iFileCount = 0u;
+    size_t iAudioCount = 0u;
+    size_t iVideoCount = 0u;
+    size_t iJsonCount = 0u;
 
     if ( tSummary == NULL ) {
         return;
@@ -654,10 +739,22 @@ static void demo_emit_json_summary(
         demo_summary_set_int(tSummary, "event_text_delta_count", pEvents->iTextDeltaCount);
         demo_summary_set_int(tSummary, "event_thinking_delta_count", pEvents->iThinkingDeltaCount);
         demo_summary_set_int(tSummary, "event_tool_ready_count", pEvents->iToolReadyCount);
+        demo_summary_set_int(tSummary, "event_artifact_begin_count", pEvents->iArtifactBeginCount);
+        demo_summary_set_int(tSummary, "event_artifact_chunk_count", pEvents->iArtifactChunkCount);
+        demo_summary_set_int(tSummary, "event_artifact_ready_count", pEvents->iArtifactReadyCount);
         demo_summary_set_int(tSummary, "event_end_count", pEvents->iEndCount);
     }
 
     if ( pResponse != NULL ) {
+        demo_count_output_parts(
+            pResponse,
+            &iTextCount,
+            &iImageCount,
+            &iFileCount,
+            &iAudioCount,
+            &iVideoCount,
+            &iJsonCount
+        );
         demo_summary_set_text(tSummary, "status", demo_status_name(pResponse->eStatus));
         demo_summary_set_text(tSummary, "model", pResponse->sModel);
         demo_summary_set_text(tSummary, "finish_reason", pResponse->sFinishReason);
@@ -667,6 +764,13 @@ static void demo_emit_json_summary(
         demo_summary_set_int(tSummary, "usage_reasoning_tokens", (int64)pResponse->tUsage.uReasoningTokens);
         demo_summary_set_int(tSummary, "usage_cached_input_tokens", (int64)pResponse->tUsage.uCachedInputTokens);
         demo_summary_set_int(tSummary, "tool_call_count", (int64)xllm_response_get_tool_call_count(pResponse));
+        demo_summary_set_int(tSummary, "text_part_count", (int64)iTextCount);
+        demo_summary_set_int(tSummary, "image_part_count", (int64)iImageCount);
+        demo_summary_set_int(tSummary, "file_part_count", (int64)iFileCount);
+        demo_summary_set_int(tSummary, "audio_part_count", (int64)iAudioCount);
+        demo_summary_set_int(tSummary, "video_part_count", (int64)iVideoCount);
+        demo_summary_set_int(tSummary, "json_part_count", (int64)iJsonCount);
+        demo_summary_set_int(tSummary, "artifact_part_count", (int64)(iImageCount + iFileCount + iAudioCount + iVideoCount));
     }
 
     if ( pError != NULL ) {
@@ -796,6 +900,21 @@ static bool demo_on_event(const xllm_event *pEvent, void *pUserData)
         case XLLM_EVENT_TOOL_CALL_READY:
             if ( pState ) {
                 ++pState->iToolReadyCount;
+            }
+            break;
+        case XLLM_EVENT_ARTIFACT_BEGIN:
+            if ( pState ) {
+                ++pState->iArtifactBeginCount;
+            }
+            break;
+        case XLLM_EVENT_ARTIFACT_CHUNK:
+            if ( pState ) {
+                ++pState->iArtifactChunkCount;
+            }
+            break;
+        case XLLM_EVENT_ARTIFACT_READY:
+            if ( pState ) {
+                ++pState->iArtifactReadyCount;
             }
             break;
         case XLLM_EVENT_END:
@@ -969,6 +1088,85 @@ static void demo_configure_profile_caps(
     }
 }
 
+static bool demo_tool_result_requires_multimodal_model(void)
+{
+    return
+        demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_URL") ||
+        demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_FILE_ID") ||
+        demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_URL") ||
+        demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_FILE_ID");
+}
+
+static char *demo_xrt_dup_cstr(const char *sText)
+{
+    size_t iLen;
+    char *sCopy;
+
+    if ( sText == NULL ) {
+        return NULL;
+    }
+
+    iLen = strlen(sText);
+    sCopy = (char *)xrtCalloc(iLen + 1u, sizeof(char));
+    if ( sCopy == NULL ) {
+        return NULL;
+    }
+
+    memcpy(sCopy, sText, iLen);
+    sCopy[iLen] = '\0';
+    return sCopy;
+}
+
+static int demo_override_optional_input_names(xllm_turn *pTurn)
+{
+    const char *sImageName = getenv("XLLM_REAL_IMAGE_NAME");
+    const char *sFileName = getenv("XLLM_REAL_FILE_NAME");
+    size_t i;
+
+    if ( pTurn == NULL ) {
+        return 0;
+    }
+    if ( (sImageName == NULL || sImageName[0] == '\0') &&
+         (sFileName == NULL || sFileName[0] == '\0') ) {
+        return 0;
+    }
+
+    for ( i = 0; i < pTurn->iMessageCount; ++i ) {
+        xllm_message *pMessage = &pTurn->pMessages[i];
+        size_t j;
+
+        for ( j = 0; j < pMessage->iPartCount; ++j ) {
+            xllm_content_part *pPart = &pMessage->pParts[j];
+            const char *sOverride = NULL;
+            char *sCopy;
+
+            if ( pPart->eKind == XLLM_PART_IMAGE ) {
+                sOverride = sImageName;
+            } else if ( pPart->eKind == XLLM_PART_FILE ) {
+                sOverride = sFileName;
+            } else {
+                continue;
+            }
+
+            if ( sOverride == NULL || sOverride[0] == '\0' ) {
+                continue;
+            }
+
+            sCopy = demo_xrt_dup_cstr(sOverride);
+            if ( sCopy == NULL ) {
+                return XRT_NET_ERROR;
+            }
+
+            if ( pPart->as.tSource.sName != NULL ) {
+                xrtFree((ptr)pPart->as.tSource.sName);
+            }
+            pPart->as.tSource.sName = sCopy;
+        }
+    }
+
+    return 0;
+}
+
 static int demo_add_optional_inputs(xllm_turn *pTurn, bool *pbUseMultimodal)
 {
     const char *sImageUrl = getenv("XLLM_REAL_IMAGE_URL");
@@ -1056,6 +1254,7 @@ static int demo_validate_expectations(
     const xllm_response *pResponse,
     const char *sVisibleText,
     const char *sJsonOutput,
+    const demo_event_state *pEvents,
     char **psMessage
 )
 {
@@ -1063,14 +1262,45 @@ static int demo_validate_expectations(
     const char *sExpectedTextContains = demo_env_optional("XLLM_REAL_EXPECT_TEXT_CONTAINS", NULL);
     const char *sExpectedJsonContains = demo_env_optional("XLLM_REAL_EXPECT_JSON_CONTAINS", NULL);
     bool bHasExpectedToolCallsMin = demo_env_has_value("XLLM_REAL_EXPECT_TOOL_CALLS_MIN");
+    bool bHasExpectedImagePartsMin = demo_env_has_value("XLLM_REAL_EXPECT_IMAGE_PARTS_MIN");
+    bool bHasExpectedFilePartsMin = demo_env_has_value("XLLM_REAL_EXPECT_FILE_PARTS_MIN");
+    bool bHasExpectedArtifactPartsMin = demo_env_has_value("XLLM_REAL_EXPECT_ARTIFACT_PARTS_MIN");
+    bool bHasExpectedArtifactBeginMin = demo_env_has_value("XLLM_REAL_EXPECT_ARTIFACT_BEGIN_MIN");
+    bool bHasExpectedArtifactChunkMin = demo_env_has_value("XLLM_REAL_EXPECT_ARTIFACT_CHUNK_MIN");
+    bool bHasExpectedArtifactReadyMin = demo_env_has_value("XLLM_REAL_EXPECT_ARTIFACT_READY_MIN");
     uint32 uExpectedToolCallsMin = bHasExpectedToolCallsMin ? demo_env_u32("XLLM_REAL_EXPECT_TOOL_CALLS_MIN", 0u) : 0u;
+    uint32 uExpectedImagePartsMin = bHasExpectedImagePartsMin ? demo_env_u32("XLLM_REAL_EXPECT_IMAGE_PARTS_MIN", 0u) : 0u;
+    uint32 uExpectedFilePartsMin = bHasExpectedFilePartsMin ? demo_env_u32("XLLM_REAL_EXPECT_FILE_PARTS_MIN", 0u) : 0u;
+    uint32 uExpectedArtifactPartsMin = bHasExpectedArtifactPartsMin ? demo_env_u32("XLLM_REAL_EXPECT_ARTIFACT_PARTS_MIN", 0u) : 0u;
+    uint32 uExpectedArtifactBeginMin = bHasExpectedArtifactBeginMin ? demo_env_u32("XLLM_REAL_EXPECT_ARTIFACT_BEGIN_MIN", 0u) : 0u;
+    uint32 uExpectedArtifactChunkMin = bHasExpectedArtifactChunkMin ? demo_env_u32("XLLM_REAL_EXPECT_ARTIFACT_CHUNK_MIN", 0u) : 0u;
+    uint32 uExpectedArtifactReadyMin = bHasExpectedArtifactReadyMin ? demo_env_u32("XLLM_REAL_EXPECT_ARTIFACT_READY_MIN", 0u) : 0u;
     const char *sActualStatus = pResponse ? demo_status_name(pResponse->eStatus) : "";
     size_t iActualToolCalls = pResponse ? xllm_response_get_tool_call_count(pResponse) : 0u;
+    size_t iActualTextParts = 0u;
+    size_t iActualImageParts = 0u;
+    size_t iActualFileParts = 0u;
+    size_t iActualAudioParts = 0u;
+    size_t iActualVideoParts = 0u;
+    size_t iActualJsonParts = 0u;
+    uint32 uActualArtifactBeginCount = pEvents ? (uint32)pEvents->iArtifactBeginCount : 0u;
+    uint32 uActualArtifactChunkCount = pEvents ? (uint32)pEvents->iArtifactChunkCount : 0u;
+    uint32 uActualArtifactReadyCount = pEvents ? (uint32)pEvents->iArtifactReadyCount : 0u;
     char aMessage[512];
 
     if ( psMessage ) {
         *psMessage = NULL;
     }
+
+    demo_count_output_parts(
+        pResponse,
+        &iActualTextParts,
+        &iActualImageParts,
+        &iActualFileParts,
+        &iActualAudioParts,
+        &iActualVideoParts,
+        &iActualJsonParts
+    );
 
     if ( sExpectedStatus && *sExpectedStatus && demo_stricmp(sActualStatus, sExpectedStatus) != 0 ) {
         snprintf(
@@ -1101,6 +1331,55 @@ static int demo_validate_expectations(
             "expected at least %u tool call(s) but got %u",
             (unsigned)uExpectedToolCallsMin,
             (unsigned)iActualToolCalls
+        );
+    } else if ( bHasExpectedImagePartsMin && iActualImageParts < (size_t)uExpectedImagePartsMin ) {
+        snprintf(
+            aMessage,
+            sizeof(aMessage),
+            "expected at least %u image part(s) but got %u",
+            (unsigned)uExpectedImagePartsMin,
+            (unsigned)iActualImageParts
+        );
+    } else if ( bHasExpectedFilePartsMin && iActualFileParts < (size_t)uExpectedFilePartsMin ) {
+        snprintf(
+            aMessage,
+            sizeof(aMessage),
+            "expected at least %u file part(s) but got %u",
+            (unsigned)uExpectedFilePartsMin,
+            (unsigned)iActualFileParts
+        );
+    } else if ( bHasExpectedArtifactPartsMin &&
+                (iActualImageParts + iActualFileParts + iActualAudioParts + iActualVideoParts) < (size_t)uExpectedArtifactPartsMin ) {
+        snprintf(
+            aMessage,
+            sizeof(aMessage),
+            "expected at least %u artifact part(s) but got %u",
+            (unsigned)uExpectedArtifactPartsMin,
+            (unsigned)(iActualImageParts + iActualFileParts + iActualAudioParts + iActualVideoParts)
+        );
+    } else if ( bHasExpectedArtifactBeginMin && uActualArtifactBeginCount < uExpectedArtifactBeginMin ) {
+        snprintf(
+            aMessage,
+            sizeof(aMessage),
+            "expected at least %u artifact begin event(s) but got %u",
+            (unsigned)uExpectedArtifactBeginMin,
+            (unsigned)uActualArtifactBeginCount
+        );
+    } else if ( bHasExpectedArtifactChunkMin && uActualArtifactChunkCount < uExpectedArtifactChunkMin ) {
+        snprintf(
+            aMessage,
+            sizeof(aMessage),
+            "expected at least %u artifact chunk event(s) but got %u",
+            (unsigned)uExpectedArtifactChunkMin,
+            (unsigned)uActualArtifactChunkCount
+        );
+    } else if ( bHasExpectedArtifactReadyMin && uActualArtifactReadyCount < uExpectedArtifactReadyMin ) {
+        snprintf(
+            aMessage,
+            sizeof(aMessage),
+            "expected at least %u artifact ready event(s) but got %u",
+            (unsigned)uExpectedArtifactReadyMin,
+            (unsigned)uActualArtifactReadyCount
         );
     } else {
         return XRT_NET_OK;
@@ -1163,6 +1442,15 @@ static int32 demo_tool_execute(
 {
     const char *sExpectedToolId = demo_env_optional("XLLM_REAL_TOOL_ID", "app.probe.get_value");
     const char *sResultText = demo_env_optional("XLLM_REAL_TOOL_RESULT_TEXT", "probe-value");
+    const char *sResultImageUrl = getenv("XLLM_REAL_TOOL_RESULT_IMAGE_URL");
+    const char *sResultImageFileId = getenv("XLLM_REAL_TOOL_RESULT_IMAGE_FILE_ID");
+    const char *sResultImageMime = demo_env_optional("XLLM_REAL_TOOL_RESULT_IMAGE_MIME", "image/png");
+    const char *sResultFileUrl = getenv("XLLM_REAL_TOOL_RESULT_FILE_URL");
+    const char *sResultFileFileId = getenv("XLLM_REAL_TOOL_RESULT_FILE_FILE_ID");
+    const char *sResultFileMime = demo_env_optional("XLLM_REAL_TOOL_RESULT_FILE_MIME", "application/pdf");
+    const char *sResultFileName = demo_env_optional("XLLM_REAL_TOOL_RESULT_FILE_NAME", "tool-result.bin");
+    size_t iPartCount = 1u;
+    size_t iWrite = 0u;
 
     (void)pCtx;
 
@@ -1181,20 +1469,84 @@ static int32 demo_tool_execute(
         return XRT_NET_ERROR;
     }
 
-    pResult->pParts = (xllm_content_part *)xrtCalloc(1u, sizeof(xllm_content_part));
+    if ( (sResultImageUrl && sResultImageUrl[0] != '\0') ||
+         (sResultImageFileId && sResultImageFileId[0] != '\0') ) {
+        ++iPartCount;
+    }
+    if ( (sResultFileUrl && sResultFileUrl[0] != '\0') ||
+         (sResultFileFileId && sResultFileFileId[0] != '\0') ) {
+        ++iPartCount;
+    }
+
+    pResult->pParts = (xllm_content_part *)xrtCalloc(iPartCount, sizeof(xllm_content_part));
     if ( pResult->pParts == NULL ) {
         return XRT_NET_ERROR;
     }
 
-    pResult->iPartCount = 1u;
-    pResult->pParts[0].eKind = XLLM_PART_TEXT;
-    pResult->pParts[0].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
-    pResult->pParts[0].as.tSource.sMimeType = demo_dupstr("text/plain");
-    pResult->pParts[0].as.tSource.as.sText = demo_dupstr(sResultText);
-    if ( pResult->pParts[0].as.tSource.sMimeType == NULL ||
-         pResult->pParts[0].as.tSource.as.sText == NULL ) {
+    pResult->iPartCount = iPartCount;
+
+    pResult->pParts[iWrite].eKind = XLLM_PART_TEXT;
+    pResult->pParts[iWrite].as.tSource.eKind = XLLM_SOURCE_INLINE_TEXT;
+    pResult->pParts[iWrite].as.tSource.sMimeType = demo_dupstr("text/plain");
+    pResult->pParts[iWrite].as.tSource.as.sText = demo_dupstr(sResultText);
+    if ( pResult->pParts[iWrite].as.tSource.sMimeType == NULL ||
+         pResult->pParts[iWrite].as.tSource.as.sText == NULL ) {
         xllm_tool_exec_result_free(pResult);
         return XRT_NET_ERROR;
+    }
+    ++iWrite;
+
+    if ( (sResultImageUrl && sResultImageUrl[0] != '\0') ||
+         (sResultImageFileId && sResultImageFileId[0] != '\0') ) {
+        pResult->pParts[iWrite].eKind = XLLM_PART_IMAGE;
+        if ( sResultImageUrl && sResultImageUrl[0] != '\0' ) {
+            pResult->pParts[iWrite].as.tSource.eKind = XLLM_SOURCE_URL;
+            pResult->pParts[iWrite].as.tSource.as.sUrl = demo_dupstr(sResultImageUrl);
+            if ( pResult->pParts[iWrite].as.tSource.as.sUrl == NULL ) {
+                xllm_tool_exec_result_free(pResult);
+                return XRT_NET_ERROR;
+            }
+        } else {
+            pResult->pParts[iWrite].as.tSource.eKind = XLLM_SOURCE_PROVIDER_FILE_ID;
+            pResult->pParts[iWrite].as.tSource.as.sFileId = demo_dupstr(sResultImageFileId);
+            if ( pResult->pParts[iWrite].as.tSource.as.sFileId == NULL ) {
+                xllm_tool_exec_result_free(pResult);
+                return XRT_NET_ERROR;
+            }
+        }
+        pResult->pParts[iWrite].as.tSource.sMimeType = demo_dupstr(sResultImageMime);
+        if ( pResult->pParts[iWrite].as.tSource.sMimeType == NULL ) {
+            xllm_tool_exec_result_free(pResult);
+            return XRT_NET_ERROR;
+        }
+        ++iWrite;
+    }
+
+    if ( (sResultFileUrl && sResultFileUrl[0] != '\0') ||
+         (sResultFileFileId && sResultFileFileId[0] != '\0') ) {
+        pResult->pParts[iWrite].eKind = XLLM_PART_FILE;
+        if ( sResultFileUrl && sResultFileUrl[0] != '\0' ) {
+            pResult->pParts[iWrite].as.tSource.eKind = XLLM_SOURCE_URL;
+            pResult->pParts[iWrite].as.tSource.as.sUrl = demo_dupstr(sResultFileUrl);
+            if ( pResult->pParts[iWrite].as.tSource.as.sUrl == NULL ) {
+                xllm_tool_exec_result_free(pResult);
+                return XRT_NET_ERROR;
+            }
+        } else {
+            pResult->pParts[iWrite].as.tSource.eKind = XLLM_SOURCE_PROVIDER_FILE_ID;
+            pResult->pParts[iWrite].as.tSource.as.sFileId = demo_dupstr(sResultFileFileId);
+            if ( pResult->pParts[iWrite].as.tSource.as.sFileId == NULL ) {
+                xllm_tool_exec_result_free(pResult);
+                return XRT_NET_ERROR;
+            }
+        }
+        pResult->pParts[iWrite].as.tSource.sMimeType = demo_dupstr(sResultFileMime);
+        pResult->pParts[iWrite].as.tSource.sName = demo_dupstr(sResultFileName);
+        if ( pResult->pParts[iWrite].as.tSource.sMimeType == NULL ||
+             pResult->pParts[iWrite].as.tSource.sName == NULL ) {
+            xllm_tool_exec_result_free(pResult);
+            return XRT_NET_ERROR;
+        }
     }
 
     return XRT_NET_OK;
@@ -1236,6 +1588,12 @@ int main(void)
     xvalue tSchema = NULL;
     size_t iJsonOutputIndex = 0u;
     size_t iJsonPartIndex = 0u;
+    size_t iTextPartCount = 0u;
+    size_t iImagePartCount = 0u;
+    size_t iFilePartCount = 0u;
+    size_t iAudioPartCount = 0u;
+    size_t iVideoPartCount = 0u;
+    size_t iJsonPartCount = 0u;
     const char **psAnthropicBetaHeaders = NULL;
     size_t iAnthropicBetaHeaderCount = 0u;
     xllm_header *pDefaultHeaders = NULL;
@@ -1431,6 +1789,32 @@ int main(void)
             &tEvents,
             uStartMs
         );
+    }
+    iStatus = demo_override_optional_input_names(&tTurn);
+    if ( iStatus != 0 ) {
+        fprintf(stderr, "overriding optional input names failed: %d\n", iStatus);
+        xllm_turn_reset(&tTurn);
+        xllm_runtime_destroy(pRuntime);
+        return demo_fail_with_summary(
+            8,
+            XLLM_ERROR_INTERNAL,
+            "overriding optional input names failed",
+            sAdapter,
+            sProvider,
+            sBaseUrl,
+            sModelId,
+            eStreamMode,
+            bUseMultimodal,
+            sResponseFormat,
+            bEnableTool,
+            bBestEffortStructuredOutput,
+            &tEvents,
+            uStartMs
+        );
+    }
+
+    if ( bEnableTool && demo_tool_result_requires_multimodal_model() ) {
+        bUseMultimodal = true;
     }
 
     demo_configure_profile_caps(
@@ -1752,7 +2136,7 @@ int main(void)
     tCreate.sSystemPrompt = sSystemPrompt;
     tCreate.tDefaultCallOptions.eStreamMode = eStreamMode;
     tCreate.tDefaultCallOptions.uTimeoutMs = uTimeoutMs;
-    tCreate.tDefaultCallOptions.pfnOnEvent = (eStreamMode != XLLM_STREAM_OFF) ? demo_on_event : NULL;
+    tCreate.tDefaultCallOptions.pfnOnEvent = demo_should_capture_events(eStreamMode) ? demo_on_event : NULL;
     tCreate.tDefaultCallOptions.pUserData = &tEvents;
     pLlm = xllm_create(pRuntime, &tCreate);
     if ( pLlm == NULL ) {
@@ -1781,7 +2165,7 @@ int main(void)
     tCall.eStreamMode = eStreamMode;
     tCall.uTimeoutMs = uTimeoutMs;
     tCall.bBestEffortStructuredOutput = bBestEffortStructuredOutput;
-    if ( eStreamMode != XLLM_STREAM_OFF ) {
+    if ( demo_should_capture_events(eStreamMode) ) {
         tCall.pfnOnEvent = demo_on_event;
         tCall.pUserData = &tEvents;
     }
@@ -1880,15 +2264,36 @@ int main(void)
         (unsigned)pResponse->tUsage.uCachedInputTokens
     );
     printf(
-        "events: text_delta=%d thinking_delta=%d tool_ready=%d end=%d\n",
+        "events: text_delta=%d thinking_delta=%d tool_ready=%d artifact_begin=%d artifact_chunk=%d artifact_ready=%d end=%d\n",
         tEvents.iTextDeltaCount,
         tEvents.iThinkingDeltaCount,
         tEvents.iToolReadyCount,
+        tEvents.iArtifactBeginCount,
+        tEvents.iArtifactChunkCount,
+        tEvents.iArtifactReadyCount,
         tEvents.iEndCount
     );
     uDurationMs = demo_now_ms() - uStartMs;
     printf("duration_ms: %u\n", (unsigned)uDurationMs);
     printf("tool_calls: %u\n", (unsigned)xllm_response_get_tool_call_count(pResponse));
+    demo_count_output_parts(
+        pResponse,
+        &iTextPartCount,
+        &iImagePartCount,
+        &iFilePartCount,
+        &iAudioPartCount,
+        &iVideoPartCount,
+        &iJsonPartCount
+    );
+    printf(
+        "parts: text=%u image=%u file=%u audio=%u video=%u json=%u\n",
+        (unsigned)iTextPartCount,
+        (unsigned)iImagePartCount,
+        (unsigned)iFilePartCount,
+        (unsigned)iAudioPartCount,
+        (unsigned)iVideoPartCount,
+        (unsigned)iJsonPartCount
+    );
     pJson = demo_find_first_json_output(pResponse, &iJsonOutputIndex, &iJsonPartIndex);
     if ( pJson != NULL ) {
         sJson = (char *)xrtStringifyJSON(*pJson, 0, NULL);
@@ -1899,7 +2304,7 @@ int main(void)
             sJson ? sJson : ""
         );
     }
-    iStatus = demo_validate_expectations(pResponse, sVisibleText, sJson, &sExpectationMessage);
+    iStatus = demo_validate_expectations(pResponse, sVisibleText, sJson, &tEvents, &sExpectationMessage);
     if ( iStatus != XRT_NET_OK ) {
         xllm_error tExpectationError;
 
