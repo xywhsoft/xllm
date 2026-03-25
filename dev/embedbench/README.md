@@ -42,3 +42,50 @@ run_benchmarks.bat --warmup 50 --iterations 500
 
 - `fastText` 和 `word2vec` 会在 benchmark 目录下训练自己的 benchmark 模型。
 - `onnx` 会复用 `minionnx` 的准备脚本，但改为使用 benchmark 语料生成单独的 ONNX/ORT 模型资产。
+
+## Real ONNX Benchmark
+
+除了 toy benchmark，这里还提供一条“真实数据 + 真实 ONNX embedding 模型”的评测链路：
+
+- 模型配置：[real_models.json](D:\git\xllm\dev\embedbench\real_models.json)
+- 数据集配置：[real_datasets.json](D:\git\xllm\dev\embedbench\real_datasets.json)
+- 运行脚本：[run_real_onnx_bench.py](D:\git\xllm\dev\embedbench\run_real_onnx_bench.py)
+- Windows 包装脚本：[run_real_onnx_bench.bat](D:\git\xllm\dev\embedbench\run_real_onnx_bench.bat)
+- 设计说明：[REAL_ONNX_BENCHMARK_PLAN.md](D:\git\xllm\dev\embedbench\REAL_ONNX_BENCHMARK_PLAN.md)
+
+默认候选模型：
+
+- `Qdrant/bge-small-zh-v1.5`
+- `WiseIntelligence/multilingual-e5-small-Optimum-ONNX-Quantized-AVX2`
+- `Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q`
+
+默认数据集：
+
+- `mteb/LCQMC`
+- `mteb/stsbenchmark-sts`
+- `mteb/T2Retrieval`
+- `mteb/StackOverflowQA`
+
+运行：
+
+```bat
+run_real_onnx_bench.bat
+```
+
+小规模 smoke run：
+
+```bat
+run_real_onnx_bench.bat --models bge-small-zh-v1.5 multilingual-e5-small --datasets lcqmc t2-retrieval --sts-limit 128 --retrieval-query-limit 48 --retrieval-corpus-limit 512
+```
+
+产物：
+
+- [build/real_onnx/results_real_onnx.json](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx.json)
+- [build/real_onnx/results_real_onnx.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx.md)
+
+说明：
+
+- 真实 benchmark 不再使用 toy tokenizer，而是直接使用模型原生 tokenizer。
+- 每个模型严格按自己的 prefix / pooling / normalize 规则执行。
+- retrieval 默认做 CPU brute-force cosine，方便先比较模型质量与本地 CPU 可行性。
+- `mteb/AFQMC` 当前 test split 标签单一，不适合作为相关性基线，因此默认换成 `mteb/LCQMC`。

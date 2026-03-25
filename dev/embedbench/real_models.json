@@ -1,0 +1,49 @@
+{
+  "models": [
+    {
+      "id": "bge-small-zh-v1.5",
+      "label": "Qdrant/bge-small-zh-v1.5",
+      "repo_id": "Qdrant/bge-small-zh-v1.5",
+      "model_file": "model_optimized.onnx",
+      "max_length": 512,
+      "pooling": "cls",
+      "normalize": true,
+      "task_prefixes": {
+        "retrieval_query": "为这个句子生成表示以用于检索相关文章：",
+        "retrieval_document": "",
+        "sts_a": "",
+        "sts_b": ""
+      }
+    },
+    {
+      "id": "multilingual-e5-small",
+      "label": "WiseIntelligence/multilingual-e5-small-Optimum-ONNX-Quantized-AVX2",
+      "repo_id": "WiseIntelligence/multilingual-e5-small-Optimum-ONNX-Quantized-AVX2",
+      "model_file": "model.onnx",
+      "max_length": 512,
+      "pooling": "mean",
+      "normalize": true,
+      "task_prefixes": {
+        "retrieval_query": "query: ",
+        "retrieval_document": "passage: ",
+        "sts_a": "query: ",
+        "sts_b": "query: "
+      }
+    },
+    {
+      "id": "paraphrase-multilingual-MiniLM-L12-v2",
+      "label": "Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q",
+      "repo_id": "Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q",
+      "model_file": "model_optimized.onnx",
+      "max_length": 128,
+      "pooling": "mean",
+      "normalize": true,
+      "task_prefixes": {
+        "retrieval_query": "",
+        "retrieval_document": "",
+        "sts_a": "",
+        "sts_b": ""
+      }
+    }
+  ]
+}
