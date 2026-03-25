@@ -30,6 +30,9 @@ extern "C" {
 #define XLLM_VERSION_PATCH 0
 
 #define XLLM_ADAPTER_OPENAI_COMPAT "openai_compat"
+#define XLLM_ADAPTER_GLM_NATIVE "glm_native"
+#define XLLM_ADAPTER_MINIMAX_NATIVE "minimax_native"
+#define XLLM_ADAPTER_KIMI_NATIVE "kimi_native"
 #define XLLM_ADAPTER_ANTHROPIC_NATIVE "anthropic_native"
 #define XLLM_ADAPTER_OLLAMA_NATIVE "ollama_native"
 
@@ -914,6 +917,9 @@ XLLM_API int xllm_runtime_set_debug_mode(
 
 XLLM_API int xllm_register_adapter(xllm_runtime *pRuntime, const xllm_adapter *pAdapter);
 XLLM_API int xllm_register_openai_compat_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_glm_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_minimax_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_kimi_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_anthropic_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_ollama_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_profile(xllm_runtime *pRuntime, const xllm_profile *pProfile);

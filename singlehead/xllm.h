@@ -41,6 +41,9 @@ extern "C" {
 #define XLLM_VERSION_PATCH 0
 
 #define XLLM_ADAPTER_OPENAI_COMPAT "openai_compat"
+#define XLLM_ADAPTER_GLM_NATIVE "glm_native"
+#define XLLM_ADAPTER_MINIMAX_NATIVE "minimax_native"
+#define XLLM_ADAPTER_KIMI_NATIVE "kimi_native"
 #define XLLM_ADAPTER_ANTHROPIC_NATIVE "anthropic_native"
 #define XLLM_ADAPTER_OLLAMA_NATIVE "ollama_native"
 
@@ -925,6 +928,9 @@ XLLM_API int xllm_runtime_set_debug_mode(
 
 XLLM_API int xllm_register_adapter(xllm_runtime *pRuntime, const xllm_adapter *pAdapter);
 XLLM_API int xllm_register_openai_compat_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_glm_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_minimax_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_kimi_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_anthropic_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_ollama_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_profile(xllm_runtime *pRuntime, const xllm_profile *pProfile);
@@ -9206,6 +9212,9 @@ XLLM_API void xllm_session_state_free(xllm_session_state *pState)
 /* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
 
 
+/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
+
+
 /* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
 
 #ifndef XLLM_ADAPTER_INTERNAL_H
@@ -9392,6 +9401,38 @@ static void xllm__openai_logf(
     );
 }
 
+static const char *xllm__openai_family_adapter_name(const xllm_profile *pProfile)
+{
+    if ( pProfile && pProfile->sAdapter ) {
+        if ( strcmp(pProfile->sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+            return XLLM_ADAPTER_GLM_NATIVE;
+        }
+        if ( strcmp(pProfile->sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+            return XLLM_ADAPTER_MINIMAX_NATIVE;
+        }
+        if ( strcmp(pProfile->sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+            return XLLM_ADAPTER_KIMI_NATIVE;
+        }
+    }
+    return XLLM_ADAPTER_OPENAI_COMPAT;
+}
+
+static const char *xllm__openai_family_component_name(const xllm_profile *pProfile)
+{
+    const char *sAdapter = xllm__openai_family_adapter_name(pProfile);
+
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return "xllm.glm_native";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return "xllm.minimax_native";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return "xllm.kimi_native";
+    }
+    return "xllm.openai_compat";
+}
+
 static const char *xllm__openai_response_status_name(xllm_response_status eStatus)
 {
     switch ( eStatus ) {
@@ -9491,7 +9532,7 @@ static void xllm__openai_trace_request(
     }
 
     xllm__openai_trace_table_set_text(tPayload, "phase", "request");
-    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    xllm__openai_trace_table_set_text(tPayload, "adapter", xllm__openai_family_adapter_name(pProfile));
     if ( pProfile && pProfile->sId ) {
         xllm__openai_trace_table_set_text(tPayload, "profile_id", pProfile->sId);
     }
@@ -9512,6 +9553,7 @@ static void xllm__openai_trace_request(
 
 static void xllm__openai_trace_response(
     xllm_runtime *pRuntime,
+    const xllm_profile *pProfile,
     const xllm_response *pResponse,
     const char *sModel,
     const xhttpresponse *pHttpResponse,
@@ -9536,7 +9578,7 @@ static void xllm__openai_trace_response(
     }
 
     xllm__openai_trace_table_set_text(tPayload, "phase", "response");
-    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    xllm__openai_trace_table_set_text(tPayload, "adapter", xllm__openai_family_adapter_name(pProfile));
     xllm__openai_trace_table_set_bool(tPayload, "streaming", bStreaming);
     xllm__openai_trace_table_set_bool(tPayload, "live", bLive);
     xllm__openai_trace_table_set_i32(tPayload, "transport_status", iTransportStatus);
@@ -9609,7 +9651,7 @@ static void xllm__openai_trace_stream(
     }
 
     xllm__openai_trace_table_set_text(tPayload, "phase", sPhase);
-    xllm__openai_trace_table_set_text(tPayload, "adapter", XLLM_ADAPTER_OPENAI_COMPAT);
+    xllm__openai_trace_table_set_text(tPayload, "adapter", xllm__openai_family_adapter_name(pCtx->pProfile));
     xllm__openai_trace_table_set_bool(tPayload, "streaming", true);
     xllm__openai_trace_table_set_u32(tPayload, "payload_bytes", (uint32)iPayloadBytes);
     xllm__openai_trace_table_set_u32(tPayload, "payload_count", pCtx->uPayloadCount);
@@ -14613,7 +14655,7 @@ retry_execute:
     xllm__openai_logf(
         pRuntime,
         XLLM_LOG_DEBUG,
-        "xllm.openai_compat",
+        xllm__openai_family_component_name(pProfile),
         "request start: model=%s streaming=true live=false attempt=%u/%u body_bytes=%u",
         sModel,
         (unsigned)uAttempt,
@@ -14714,7 +14756,7 @@ retry_execute:
         xllm__openai_logf(
             pRuntime,
             XLLM_LOG_INFO,
-            "xllm.openai_compat",
+            xllm__openai_family_component_name(pProfile),
             "response complete: model=%s streaming=true live=false attempt=%u status=%s outputs=%u",
             (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
             (unsigned)uAttempt,
@@ -14723,6 +14765,7 @@ retry_execute:
         );
         xllm__openai_trace_response(
             pRuntime,
+            pProfile,
             *ppResponse,
             (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
             pHttpResponse,
@@ -14765,7 +14808,7 @@ retry_execute:
     xllm__openai_logf(
         pRuntime,
         XLLM_LOG_INFO,
-        "xllm.openai_compat",
+        xllm__openai_family_component_name(pProfile),
         "response fallback complete: model=%s streaming=true live=false attempt=%u status=%s outputs=%u",
         (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
         (unsigned)uAttempt,
@@ -14774,6 +14817,7 @@ retry_execute:
     );
     xllm__openai_trace_response(
         pRuntime,
+        pProfile,
         *ppResponse,
         (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
         pHttpResponse,
@@ -14802,7 +14846,7 @@ fail:
             xllm__openai_logf(
                 pRuntime,
                 XLLM_LOG_WARN,
-                "xllm.openai_compat",
+                xllm__openai_family_component_name(pProfile),
                 "response failed: model=%s streaming=true live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
                 sModel ? sModel : "",
                 (unsigned)uAttempt,
@@ -14814,6 +14858,7 @@ fail:
             );
             xllm__openai_trace_response(
                 pRuntime,
+                pProfile,
                 NULL,
                 sModel,
                 pHttpResponse,
@@ -14864,7 +14909,7 @@ fail:
         xllm__openai_logf(
             pRuntime,
             XLLM_LOG_WARN,
-            "xllm.openai_compat",
+            xllm__openai_family_component_name(pProfile),
             "response failed: model=%s streaming=true live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
             sModel ? sModel : "",
             (unsigned)uAttempt,
@@ -14876,6 +14921,7 @@ fail:
         );
         xllm__openai_trace_response(
             pRuntime,
+            pProfile,
             NULL,
             sModel,
             pHttpResponse,
@@ -15077,7 +15123,7 @@ retry_execute:
     xllm__openai_logf(
         pRuntime,
         XLLM_LOG_DEBUG,
-        "xllm.openai_compat",
+        xllm__openai_family_component_name(pProfile),
         "request start: model=%s streaming=true live=true attempt=%u/%u body_bytes=%u",
         sModel,
         (unsigned)uAttempt,
@@ -15292,7 +15338,7 @@ retry_execute:
         xllm__openai_logf(
             pRuntime,
             XLLM_LOG_INFO,
-            "xllm.openai_compat",
+            xllm__openai_family_component_name(pProfile),
             "response complete: model=%s streaming=true live=true attempt=%u status=%s outputs=%u",
             (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
             (unsigned)uAttempt,
@@ -15301,6 +15347,7 @@ retry_execute:
         );
         xllm__openai_trace_response(
             pRuntime,
+            pProfile,
             *ppResponse,
             (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
             &tSyntheticHttpResponse,
@@ -15348,7 +15395,7 @@ retry_execute:
     xllm__openai_logf(
         pRuntime,
         XLLM_LOG_INFO,
-        "xllm.openai_compat",
+        xllm__openai_family_component_name(pProfile),
         "response fallback complete: model=%s streaming=true live=true attempt=%u status=%s outputs=%u",
         (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
         (unsigned)uAttempt,
@@ -15357,6 +15404,7 @@ retry_execute:
     );
     xllm__openai_trace_response(
         pRuntime,
+        pProfile,
         *ppResponse,
         (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
         &tSyntheticHttpResponse,
@@ -15387,7 +15435,7 @@ fail:
             xllm__openai_logf(
                 pRuntime,
                 XLLM_LOG_WARN,
-                "xllm.openai_compat",
+                xllm__openai_family_component_name(pProfile),
                 "response failed: model=%s streaming=true live=true attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
                 sModel ? sModel : "",
                 (unsigned)uAttempt,
@@ -15399,6 +15447,7 @@ fail:
             );
             xllm__openai_trace_response(
                 pRuntime,
+                pProfile,
                 NULL,
                 sModel,
                 (tSyntheticHttpResponse.iStatusCode > 0u) ? &tSyntheticHttpResponse : NULL,
@@ -15442,7 +15491,7 @@ fail:
         xllm__openai_logf(
             pRuntime,
             XLLM_LOG_WARN,
-            "xllm.openai_compat",
+            xllm__openai_family_component_name(pProfile),
             "response failed: model=%s streaming=true live=true attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
             sModel ? sModel : "",
             (unsigned)uAttempt,
@@ -15454,6 +15503,7 @@ fail:
         );
         xllm__openai_trace_response(
             pRuntime,
+            pProfile,
             NULL,
             sModel,
             (tSyntheticHttpResponse.iStatusCode > 0u) ? &tSyntheticHttpResponse : NULL,
@@ -15586,7 +15636,7 @@ retry_execute:
     xllm__openai_logf(
         pRuntime,
         XLLM_LOG_DEBUG,
-        "xllm.openai_compat",
+        xllm__openai_family_component_name(pProfile),
         "request start: model=%s streaming=false live=false attempt=%u/%u body_bytes=%u",
         sModel,
         (unsigned)uAttempt,
@@ -15657,7 +15707,7 @@ retry_execute:
     xllm__openai_logf(
         pRuntime,
         XLLM_LOG_INFO,
-        "xllm.openai_compat",
+        xllm__openai_family_component_name(pProfile),
         "response complete: model=%s streaming=false live=false attempt=%u status=%s outputs=%u",
         (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
         (unsigned)uAttempt,
@@ -15666,6 +15716,7 @@ retry_execute:
     );
     xllm__openai_trace_response(
         pRuntime,
+        pProfile,
         *ppResponse,
         (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
         pHttpResponse,
@@ -15689,7 +15740,7 @@ fail:
             xllm__openai_logf(
                 pRuntime,
                 XLLM_LOG_WARN,
-                "xllm.openai_compat",
+                xllm__openai_family_component_name(pProfile),
                 "response failed: model=%s streaming=false live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
                 sModel ? sModel : "",
                 (unsigned)uAttempt,
@@ -15701,6 +15752,7 @@ fail:
             );
             xllm__openai_trace_response(
                 pRuntime,
+                pProfile,
                 NULL,
                 sModel,
                 pHttpResponse,
@@ -15743,7 +15795,7 @@ fail:
         xllm__openai_logf(
             pRuntime,
             XLLM_LOG_WARN,
-            "xllm.openai_compat",
+            xllm__openai_family_component_name(pProfile),
             "response failed: model=%s streaming=false live=false attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
             sModel ? sModel : "",
             (unsigned)uAttempt,
@@ -15755,6 +15807,7 @@ fail:
         );
         xllm__openai_trace_response(
             pRuntime,
+            pProfile,
             NULL,
             sModel,
             pHttpResponse,
@@ -15802,6 +15855,110 @@ XLLM_API int xllm_register_openai_compat_adapter(xllm_runtime *pRuntime)
     tAdapter.pfnChat = xllm__openai_compat_chat;
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
+
+
+/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
+
+/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
+
+/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+
+static int32 xllm__glm_native_chat(
+    void *pCtx,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
+)
+{
+    return xllm__openai_compat_chat(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
+}
+
+XLLM_API int xllm_register_glm_native_adapter(xllm_runtime *pRuntime)
+{
+    xllm_adapter tAdapter;
+
+    if ( !pRuntime ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tAdapter, 0, sizeof(tAdapter));
+    tAdapter.sName = XLLM_ADAPTER_GLM_NATIVE;
+    tAdapter.pCtx = pRuntime;
+    tAdapter.pfnChat = xllm__glm_native_chat;
+    return xllm_register_adapter(pRuntime, &tAdapter);
+}
+
+/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
+
+/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
+
+/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+
+static int32 xllm__minimax_native_chat(
+    void *pCtx,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
+)
+{
+    return xllm__openai_compat_chat(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
+}
+
+XLLM_API int xllm_register_minimax_native_adapter(xllm_runtime *pRuntime)
+{
+    xllm_adapter tAdapter;
+
+    if ( !pRuntime ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tAdapter, 0, sizeof(tAdapter));
+    tAdapter.sName = XLLM_ADAPTER_MINIMAX_NATIVE;
+    tAdapter.pCtx = pRuntime;
+    tAdapter.pfnChat = xllm__minimax_native_chat;
+    return xllm_register_adapter(pRuntime, &tAdapter);
+}
+
+/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
+
+/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
+
+/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+
+static int32 xllm__kimi_native_chat(
+    void *pCtx,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
+)
+{
+    return xllm__openai_compat_chat(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
+}
+
+XLLM_API int xllm_register_kimi_native_adapter(xllm_runtime *pRuntime)
+{
+    xllm_adapter tAdapter;
+
+    if ( !pRuntime ) {
+        return XRT_NET_ERROR;
+    }
+
+    memset(&tAdapter, 0, sizeof(tAdapter));
+    tAdapter.sName = XLLM_ADAPTER_KIMI_NATIVE;
+    tAdapter.pCtx = pRuntime;
+    tAdapter.pfnChat = xllm__kimi_native_chat;
+    return xllm_register_adapter(pRuntime, &tAdapter);
+}
+
+/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
+
+/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
 
 static const char *xllm__anthropic_component_name(void)
 {
@@ -19086,6 +19243,11 @@ XLLM_API int xllm_register_anthropic_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
+
+/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
+
+/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
+
 static const char *xllm__ollama_component_name(void)
 {
     return "xllm.ollama_native";
@@ -21198,6 +21360,8 @@ XLLM_API int xllm_register_ollama_native_adapter(xllm_runtime *pRuntime)
     tAdapter.pfnChat = xllm__ollama_native_chat;
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
+
+/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
 
 /* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
 

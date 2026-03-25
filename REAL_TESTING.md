@@ -373,6 +373,46 @@ runner 会：
 - 再确认结构化输出
 - 最后再看工具和多模态
 
+## Azure OpenAI 真实联调备注
+
+当前仓库已提供一组 Azure OpenAI 专用示例，位于：
+
+- [azure_openai_stateless.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_stateless.c)
+- [azure_openai_session.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_session.c)
+- [azure_openai_stream.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_stream.c)
+- [azure_openai_json_schema.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_json_schema.c)
+- [azure_openai_tool_loop.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_tool_loop.c)
+- [azure_openai_multimodal.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_multimodal.c)
+
+已验证通过的真实能力：
+
+- 文本非流式
+- `session` 多轮上下文
+- 流式输出
+- 严格 JSON Schema 输出
+- 高层自动工具循环
+- 多模态图片输入：
+  - `image_url`
+  - 小尺寸 inline image bytes
+
+已观察到的真实行为：
+
+- 在 `https://eastus2.api.cognitive.microsoft.com/` 这条 endpoint 上，较大的 inline image base64 请求体可能导致 upstream 在返回任何 HTTP 状态前直接关闭连接
+- 该场景下的典型日志表现为：
+  - `transport_status=-4`
+  - `http_status=0`
+  - `error_code=network`
+- 这不能直接视为 Azure OpenAI 的公开通用大小上限；当前更合理的结论是：
+  - `image_url` 路径稳定可用
+  - 小尺寸 inline image bytes 可用
+  - 较大 inline image bytes 在当前 endpoint/网关/legacy 路径下存在尺寸敏感行为
+
+因此，当前对 Azure OpenAI 的真实联调建议是：
+
+- 优先使用 `image_url`
+- 如需测试 inline image bytes，优先使用小尺寸图片
+- 如需继续排查大图行为，建议单独对资源专属 endpoint 或不同网关路径复测
+
 ## 建议
 
 - 保留现有 smoke，继续作为离线回归基线

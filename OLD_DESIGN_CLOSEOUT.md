@@ -118,7 +118,46 @@
   - provider feature 的保留方式
   - 旧设计中为兼容性加入的临时实现
 
-## 6. 建议的切换点
+## 6. Azure OpenAI 真实联调结论
+
+基于 `openai_compat` adapter，已使用真实 Azure OpenAI 环境完成一轮基础联调，测试入口位于：
+
+- [azure_openai_stateless.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_stateless.c)
+- [azure_openai_session.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_session.c)
+- [azure_openai_stream.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_stream.c)
+- [azure_openai_json_schema.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_json_schema.c)
+- [azure_openai_tool_loop.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_tool_loop.c)
+- [azure_openai_multimodal.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_multimodal.c)
+
+当前已确认可用的能力：
+
+- 文本非流式
+- `session` 多轮上下文
+- 流式输出
+- 严格 JSON Schema 输出
+- 高层自动工具循环
+- 多模态图片输入：
+  - `image_url`
+  - 小尺寸 inline image bytes
+
+当前已确认的 Azure 侧已知行为：
+
+- 在 `https://eastus2.api.cognitive.microsoft.com/` 这条 endpoint 上，较大的 inline image base64 请求体可能被 upstream 直接关闭连接，日志表现为：
+  - `transport_status=-4`
+  - `http_status=0`
+  - `error_code=network`
+- 该现象不能据此推断为 Azure OpenAI 的公开通用限制，因为：
+  - 同一 deployment 的 `image_url` 路径可用
+  - 小尺寸 inline image bytes 可用
+- 因此本轮将其记录为“当前 Azure endpoint/网关/legacy chat-completions 路径下的真实联调行为”，而不是 `xllm` 自身 bug 的定论
+
+本轮收尾建议：
+
+- Azure OpenAI 的真实多模态联调优先使用 `image_url`
+- 如需走 inline image bytes，优先使用小尺寸图片
+- 更大图片、更多输入物料或资源专属 endpoint 的进一步验证，保留到下一轮设计/联调阶段
+
+## 7. 建议的切换点
 
 满足以下条件后，可以视为旧设计阶段完成，开始进入下一轮整体设计与开发：
 
