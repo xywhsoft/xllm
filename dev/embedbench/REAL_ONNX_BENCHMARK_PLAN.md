@@ -41,9 +41,18 @@
 - 角色：成熟轻量对照组
 - 适合：通用相似度、轻量多语 baseline
 - 关键点：
-  - 默认 mean pooling
-  - `max_seq_length=128`
-  - 更适合短文本，不适合长 chunk
+- 默认 mean pooling
+- `max_seq_length=128`
+- 更适合短文本，不适合长 chunk
+
+### 4. `BAAI/bge-small-en-v1.5`
+
+- 角色：英文 retrieval / code retrieval 对照组
+- 适合：英文文档、技术问答、代码检索
+- 关键点：
+  - query 需要加英文 instruction
+  - passage 不加 instruction
+  - embedding 用 `[CLS]`，并做 normalize
 
 ## 默认评测数据
 
@@ -54,6 +63,14 @@
 - 规模适中
 - 数据体积相对可控
 - 更贴近代码/技术问答场景
+
+### 代码检索
+
+`mteb/HumanEvalRetrieval`
+
+- 规模小，适合本地 CPU 快速迭代
+- query 是自然语言任务描述，corpus 是代码实现
+- 很适合补 IDE / code memory 的近似场景
 
 ### 中文检索
 
@@ -155,15 +172,20 @@
   - `stsbenchmark-sts`
   - `T2Retrieval`
   - `StackOverflowQA`
+  - `HumanEvalRetrieval`
 
 - `paraphrase-multilingual-MiniLM-L12-v2`:
   - `LCQMC`
   - `stsbenchmark-sts`
   - `StackOverflowQA`
 
+- `bge-small-en-v1.5`:
+  - `stsbenchmark-sts`
+  - `StackOverflowQA`
+  - `HumanEvalRetrieval`
+
 ### 第二批再补
 
-- `bge-small-en-v1.5`
 - 更真实的代码检索任务
 - 更长文档检索任务
 

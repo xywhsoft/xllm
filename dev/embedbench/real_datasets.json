@@ -74,6 +74,32 @@
       "qrels_score_field": "score",
       "default_query_limit": 250,
       "default_corpus_limit": 4000
+    },
+    {
+      "id": "humaneval-retrieval",
+      "label": "mteb/HumanEvalRetrieval",
+      "task_type": "retrieval",
+      "repo_id": "mteb/HumanEvalRetrieval",
+      "queries_config": "queries",
+      "queries_split": "test",
+      "query_id_field": "id",
+      "query_text_fields": [
+        "text"
+      ],
+      "corpus_config": "corpus",
+      "corpus_split": "test",
+      "corpus_id_field": "id",
+      "corpus_text_fields": [
+        "title",
+        "text"
+      ],
+      "qrels_config": "qrels",
+      "qrels_split": "test",
+      "qrels_query_id_field": "query-id",
+      "qrels_corpus_id_field": "corpus-id",
+      "qrels_score_field": "score",
+      "default_query_limit": 158,
+      "default_corpus_limit": 158
     }
   ]
 }

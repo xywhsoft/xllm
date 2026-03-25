@@ -52,9 +52,12 @@ run_benchmarks.bat --warmup 50 --iterations 500
 - 运行脚本：[run_real_onnx_bench.py](D:\git\xllm\dev\embedbench\run_real_onnx_bench.py)
 - Windows 包装脚本：[run_real_onnx_bench.bat](D:\git\xllm\dev\embedbench\run_real_onnx_bench.bat)
 - 设计说明：[REAL_ONNX_BENCHMARK_PLAN.md](D:\git\xllm\dev\embedbench\REAL_ONNX_BENCHMARK_PLAN.md)
+- 当前结论摘要：[REAL_ONNX_RESULTS_SUMMARY.md](D:\git\xllm\dev\embedbench\REAL_ONNX_RESULTS_SUMMARY.md)
+- MiniLM 分支报告：[MINILM_FAMILY_REPORT.md](D:\git\xllm\dev\embedbench\MINILM_FAMILY_REPORT.md)
 
 默认候选模型：
 
+- `Qdrant/bge-small-en-v1.5-onnx-Q`
 - `Qdrant/bge-small-zh-v1.5`
 - `WiseIntelligence/multilingual-e5-small-Optimum-ONNX-Quantized-AVX2`
 - `Qdrant/paraphrase-multilingual-MiniLM-L12-v2-onnx-Q`
@@ -65,6 +68,7 @@ run_benchmarks.bat --warmup 50 --iterations 500
 - `mteb/stsbenchmark-sts`
 - `mteb/T2Retrieval`
 - `mteb/StackOverflowQA`
+- `mteb/HumanEvalRetrieval`
 
 运行：
 
@@ -78,6 +82,12 @@ run_real_onnx_bench.bat
 run_real_onnx_bench.bat --models bge-small-zh-v1.5 multilingual-e5-small --datasets lcqmc t2-retrieval --sts-limit 128 --retrieval-query-limit 48 --retrieval-corpus-limit 512
 ```
 
+更贴近 IDE 的英文技术/代码检索：
+
+```bat
+run_real_onnx_bench.bat --run-name ide_en_medium --models bge-small-en-v1.5 multilingual-e5-small --datasets stsbenchmark-sts stackoverflowqa humaneval-retrieval --sts-limit 256 --retrieval-query-limit 128 --retrieval-corpus-limit 2000
+```
+
 产物：
 
 - [build/real_onnx/results_real_onnx.json](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx.json)
@@ -89,3 +99,5 @@ run_real_onnx_bench.bat --models bge-small-zh-v1.5 multilingual-e5-small --datas
 - 每个模型严格按自己的 prefix / pooling / normalize 规则执行。
 - retrieval 默认做 CPU brute-force cosine，方便先比较模型质量与本地 CPU 可行性。
 - `mteb/AFQMC` 当前 test split 标签单一，不适合作为相关性基线，因此默认换成 `mteb/LCQMC`。
+- `mteb/HumanEvalRetrieval` 用来补一条更贴近代码检索的 baseline。
+- 如果传 `--run-name`，结果会输出到 `results_real_onnx_<run-name>.json/.md`，避免多轮测试互相覆盖。

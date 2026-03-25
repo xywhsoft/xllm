@@ -17,6 +17,7 @@ import onnxruntime as ort
 import psutil
 from datasets import load_dataset
 from huggingface_hub import snapshot_download
+from onnxruntime_extensions import get_library_path as get_extensions_library_path
 from scipy.stats import pearsonr, spearmanr
 from transformers import AutoTokenizer
 
@@ -46,6 +47,16 @@ def ensure_local_hf_cache() -> None:
 def load_json_file(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def sanitize_run_name(run_name: str) -> str:
+    allowed = []
+    for char in run_name:
+        if char.isalnum() or char in ("-", "_"):
+            allowed.append(char)
+        else:
+            allowed.append("_")
+    return "".join(allowed).strip("_")
 
 
 def slugify_repo_id(repo_id: str) -> str:
@@ -90,6 +101,13 @@ def onnxruntime_dll_size() -> int:
         for file_path in capi_dir.glob("*.dll"):
             total += file_path.stat().st_size
     return total
+
+
+def onnxruntime_extensions_library_size() -> int:
+    try:
+        return Path(get_extensions_library_path()).stat().st_size
+    except OSError:
+        return 0
 
 
 def stable_sample(items: list[str], limit: int, seed: int) -> list[str]:
@@ -162,9 +180,13 @@ class OnnxEmbedder:
         self.spec = spec
         self.repo_id = spec["repo_id"]
         self.model_file_name = spec["model_file"]
-        self.max_length = int(spec["max_length"])
+        self.input_mode = spec.get("input_mode", "tokenized")
+        self.max_length = int(spec.get("max_length", 0))
+        self.max_input_chars = int(spec.get("max_input_chars", 0))
         self.pooling = spec["pooling"]
         self.normalize = bool(spec.get("normalize", True))
+        self.requires_extensions = bool(spec.get("requires_extensions", False))
+        self.output_name = spec.get("output_name", "")
         self.task_prefixes = spec.get("task_prefixes", {})
         self.model_dir = MODEL_CACHE_DIR / slugify_repo_id(self.repo_id)
         self.model_dir.parent.mkdir(parents=True, exist_ok=True)
@@ -173,16 +195,20 @@ class OnnxEmbedder:
         self.download_and_prepare_ms = (time.perf_counter() - start) * 1000.0
 
         tokenizer_start = time.perf_counter()
-        self.tokenizer = AutoTokenizer.from_pretrained(
-            str(self.model_dir),
-            trust_remote_code=False,
-            use_fast=True,
-        )
+        self.tokenizer = None
         session_options = ort.SessionOptions()
         session_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
         if threads > 0:
             session_options.intra_op_num_threads = threads
             session_options.inter_op_num_threads = 1
+        if self.requires_extensions:
+            session_options.register_custom_ops_library(get_extensions_library_path())
+        if self.input_mode == "tokenized":
+            self.tokenizer = AutoTokenizer.from_pretrained(
+                str(self.model_dir),
+                trust_remote_code=False,
+                use_fast=True,
+            )
         self.session = ort.InferenceSession(
             str(self.model_dir / self.model_file_name),
             sess_options=session_options,
@@ -190,17 +216,22 @@ class OnnxEmbedder:
         )
         self.prepare_session_ms = (time.perf_counter() - tokenizer_start) * 1000.0
         self.input_names = [item.name for item in self.session.get_inputs()]
-        output_meta = self.session.get_outputs()[0]
-        self.output_name = output_meta.name
-        self.output_rank = len(output_meta.shape)
+        self.output_names = [item.name for item in self.session.get_outputs()]
 
     def prefixed_texts(self, texts: list[str], prefix_key: str) -> list[str]:
         prefix = self.task_prefixes.get(prefix_key, "")
-        if not prefix:
-            return list(texts)
-        return [prefix + text for text in texts]
+        prepared = [prefix + text if prefix else text for text in texts]
+        if self.max_input_chars > 0:
+            prepared = [text[: self.max_input_chars] for text in prepared]
+        return prepared
 
-    def _pool(self, output: np.ndarray, attention_mask: np.ndarray | None) -> np.ndarray:
+    def _normalize_vectors(self, vectors: np.ndarray) -> np.ndarray:
+        if self.normalize:
+            norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+            vectors = vectors / np.clip(norms, 1.0e-12, None)
+        return vectors.astype(np.float32)
+
+    def _pool_tokenized(self, output: np.ndarray, attention_mask: np.ndarray | None) -> np.ndarray:
         output = np.asarray(output, dtype=np.float32)
         if output.ndim == 2:
             vectors = output
@@ -218,11 +249,65 @@ class OnnxEmbedder:
                 raise ValueError(f"unsupported pooling: {self.pooling}")
         else:
             raise ValueError(f"unexpected model output rank: {output.ndim}")
+        return self._normalize_vectors(vectors)
 
-        if self.normalize:
-            norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-            vectors = vectors / np.clip(norms, 1.0e-12, None)
-        return vectors.astype(np.float32)
+    def _select_output_tensor(self, outputs: list[np.ndarray]) -> np.ndarray:
+        output_map = {name: value for name, value in zip(self.output_names, outputs)}
+        if self.output_name:
+            return output_map[self.output_name]
+        if len(outputs) == 1:
+            return outputs[0]
+        for value in outputs:
+            if np.asarray(value).ndim == 2:
+                return value
+        return outputs[0]
+
+    def _encode_tokenized_batch(self, batch: list[str]) -> np.ndarray:
+        if self.tokenizer is None:
+            raise RuntimeError("tokenizer backend is not initialized")
+        encoded = self.tokenizer(
+            batch,
+            padding=True,
+            truncation=True,
+            max_length=self.max_length,
+            return_tensors="np",
+        )
+        feed = {}
+        for input_name in self.input_names:
+            if input_name in encoded:
+                feed[input_name] = encoded[input_name]
+            elif input_name == "token_type_ids":
+                feed[input_name] = np.zeros_like(encoded["input_ids"], dtype=np.int64)
+            else:
+                raise KeyError(f"tokenizer did not produce required input: {input_name}")
+
+        outputs = self.session.run(None, feed)
+        attention_mask = feed.get("attention_mask")
+        return self._pool_tokenized(self._select_output_tensor(outputs), attention_mask)
+
+    def _pool_merged_single(self, outputs: list[np.ndarray]) -> np.ndarray:
+        output_map = {name: value for name, value in zip(self.output_names, outputs)}
+        hidden_states = np.asarray(output_map[self.output_names[-1]], dtype=np.float32)
+        if hidden_states.ndim == 2:
+            return self._normalize_vectors(hidden_states)
+        if hidden_states.ndim != 3 or hidden_states.shape[0] != 1:
+            raise ValueError(f"unexpected merged model output shape: {hidden_states.shape}")
+
+        token_vectors = hidden_states[0]
+        offsets = np.asarray(output_map.get("offset_mapping"), dtype=np.int64)
+        if offsets.ndim == 2 and offsets.shape[0] == token_vectors.shape[0]:
+            content_mask = np.any(offsets != 0, axis=1)
+            if np.any(content_mask):
+                token_vectors = token_vectors[content_mask]
+        vector = token_vectors.mean(axis=0, keepdims=True)
+        return self._normalize_vectors(vector)
+
+    def _encode_merged_batch(self, batch: list[str]) -> np.ndarray:
+        vectors = []
+        for text in batch:
+            outputs = self.session.run(None, {"text": np.asarray([text])})
+            vectors.append(self._pool_merged_single(outputs))
+        return np.vstack(vectors)
 
     def encode(self, texts: list[str], prefix_key: str, batch_size: int) -> np.ndarray:
         if not texts:
@@ -232,25 +317,12 @@ class OnnxEmbedder:
         batches = []
         for index in range(0, len(prepared), batch_size):
             batch = prepared[index : index + batch_size]
-            encoded = self.tokenizer(
-                batch,
-                padding=True,
-                truncation=True,
-                max_length=self.max_length,
-                return_tensors="np",
-            )
-            feed = {}
-            for input_name in self.input_names:
-                if input_name in encoded:
-                    feed[input_name] = encoded[input_name]
-                elif input_name == "token_type_ids":
-                    feed[input_name] = np.zeros_like(encoded["input_ids"], dtype=np.int64)
-                else:
-                    raise KeyError(f"tokenizer did not produce required input: {input_name}")
-
-            outputs = self.session.run(None, feed)
-            attention_mask = feed.get("attention_mask")
-            batches.append(self._pool(outputs[0], attention_mask))
+            if self.input_mode == "tokenized":
+                batches.append(self._encode_tokenized_batch(batch))
+            elif self.input_mode == "merged_text":
+                batches.append(self._encode_merged_batch(batch))
+            else:
+                raise ValueError(f"unsupported input mode: {self.input_mode}")
 
         return np.vstack(batches)
 
@@ -434,6 +506,7 @@ def measure_runtime(embedder: OnnxEmbedder, batch_size: int) -> dict[str, Any]:
     model_file_size = (embedder.model_dir / embedder.model_file_name).stat().st_size
     tokenizer_size = tokenizer_asset_size(embedder.model_dir)
     runtime_dll_size = onnxruntime_dll_size()
+    extensions_library_size = onnxruntime_extensions_library_size() if embedder.requires_extensions else 0
 
     return {
         "download_and_prepare_ms": round(embedder.download_and_prepare_ms, 3),
@@ -446,6 +519,7 @@ def measure_runtime(embedder: OnnxEmbedder, batch_size: int) -> dict[str, Any]:
         "model_file_kb": round(model_file_size / 1024.0, 3),
         "tokenizer_kb": round(tokenizer_size / 1024.0, 3),
         "runtime_dll_kb": round(runtime_dll_size / 1024.0, 3),
+        "extensions_runtime_kb": round(extensions_library_size / 1024.0, 3),
         "support_assets_kb": round(max(model_dir_size - model_file_size - tokenizer_size, 0) / 1024.0, 3),
     }
 
@@ -474,6 +548,7 @@ def render_markdown(results: dict[str, Any]) -> str:
                 f"- model file: `{runtime['model_file_kb']} KB`",
                 f"- tokenizer: `{runtime['tokenizer_kb']} KB`",
                 f"- runtime dll: `{runtime['runtime_dll_kb']} KB`",
+                f"- extensions runtime: `{runtime['extensions_runtime_kb']} KB`",
                 f"- rss: `{runtime['rss_mb']} MB`",
                 "",
             ]
@@ -519,6 +594,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--sts-limit", type=int, default=400)
     parser.add_argument("--retrieval-query-limit", type=int, default=120)
     parser.add_argument("--retrieval-corpus-limit", type=int, default=2000)
+    parser.add_argument("--run-name", default="", help="Optional suffix for output files, for example ide_en_medium.")
     parser.add_argument("--output-json", default=str(RESULTS_JSON))
     parser.add_argument("--output-md", default=str(RESULTS_MD))
     return parser.parse_args()
@@ -585,14 +661,20 @@ def main() -> int:
 
     results = {
         "generated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "run_name": sanitize_run_name(args.run_name) if args.run_name else "",
         "seed": args.seed,
         "batch_size": args.batch_size,
         "top_k": args.top_k,
         "models": model_results,
     }
 
-    output_json = Path(args.output_json)
-    output_md = Path(args.output_md)
+    if args.run_name:
+        run_name = sanitize_run_name(args.run_name)
+        output_json = BUILD_DIR / f"results_real_onnx_{run_name}.json"
+        output_md = BUILD_DIR / f"results_real_onnx_{run_name}.md"
+    else:
+        output_json = Path(args.output_json)
+        output_md = Path(args.output_md)
     output_json.parent.mkdir(parents=True, exist_ok=True)
     output_json.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     output_md.write_text(render_markdown(results), encoding="utf-8")
