@@ -1,20 +1,21 @@
-# xllm Memory 设计草案 v0
+# xllm Memory 设计草案 v1
 
 ## 1. 文档目的
 
-本文档用于落盘 `xllm` 后续 `memory` 能力的默认方案。
+本文档用于定义 `xllm` 后续 `memory` 能力的默认实现基线。
 
 它不是最终 ABI，也不是最终实现承诺。
 
-本文档的作用是先把已经对齐的方向固定下来，形成后续多轮讨论和实现的共同基线。
+本文档的目标是把当前已经明确的技术方向固定下来，避免后续实现继续围绕过时前提摇摆。
 
 本文档重点回答以下问题：
 
-1. `core`、`session`、`memory` 三层未来如何分工
+1. `core`、`session`、`memory` 三层如何分工
 2. 为什么对外按应用边界拆分，对内按机制模块拆分
-3. embedding、chunking、vector index 在系统中各自处于什么位置
-4. `fastText` 与 `ONNX Runtime` 应如何被统一封装
-5. 默认技术方案是什么，哪些事项仍待继续收敛
+3. `memory` 在系统中的职责到底是什么
+4. 为什么当前只保留 `ONNX Runtime` 一条 embedding 主线
+5. `multilingual-e5-small` 如何同时服务于文本切分和检索
+6. 当前默认落地方案是什么，哪些事项仍待继续收敛
 
 ## 2. 当前对齐结论
 
@@ -28,7 +29,7 @@
 
 - `core` 负责统一多 provider / 多模型调用
 - `session` 负责短期上下文和会话增强
-- `memory` 负责长期记忆、知识块入库、向量检索与召回
+- `memory` 负责长期记忆、知识块入库、向量化、向量检索与召回
 
 同时，`memory` 内部按机制模块拆分为：
 
@@ -38,11 +39,21 @@
 
 这几个机制模块首先作为内部实现子模块存在，不默认视为与 `core` / `session` / `memory` 同级的对外一级产品库。
 
-这样拆分的原因是：
+当前默认技术前提已经改为：
+
+- 不再保留 `fastText` 路线
+- `ONNX Runtime` 是当前唯一 embedding 运行时
+- `multilingual-e5-small` 是当前唯一默认 embedding 模型
+- 同一套模型同时用于统一向量化和文本分段中的语义判断
+- Windows 优先使用项目内已编译好的专用 mini runtime：
+  `dev/minionnx/build/onnxruntime.dll`
+
+这样拆分和收敛的原因是：
 
 - 对外 API 应优先体现应用边界，而不是内部实现细节
-- 对内实现必须尽早隔离 embedding backend、chunking 策略和索引实现，避免未来耦合成历史包袱
-- `chunk`、`embed`、`vindex` 未来可能被 `session`、`memory`、knowledge ingestion 等多处复用，不适合一开始直接塞进某一个上层库里
+- 对内实现仍然需要隔离向量化、切分和索引，避免后续形成耦合包袱
+- embedding 运行时和默认模型当前已经收敛，不再需要围绕多 backend 做 `v1` 级别的摇摆设计
+- 即使只保留一条 ONNX 主线，也仍应保留模块边界，方便后续独立优化 tokenizer、模型工件、索引和召回策略
 
 ## 3. 分层与边界
 
@@ -81,15 +92,20 @@
 默认边界：
 
 - `session` 不硬依赖 `memory`
-- `session` 未来如需使用 memory，优先通过宿主编排或单独 bridge 层接入，而不是直接把 memory 逻辑编进 session
+- `session` 如需使用 memory，优先通过宿主编排或单独 bridge 层接入，而不是直接把 memory 逻辑编进 session
 
 ### 3.3 `xllm memory`
+
+`memory` 是 `xllm` 中负责长期记忆和知识检索的层。
+
+它不负责 provider 协议适配，也不负责短期会话历史维护；它负责把值得长期保留的内容转成可索引、可召回、可重新拼装为上下文块的长期资产。
 
 职责：
 
 - 长期记忆抽取
 - 长期记忆存储
 - 文档 knowledge chunk 入库
+- 文本切分
 - 向量化
 - 向量索引
 - 检索与召回
@@ -118,8 +134,8 @@
 默认规则：
 
 - 一级边界服务于用户理解和产品演进
-- 机制模块服务于实现复用和能力替换
-- 机制模块默认先私有实现，是否独立公开，等稳定后再决定
+- 机制模块服务于实现复用和后续优化
+- 机制模块默认先私有实现，是否独立公开，等 API 稳定后再决定
 
 ## 4. 内部机制模块
 
@@ -127,22 +143,28 @@
 
 定位：
 
-- 统一 embedding 抽象层
-- 屏蔽具体模型与具体运行时
+- 基于 `ONNX Runtime` 的统一 embedding 抽象层
 
 职责：
 
-- 文本向量化
-- query / document 任务区分
-- pooling / normalize 策略封装
-- embedding cache
-- 模型元数据暴露
+- 加载运行时与模型工件
+- 执行文本向量化
+- 区分 `query` / `document` 任务入口
+- 封装任务前缀、tokenization、pooling、normalize 等模型 profile
+- 暴露模型元数据
+- 管理 embedding cache
 
 不直接负责：
 
 - chunk 逻辑
 - 索引逻辑
 - memory 业务语义
+
+当前默认前提：
+
+- `embed` 只实现 `ONNX Runtime` 路线
+- 当前唯一默认模型为 `multilingual-e5-small`
+- 接口保留任务区分，不是为了支持多个 backend，而是为了正确表达同一模型在不同任务下的编码语义
 
 ### 4.2 `chunk`
 
@@ -153,15 +175,21 @@
 职责：
 
 - 结构 atom 化
-- 语义断点评分
-- token budget 装箱
-- chunk 元数据维护
+- 识别硬边界
+- 计算局部语义断点
+- 按 token budget 装箱
+- 输出 chunk 与 chunk 元数据
 
 不直接负责：
 
 - 记忆是否值得保留
 - 最终索引存储
 - 最终召回排序
+
+当前默认前提：
+
+- `chunk` 的语义断点评分使用与检索同源的 `multilingual-e5-small` 向量空间
+- 这样可以让切分边界和检索语义保持一致，减少“切分按一种语义、召回按另一种语义”的偏差
 
 ### 4.3 `vindex`
 
@@ -173,7 +201,7 @@
 
 - vector add / remove / update
 - flat 检索
-- HNSW 检索
+- 后续 HNSW 检索
 - 向量版本校验
 - 距离度量统一
 
@@ -194,7 +222,7 @@
 - 编排 `embed`、`chunk`、`vindex`
 - 定义 memory record 与 knowledge record
 - 定义写入、更新、召回和重建流程
-- 提供上层友好的 API
+- 向上提供友好的长期记忆 / 知识检索 API
 
 ## 5. 默认依赖关系
 
@@ -260,123 +288,127 @@ chunk 通常由一个或多个 atom 组成。
 
 来源于文档、文件、笔记、网页等知识源的 chunk 记录。
 
-### 6.5 embed backend
+### 6.5 embedding runtime
 
-具体负责向量化的后端实现，例如：
+具体负责执行向量化推理的运行时。
 
-- `fastText`
+当前默认且唯一实现为：
+
 - `ONNX Runtime`
-- 未来其他实现
+
+### 6.6 embedding model
+
+具体负责把文本映射到统一向量空间的模型。
+
+当前默认且唯一实现为：
+
+- `multilingual-e5-small`
 
 ## 7. 默认技术路线
 
 ### 7.1 embedding 默认路线
 
-默认采取“双路线规划，单路线落地”：
+默认采取“单运行时、单模型、单主线”：
 
-- `v1` 默认落地 `fastText`
-- 架构上预留 `ONNX Runtime` 后端
+- `ONNX Runtime` 是当前唯一 embedding 运行时
+- `multilingual-e5-small` 是当前唯一默认 embedding 模型
 
 原因：
 
-- `fastText` 接入轻、部署轻、便于尽快形成本地闭环
-- `ONNX Runtime` 更适合作为后续高质量 embedding 升级路线
+- 当前项目已经具备可用的 Windows 专用 mini runtime
+- 本地模型工件已经准备到位
+- 单主线可以显著降低模型管理、缓存策略、索引版本和 benchmark 解释复杂度
+- `multilingual-e5-small` 同时覆盖中文与英文及常见多语场景，适合作为统一语义空间基线
 
-默认不把 `word2vec` 作为主线。
-
-### 7.2 单模型默认策略
+### 7.2 统一模型策略
 
 默认方案：
 
-- 切分和检索共用一套 embedding 模型
-- 接口层允许未来拆分为两套模型
+- 文档切分中的语义判断与检索向量化共用 `multilingual-e5-small`
 
 原因：
 
-- `v1` 先降低工程复杂度
-- 减少模型管理、缓存和索引版本管理成本
-- 当切分与检索出现明显不同需求时，再拆分更合理
+- 保持 chunking 与 retrieval 的语义一致性
+- 避免维护两套 tokenizer、两套模型 profile、两套路由逻辑
+- 先用单一语义空间做稳闭环，再决定是否值得拆成专用切分模型或专用检索模型
 
 ### 7.3 query / document 语义分离
 
-即使 `v1` 只用一套模型，接口仍应保留：
+即使当前只使用一套模型，接口仍应保留：
 
 - `document embedding`
 - `query embedding`
 
-这是为了支持未来：
+这是为了支持：
 
-- query / document 不同前缀
-- query / document 不同 pooling
-- query / document 不同模型
+- 任务前缀差异
+- pooling 或 normalize 规则差异
+- 未来在不破坏接口的前提下对 query / document 采用不同 profile
 
-### 7.4 默认后端策略
+默认理解是：
 
-`fastText`：
+- 同一模型不等于同一任务语义
+- `embed` 层负责把 task 差异封装掉，而不是把差异泄露到 `memory` 上层
 
-- 作为 `v1` 默认 backend
-- 用于尽快落地 chunking + retrieval 主链路
+### 7.4 运行时与模型工件
 
-`ONNX Runtime`：
+Windows 当前默认运行时工件：
 
-- 不作为默认强依赖
-- 作为可选 backend
-- 用 benchmark 结果决定何时转正
+- `dev/minionnx/build/onnxruntime.dll`
 
-### 7.5 `ONNX Runtime` 默认候选模型
+当前模型工件基线：
 
-当前默认候选如下：
+- `dev/minionnx/build/multilingual-e5-small/model.onnx`
+- `dev/minionnx/build/multilingual-e5-small/ort/model.ort`
+- `dev/minionnx/build/multilingual-e5-small-ort/model.ort`
 
-- 中文优先：`bge-small-zh-v1.5`
-- 中英双语优先：`multilingual-e5-small`
+默认原则：
 
-当前不作为默认主线候选：
+- `memory` 不依赖系统全局安装的 ONNX Runtime
+- 运行时和模型工件由项目显式管理
+- Windows 上优先使用项目内已编译的 mini runtime
+- 模型装载优先级可由 profile 决定，但对上层只暴露统一的 `multilingual-e5-small` 语义身份
 
-- `bge-m3`
+### 7.5 tokenizer 与 profile
 
-原因：
+`multilingual-e5-small` 的编码不仅是“把文本送进模型”，还包含模型 profile。
 
-- 能力强，但体积明显偏大
-- 更适合作为后续增强路线，而不是本地轻量 baseline
+默认 profile 至少要定义：
 
-### 7.6 当前体积认知基线
+- tokenizer 资源位置
+- 最大输入长度
+- `query` / `document` 的任务映射
+- pooling 方式
+- normalize 方式
+- 版本号
 
-以下数值用于当前阶段的工程判断，不视为长期固定承诺。
+默认规则：
 
-`ONNX Runtime` CPU runtime 本体量级：
+- tokenizer 不是宿主随意替换的外部细节，而是 embedding profile 的一部分
+- 相同文本在不同 task、不同 profile、不同版本下生成的向量默认不可混用
 
-- Windows x64 `onnxruntime.dll` 约 `14 MB`
-- Linux x64 `libonnxruntime.so` 约 `22 MB`
+### 7.6 当前工程判断
 
-当前候选模型量级：
+当前默认判断如下：
 
-- `bge-small-zh-v1.5` ONNX `int8` 约 `24 MB`
-- `bge-small-zh-v1.5` ONNX `fp32` 约 `95 MB`
-- `multilingual-e5-small` ONNX `qint8` 约 `118 MB`
-- `multilingual-e5-small` ONNX `fp32` 约 `470 MB`
-
-当前默认判断：
-
-- `bge-small-zh-v1.5` 更适合作为中文本地 baseline
-- `multilingual-e5-small` 更适合作为中英双语升级路线
-- `bge-m3` 默认视为重量级候选，不进入 `v1` 默认路线
-- 延迟结论默认不依赖公开零散 benchmark，正式选型以本地统一基准测试为准
+- 先把 `multilingual-e5-small` 作为唯一稳定基线，不再预留 `v1` 的 `fastText` 分支
+- 只要模型 profile、tokenizer 或 pooling 发生变化，就视为向量版本变化
+- 模型升级的代价默认通过重建索引承担，而不是尝试混用历史向量
+- 如果 ONNX runtime 或模型工件缺失，`memory` 功能应明确报错，而不是回退到另一套 embedding 实现
 
 ## 8. embedding 抽象原则
 
 ### 8.1 统一封装
 
-`fastText` 和 `ONNX Runtime` 都必须由统一的 `embed` 抽象层调用。
+所有 embedding 调用都必须经过统一的 `embed` 抽象层。
 
-上层模块不能直接依赖具体 backend。
+上层模块不能直接持有 `ONNX Runtime` session，也不能直接依赖具体模型文件路径。
 
-### 8.2 可替换与不可混用
+### 8.2 单主线但保留版本边界
 
-backend 可替换，但不同模型产生的历史向量默认不可混用。
+虽然当前只有一套运行时和一套默认模型，但每条向量仍必须带以下元数据：
 
-因此每条向量必须带以下元数据：
-
-- `backend_id`
+- `runtime_id`
 - `model_id`
 - `dim`
 - `distance_metric`
@@ -385,8 +417,9 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 
 默认规则：
 
-- 运行时可以切换 backend
-- 已落库向量切换模型后通常需要重建索引
+- 当前可以把 runtime 选择逻辑简化掉
+- 但不能把向量版本概念去掉
+- 只要 profile 变化，已落库向量通常需要重建索引
 
 ### 8.3 embedding cache
 
@@ -396,15 +429,31 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 
 - 归一化文本
 - task 类型
-- backend id
+- runtime id
 - model id
 - version
+
+### 8.4 profile ownership
+
+默认由 `embed` 模块统一拥有：
+
+- runtime 加载
+- tokenizer 加载
+- 模型 profile 解释
+- 输入编码
+- 输出后处理
+
+这样可以避免：
+
+- `chunk` 自己复制一份 tokenizer 逻辑
+- `memory` 自己拼 task 前缀
+- 上层把向量后处理写散在多个模块中
 
 ## 9. chunking 默认策略
 
 ### 9.1 总体策略
 
-默认不采用纯固定长度切分，也不采用纯 embedding 切分。
+默认不采用纯固定长度切分，也不采用纯 embedding 全局搜索切分。
 
 默认采用 hybrid 策略：
 
@@ -433,6 +482,11 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 - 更省算力
 - 更适合长文流式处理
 - 更适合本地化部署
+
+当前默认前提：
+
+- 相邻窗口语义相似度由 `multilingual-e5-small` 向量空间提供
+- 语义断点不是替代结构边界，而是用于微调结构装箱结果
 
 ### 9.4 token budget
 
@@ -482,7 +536,7 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 
 前提是向量统一做 normalize。
 
-如后续模型或索引实现更适合 `dot`，则在向量元数据中显式区分，不做隐式混用。
+如后续 profile 或索引实现更适合其他距离度量，则必须在向量元数据中显式区分，不做隐式混用。
 
 ### 10.3 lexical 混合召回
 
@@ -526,7 +580,7 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 1. 解析原文
 2. 切 atom
 3. 装箱成 chunk
-4. embedding
+4. 生成 document embedding
 5. 写入向量索引和元数据存储
 
 会话记忆写入：
@@ -534,7 +588,7 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 1. 从会话或业务事件提取候选素材
 2. 抽取 durable fact / preference / task / tool state
 3. 规范化并去重
-4. embedding
+4. 生成 document embedding
 5. 写入索引和元数据存储
 
 默认不采用：
@@ -549,14 +603,23 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 4. 合并、去重、过滤
 5. 转为 `core` 可消费的上下文块
 
+### 11.4 memory 的边界重述
+
+用一句话概括：
+
+- `memory` 是“长期记忆 / 知识入库 + 统一向量化 + 检索召回”的编排层
+
+它负责把长期资产做成可持续查询的结构，而不是简单保存聊天日志，也不是替代 `session` 维护短期上下文。
+
 ## 12. 默认实现顺序
 
-### 12.1 Phase 1: 基础能力闭环
+### 12.1 Phase 1: 单主线闭环
 
 目标：
 
 - `embed` 统一接口成型
-- `fastText` backend 跑通
+- Windows mini `ONNX Runtime` 装载跑通
+- `multilingual-e5-small` profile 跑通
 - `chunk` 基础切分跑通
 - `flat` 索引跑通
 
@@ -564,27 +627,24 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 
 - 可完成文档切分、向量化、入库和检索闭环
 
-### 12.2 Phase 2: quality upgrade
+### 12.2 Phase 2: 模型 profile 与工程化
+
+目标：
+
+- 固化 tokenizer / pooling / normalize profile
+- 完善 metadata
+- 完善 cache
+- 明确模型工件装载策略
+- 建立 benchmark 基线
+
+### 12.3 Phase 3: 检索质量升级
 
 目标：
 
 - 增强 chunk profile
-- 完善 metadata
-- 完善 cache
-- 建立 benchmark 基线
-
-### 12.3 Phase 3: ONNX backend
-
-目标：
-
-- 接入 `ONNX Runtime`
-- 选择一到两个候选模型完成 benchmark
-- 决定是否提升为推荐 backend
-
-默认候选模型：
-
-- 中文优先：`bge-small-zh-v1.5`
-- 中英双语优先：`multilingual-e5-small`
+- 调整切分参数
+- 加入 lexical 混合召回
+- 做 retrieval quality benchmark
 
 ### 12.4 Phase 4: 记忆抽取
 
@@ -609,26 +669,35 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 - `src/xllm_vindex`
 - `src/xllm_memory`
 
+Windows 运行时与模型工件当前默认位于：
+
+- `dev/minionnx/build/onnxruntime.dll`
+- `dev/minionnx/build/multilingual-e5-small`
+- `dev/minionnx/build/multilingual-e5-small-ort`
+
 默认解释：
 
-- 这是实现组织
-- 不等于这些模块必须立刻作为对外一级库发布
+- `src/*` 是实现组织
+- `dev/minionnx/build/*` 是当前工程工件组织
+- 这不等于这些模块或工件必须立刻作为对外一级库或最终发行目录发布
 
-未来是否单独公开，取决于：
+未来是否调整，取决于：
 
 - API 是否稳定
-- 是否被多个上层场景复用
+- 工件布局是否需要跨平台统一
 - 是否值得独立版本化
 
 ## 14. 默认评估指标
 
 ### 14.1 embedding
 
+- 运行时装载成功率
+- 模型装载成功率
 - 单条文本延迟
 - 批量吞吐
 - 常驻内存
-- 模型大小
-- 运行时库大小
+- 模型工件大小
+- runtime 库大小
 
 ### 14.2 chunking
 
@@ -658,9 +727,9 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 - 硬件
 - 操作系统
 - 编译器与编译选项
-- backend 类型
+- runtime 类型
 - 模型 id
-- 模型文件大小
+- 模型工件大小
 - runtime 库大小
 - tokenizer 方案
 - 单条文本平均延迟
@@ -671,34 +740,34 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 
 默认不接受只报告单一“感觉很快”或“感觉很慢”的结论。
 
-## 15. 默认未决事项
+## 15. 当前默认未决事项
 
 以下内容当前先给出缺省方案，但仍需继续讨论：
 
-### 15.1 `fastText` 的中文策略
+### 15.1 tokenizer 资源与打包路线
 
 待明确：
 
-- 中文分词是否由宿主负责
-- 是否提供内置简单分词 / 归一化
-- 训练语料和词表策略如何确定
+- tokenizer 资源放在何处
+- 是否随模型工件一并分发
+- 不同平台如何保证 tokenizer 与模型 profile 一致
 
 当前缺省：
 
-- 先允许宿主提供预处理结果
-- `memory` 层只定义预处理接口，不内建复杂中文 NLP
+- tokenizer 视为 embedding profile 的组成部分
+- 在 `embed` 层统一加载，不暴露给宿主随意拼装
 
-### 15.2 `ONNX` tokenizer 路线
+### 15.2 模型工件优先级
 
 待明确：
 
-- tokenizer 由库内实现还是依赖外部工具
-- 是否允许模型打包 tokenizer 资源
+- Windows 默认优先装载 `model.ort` 还是 `model.onnx`
+- 不同平台是否统一使用同一种工件格式
 
 当前缺省：
 
-- 先把 `ONNX Runtime` 视为可选 backend
-- tokenizer 方案在实际接入 `ONNX` 前单独定稿
+- 运行时统一为 `ONNX Runtime`
+- 工件选择由 `embed profile` 决定
 
 ### 15.3 索引存储后端
 
@@ -743,10 +812,11 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 - 顶层按应用边界拆为 `core` / `session` / `memory`
 - `embed` / `chunk` / `vindex` 先作为内部机制模块存在
 - `session` 不直接硬依赖 `memory`
-- `fastText` 作为 `v1` 默认 embedding backend
-- `ONNX Runtime` 作为后续升级 backend
-- `v1` 切分与检索默认共用一套 embedding
-- embedding 接口保留 query / document 分离能力
+- `ONNX Runtime` 是当前唯一 embedding 运行时
+- `multilingual-e5-small` 是当前唯一默认 embedding 模型
+- Windows 默认使用项目内已编译的 mini runtime
+- 切分与检索默认共用同一套模型语义空间
+- embedding 接口保留 `query` / `document` 分离能力
 - chunking 采用结构 + 语义 + token budget 的 hybrid 路线
 - 索引先做 `flat`，后做 `HNSW`
 - long-term memory 不直接保存整段原始聊天
@@ -756,22 +826,23 @@ backend 可替换，但不同模型产生的历史向量默认不可混用。
 后续几轮讨论建议按以下顺序收敛：
 
 1. `embed` 统一 C API
-2. `chunk` profile 与数据结构
-3. `vindex` 最小索引接口
-4. 文档 knowledge ingestion 流程
-5. conversation memory 抽取策略
-6. `session` 与 `memory` 的集成方式
-7. `fastText` 与 `ONNX` 的 benchmark 与转正条件
+2. `multilingual-e5-small` profile 与 tokenizer 方案
+3. `chunk` profile 与数据结构
+4. `vindex` 最小索引接口
+5. 文档 knowledge ingestion 流程
+6. conversation memory 抽取策略
+7. `session` 与 `memory` 的集成方式
 
 ## 18. 结论
 
-当前建议不是把所有能力都并入现有 `core` 或 `session`，也不是把每个机制模块都立刻变成对外一级产品库。
+当前建议不是把所有能力都并入现有 `core` 或 `session`，也不是继续维持多条 embedding 技术路线并行。
 
 当前默认路径是：
 
 - 对外坚持应用边界
 - 对内提前做好机制解耦
-- 先用轻量路线跑通闭环
-- 再用可替换 backend 提升能力
+- 以 `ONNX Runtime` + `multilingual-e5-small` 跑通唯一主线
+- 用统一语义空间支撑切分、向量化和召回
+- 在单主线稳定后再逐步补足索引、抽取和协同能力
 
 这条路线的目标不是一次性设计到终局，而是在不背历史包袱的前提下，让后续实现可以稳定推进。
