@@ -934,11 +934,32 @@ static int demo_register_adapter(xllm_runtime *pRuntime, const char *sAdapter)
     if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
         return xllm_register_openai_compat_adapter(pRuntime);
     }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return xllm_register_glm_native_adapter(pRuntime);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return xllm_register_minimax_native_adapter(pRuntime);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return xllm_register_kimi_native_adapter(pRuntime);
+    }
     if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
         return xllm_register_anthropic_native_adapter(pRuntime);
     }
     if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
         return xllm_register_ollama_native_adapter(pRuntime);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return xllm_register_gemini_native_adapter(pRuntime);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return xllm_register_vertex_gemini_native_adapter(pRuntime);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return xllm_register_qwen_native_adapter(pRuntime);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return xllm_register_doubao_native_adapter(pRuntime);
     }
     fprintf(stderr, "unsupported adapter: %s\n", sAdapter);
     return -1;
@@ -949,11 +970,32 @@ static const char *demo_provider_name(const char *sAdapter)
     if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
         return "openai";
     }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return "glm";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return "minimax";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return "moonshot";
+    }
     if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
         return "anthropic";
     }
     if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
         return "ollama";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return "google";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return "google_vertex";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return "qwen";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return "volcengine";
     }
     return "unknown";
 }
@@ -967,7 +1009,16 @@ static int demo_configure_auth(xllm_profile *pProfile, const char *sAdapter)
     if ( sAuthKind == NULL || *sAuthKind == '\0' ) {
         if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
             sAuthKind = "bearer";
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ||
+                    strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ||
+                    strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ||
+                    strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ||
+                    strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+            sAuthKind = "bearer";
         } else if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+            sAuthKind = "api_key_header";
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ||
+                    strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
             sAuthKind = "api_key_header";
         } else {
             sAuthKind = "none";
@@ -995,7 +1046,14 @@ static int demo_configure_auth(xllm_profile *pProfile, const char *sAdapter)
         pProfile->tAuth.eKind = XLLM_AUTH_API_KEY_HEADER;
         pProfile->tAuth.sSecret = sApiKey;
         if ( sHeaderName == NULL || *sHeaderName == '\0' ) {
-            sHeaderName = (strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0) ? "x-api-key" : "Authorization";
+            if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+                sHeaderName = "x-api-key";
+            } else if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ||
+                        strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+                sHeaderName = "x-goog-api-key";
+            } else {
+                sHeaderName = "Authorization";
+            }
         }
         pProfile->tAuth.sHeaderName = sHeaderName;
         return 0;

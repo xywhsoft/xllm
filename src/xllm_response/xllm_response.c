@@ -149,6 +149,43 @@ XLLM_API const xvalue *xllm_response_get_json(const xllm_response *pResponse, si
     return &pOutput->as.tMessage.pParts[iPartIndex].as.tJsonValue;
 }
 
+XLLM_API const xvalue *xllm_response_get_first_json(const xllm_response *pResponse, size_t *piOutputIndex, size_t *piPartIndex)
+{
+    size_t iOutput;
+
+    if ( piOutputIndex ) {
+        *piOutputIndex = (size_t)-1;
+    }
+    if ( piPartIndex ) {
+        *piPartIndex = (size_t)-1;
+    }
+    if ( !pResponse ) {
+        return NULL;
+    }
+
+    for ( iOutput = 0u; iOutput < pResponse->iOutputCount; ++iOutput ) {
+        const xllm_output_item *pOutput = &pResponse->pOutputs[iOutput];
+        size_t iPart;
+
+        if ( pOutput->eKind != XLLM_OUTPUT_MESSAGE ) {
+            continue;
+        }
+        for ( iPart = 0u; iPart < pOutput->as.tMessage.iPartCount; ++iPart ) {
+            if ( pOutput->as.tMessage.pParts[iPart].eKind == XLLM_PART_JSON ) {
+                if ( piOutputIndex ) {
+                    *piOutputIndex = iOutput;
+                }
+                if ( piPartIndex ) {
+                    *piPartIndex = iPart;
+                }
+                return &pOutput->as.tMessage.pParts[iPart].as.tJsonValue;
+            }
+        }
+    }
+
+    return NULL;
+}
+
 XLLM_API void xllm_response_free(xllm_response *pResponse)
 {
     size_t i;

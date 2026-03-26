@@ -33,6 +33,10 @@ extern "C" {
 #define XLLM_ADAPTER_GLM_NATIVE "glm_native"
 #define XLLM_ADAPTER_MINIMAX_NATIVE "minimax_native"
 #define XLLM_ADAPTER_KIMI_NATIVE "kimi_native"
+#define XLLM_ADAPTER_GEMINI_NATIVE "gemini_native"
+#define XLLM_ADAPTER_VERTEX_GEMINI_NATIVE "vertex_gemini_native"
+#define XLLM_ADAPTER_QWEN_NATIVE "qwen_native"
+#define XLLM_ADAPTER_DOUBAO_NATIVE "doubao_native"
 #define XLLM_ADAPTER_ANTHROPIC_NATIVE "anthropic_native"
 #define XLLM_ADAPTER_OLLAMA_NATIVE "ollama_native"
 
@@ -920,6 +924,10 @@ XLLM_API int xllm_register_openai_compat_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_glm_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_minimax_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_kimi_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_gemini_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_vertex_gemini_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_qwen_native_adapter(xllm_runtime *pRuntime);
+XLLM_API int xllm_register_doubao_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_anthropic_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_ollama_native_adapter(xllm_runtime *pRuntime);
 XLLM_API int xllm_register_profile(xllm_runtime *pRuntime, const xllm_profile *pProfile);
@@ -1134,6 +1142,7 @@ XLLM_API const xllm_output_item *xllm_response_get_output(const xllm_response *p
 XLLM_API size_t xllm_response_get_tool_call_count(const xllm_response *pResponse);
 XLLM_API const xllm_output_tool_call *xllm_response_get_tool_call(const xllm_response *pResponse, size_t iIndex);
 XLLM_API const xvalue *xllm_response_get_json(const xllm_response *pResponse, size_t iOutputIndex, size_t iPartIndex);
+XLLM_API const xvalue *xllm_response_get_first_json(const xllm_response *pResponse, size_t *piOutputIndex, size_t *piPartIndex);
 
 XLLM_API void xllm_tool_exec_result_free(xllm_tool_exec_result *pResult);
 XLLM_API void xllm_response_free(xllm_response *pResponse);

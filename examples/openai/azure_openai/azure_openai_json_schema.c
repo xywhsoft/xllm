@@ -90,7 +90,7 @@ int main(void)
         return 6;
     }
 
-    pJson = xllm_response_get_json(pResponse, 0u, 0u);
+    pJson = xllm_response_get_first_json(pResponse, NULL, NULL);
     if ( pJson != NULL ) {
         sJson = (char *)xrtStringifyJSON(*pJson, 0, NULL);
     }

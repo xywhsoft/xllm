@@ -687,6 +687,79 @@ static int xllm__tool_call_clone_from_output(
     const xllm_output_tool_call *pIn
 );
 
+static bool xllm__tool_loop_is_openai_reasoning_output(const xllm_output_item *pOutput)
+{
+    const char *sField;
+
+    if ( !pOutput || pOutput->eKind != XLLM_OUTPUT_THINKING ||
+         !pOutput->as.tThinking.tVendorExtra ||
+         xvoType(pOutput->as.tThinking.tVendorExtra) != XVO_DT_TABLE ) {
+        return false;
+    }
+
+    sField = (const char *)xvoTableGetText(
+        pOutput->as.tThinking.tVendorExtra,
+        (str)"openai_reasoning_field",
+        0u
+    );
+    return (sField && strcmp(sField, "reasoning_content") == 0);
+}
+
+static int xllm__tool_loop_set_openai_reasoning_vendor_extra(
+    xllm_message *pMessage,
+    const xllm_response *pResponse
+)
+{
+    xllm__text_builder tBuilder;
+    xvalue tVendorExtra = NULL;
+    size_t i;
+
+    if ( !pMessage || !pResponse ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm__text_builder_init(&tBuilder, 0u);
+    for ( i = 0u; i < pResponse->iOutputCount; ++i ) {
+        const xllm_output_item *pOutput = &pResponse->pOutputs[i];
+
+        if ( !xllm__tool_loop_is_openai_reasoning_output(pOutput) ) {
+            continue;
+        }
+        if ( pOutput->as.tThinking.sText && pOutput->as.tThinking.sText[0] ) {
+            if ( tBuilder.iLength > 0u &&
+                 xllm__text_builder_append_char(&tBuilder, '\n') != XRT_NET_OK ) {
+                goto fail;
+            }
+            if ( xllm__text_builder_append_cstr(&tBuilder, pOutput->as.tThinking.sText) != XRT_NET_OK ) {
+                goto fail;
+            }
+        }
+    }
+
+    if ( tBuilder.iLength == 0u || !tBuilder.sText ) {
+        xllm__text_builder_reset(&tBuilder);
+        return XRT_NET_OK;
+    }
+
+    tVendorExtra = xvoCreateTable();
+    if ( !tVendorExtra ) {
+        goto fail;
+    }
+    if ( !xvoTableSetText(tVendorExtra, (str)"openai_reasoning_field", 0u, (str)"reasoning_content", 0u, FALSE) ||
+         !xvoTableSetText(tVendorExtra, (str)"reasoning_content", 0u, (str)tBuilder.sText, 0u, FALSE) ) {
+        xvoUnref(tVendorExtra);
+        goto fail;
+    }
+
+    pMessage->tVendorExtra = tVendorExtra;
+    xllm__text_builder_reset(&tBuilder);
+    return XRT_NET_OK;
+
+fail:
+    xllm__text_builder_reset(&tBuilder);
+    return XRT_NET_ERROR;
+}
+
 static int xllm__tool_loop_build_assistant_message(
     xllm_message *pOut,
     const xllm_response *pResponse
@@ -777,6 +850,11 @@ static int xllm__tool_loop_build_assistant_message(
             xllm__message_free(pOut);
             return XRT_NET_ERROR;
         }
+    }
+
+    if ( xllm__tool_loop_set_openai_reasoning_vendor_extra(pOut, pResponse) != XRT_NET_OK ) {
+        xllm__message_free(pOut);
+        return XRT_NET_ERROR;
     }
 
     return XRT_NET_OK;

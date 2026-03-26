@@ -1,0 +1,148 @@
+$ErrorActionPreference = "Stop"
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location $root
+
+$outputDir = $env:XLLM_SMOKE_OUTPUT_DIR
+if ([string]::IsNullOrWhiteSpace($outputDir)) {
+    $outputDir = Join-Path $root "build\smoke_runs"
+}
+
+$filterRaw = $env:XLLM_SMOKE_FILTER
+$filters = @()
+if (-not [string]::IsNullOrWhiteSpace($filterRaw)) {
+    $filters = $filterRaw.Split(",") | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -ne "" }
+}
+
+$cases = @(
+    @{ Name = "public_error_ex"; Group = "core"; Script = "build_smoke_public_error_ex_example.bat" },
+    @{ Name = "auto_tool_loop"; Group = "core"; Script = "build_smoke_auto_tool_loop_example.bat" },
+    @{ Name = "session_summary"; Group = "session"; Script = "build_smoke_session_summary_example.bat" },
+    @{ Name = "openai_basic"; Group = "openai"; Script = "build_smoke_openai_compat_example.bat" },
+    @{ Name = "openai_stream_retry"; Group = "openai"; Script = "build_smoke_openai_compat_stream_retry_example.bat" },
+    @{ Name = "openai_session_stream_output_artifacts"; Group = "openai"; Script = "build_smoke_openai_compat_session_stream_output_artifacts_example.bat" },
+    @{ Name = "openai_proxy_http"; Group = "proxy"; Script = "build_smoke_openai_compat_proxy_http_connect_example.bat" },
+    @{ Name = "openai_proxy_socks5"; Group = "proxy"; Script = "build_smoke_openai_compat_proxy_socks5_example.bat" },
+    @{ Name = "anthropic_basic"; Group = "anthropic"; Script = "build_smoke_anthropic_native_example.bat" },
+    @{ Name = "anthropic_stream_tool_loop"; Group = "anthropic"; Script = "build_smoke_anthropic_native_stream_tool_loop_example.bat" },
+    @{ Name = "anthropic_session_thinking"; Group = "anthropic"; Script = "build_smoke_anthropic_native_session_thinking_continuity_example.bat" },
+    @{ Name = "anthropic_stream_output_artifacts"; Group = "anthropic"; Script = "build_smoke_anthropic_native_stream_output_artifacts_example.bat" },
+    @{ Name = "ollama_basic"; Group = "ollama"; Script = "build_smoke_ollama_native_example.bat" },
+    @{ Name = "ollama_stream_tool_loop"; Group = "ollama"; Script = "build_smoke_ollama_native_stream_tool_loop_example.bat" },
+    @{ Name = "ollama_session_stream_output_artifacts"; Group = "ollama"; Script = "build_smoke_ollama_native_session_stream_output_artifacts_example.bat" },
+    @{ Name = "probe_proxy_preflight"; Group = "probe"; Script = "build_smoke_real_provider_probe_matrix_proxy_preflight_only_example.bat" }
+)
+
+function Test-CaseSelected {
+    param(
+        [hashtable]$Case,
+        [string[]]$SelectedFilters
+    )
+
+    if ($SelectedFilters.Count -eq 0) {
+        return $true
+    }
+
+    $name = $Case.Name.ToLowerInvariant()
+    $group = $Case.Group.ToLowerInvariant()
+    foreach ($item in $SelectedFilters) {
+        if ($item -eq $name -or $item -eq $group) {
+            return $true
+        }
+    }
+    return $false
+}
+
+New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+$logDir = Join-Path $outputDir "logs"
+New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+
+$selectedCases = @($cases | Where-Object { Test-CaseSelected $_ $filters })
+$results = New-Object System.Collections.Generic.List[object]
+$failed = 0
+$executed = 0
+$startTime = Get-Date
+
+if ($selectedCases.Count -eq 0) {
+    $report = [ordered]@{
+        success = $false
+        output_dir = $outputDir
+        case_filter = $filterRaw
+        case_count = 0
+        failed_count = 0
+        executed_case_count = 0
+        generated_at = (Get-Date).ToString("s")
+        error = "no smoke cases selected"
+        results = @()
+    }
+    $jsonPath = Join-Path $outputDir "smoke_matrix_report.json"
+    $txtPath = Join-Path $outputDir "smoke_matrix_report.txt"
+    $report | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $jsonPath
+    "no smoke cases selected" | Set-Content -Encoding UTF8 $txtPath
+    Write-Error "no smoke cases selected"
+}
+
+foreach ($case in $selectedCases) {
+    $executed += 1
+    $logPath = Join-Path $logDir ($case.Name + ".log")
+    $caseStart = Get-Date
+    $cmdLine = ('"{0}" > "{1}" 2>&1' -f $case.Script, $logPath)
+    & cmd.exe /c $cmdLine
+    $exitCode = $LASTEXITCODE
+    $duration = [int][Math]::Round(((Get-Date) - $caseStart).TotalMilliseconds)
+    $status = if ($exitCode -eq 0) { "passed" } else { "failed" }
+    if ($exitCode -ne 0) {
+        $failed += 1
+    }
+    $results.Add([ordered]@{
+        name = $case.Name
+        group = $case.Group
+        script = $case.Script
+        status = $status
+        rc = $exitCode
+        duration_ms = $duration
+        log = $logPath
+    }) | Out-Null
+    Write-Host ("[{0}] {1} ({2} ms)" -f $status.ToUpperInvariant(), $case.Name, $duration)
+}
+
+$report = [ordered]@{
+    success = ($failed -eq 0)
+    output_dir = $outputDir
+    case_filter = $filterRaw
+    case_count = $selectedCases.Count
+    failed_count = $failed
+    executed_case_count = $executed
+    generated_at = (Get-Date).ToString("s")
+    total_duration_ms = [int][Math]::Round(((Get-Date) - $startTime).TotalMilliseconds)
+    results = $results
+}
+
+$jsonPath = Join-Path $outputDir "smoke_matrix_report.json"
+$txtPath = Join-Path $outputDir "smoke_matrix_report.txt"
+$report | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $jsonPath
+
+$txt = New-Object System.Text.StringBuilder
+[void]$txt.AppendLine(("success: {0}" -f $report.success))
+[void]$txt.AppendLine(("output_dir: {0}" -f $report.output_dir))
+[void]$txt.AppendLine(("case_filter: {0}" -f $report.case_filter))
+[void]$txt.AppendLine(("case_count: {0}" -f $report.case_count))
+[void]$txt.AppendLine(("failed_count: {0}" -f $report.failed_count))
+[void]$txt.AppendLine(("executed_case_count: {0}" -f $report.executed_case_count))
+[void]$txt.AppendLine(("generated_at: {0}" -f $report.generated_at))
+[void]$txt.AppendLine(("total_duration_ms: {0}" -f $report.total_duration_ms))
+[void]$txt.AppendLine("")
+foreach ($item in $results) {
+    [void]$txt.AppendLine(("{0} [{1}] rc={2} duration_ms={3} script={4}" -f $item.name, $item.status, $item.rc, $item.duration_ms, $item.script))
+}
+$txt.ToString() | Set-Content -Encoding UTF8 $txtPath
+
+Write-Host ""
+Write-Host ("report json: {0}" -f $jsonPath)
+Write-Host ("report txt:  {0}" -f $txtPath)
+
+if ($failed -ne 0) {
+    exit 1
+}
+
+exit 0

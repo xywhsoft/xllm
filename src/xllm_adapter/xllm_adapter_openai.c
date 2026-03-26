@@ -182,6 +182,12 @@ static const char *xllm__openai_family_adapter_name(const xllm_profile *pProfile
         if ( strcmp(pProfile->sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
             return XLLM_ADAPTER_KIMI_NATIVE;
         }
+        if ( strcmp(pProfile->sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+            return XLLM_ADAPTER_QWEN_NATIVE;
+        }
+        if ( strcmp(pProfile->sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+            return XLLM_ADAPTER_DOUBAO_NATIVE;
+        }
     }
     return XLLM_ADAPTER_OPENAI_COMPAT;
 }
@@ -199,7 +205,93 @@ static const char *xllm__openai_family_component_name(const xllm_profile *pProfi
     if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
         return "xllm.kimi_native";
     }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return "xllm.qwen_native";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return "xllm.doubao_native";
+    }
     return "xllm.openai_compat";
+}
+
+static bool xllm__openai_family_uses_reasoning_content(const xllm_profile *pProfile)
+{
+    const char *sAdapter = xllm__openai_family_adapter_name(pProfile);
+
+    return (
+        strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ||
+        strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ||
+        strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ||
+        strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0
+    );
+}
+
+static bool xllm__openai_reasoning_vendor_is_reasoning_content(xvalue tVendorExtra)
+{
+    const char *sField;
+
+    if ( !tVendorExtra || xvoType(tVendorExtra) != XVO_DT_TABLE ) {
+        return false;
+    }
+
+    sField = (const char *)xvoTableGetText(tVendorExtra, (str)"openai_reasoning_field", 0u);
+    return (sField && strcmp(sField, "reasoning_content") == 0);
+}
+
+static xvalue xllm__openai_create_reasoning_vendor_extra(const xllm_profile *pProfile)
+{
+    xvalue tTable = xvoCreateTable();
+    const char *sAdapter = xllm__openai_family_adapter_name(pProfile);
+
+    if ( !tTable ) {
+        return NULL;
+    }
+
+    if ( !xvoTableSetText(tTable, (str)"openai_reasoning_field", 0u, (str)"reasoning_content", 0u, FALSE) ) {
+        xvoUnref(tTable);
+        return NULL;
+    }
+    if ( sAdapter && sAdapter[0] ) {
+        if ( !xvoTableSetText(tTable, (str)"openai_family_adapter", 0u, (str)sAdapter, 0u, FALSE) ) {
+            xvoUnref(tTable);
+            return NULL;
+        }
+    }
+
+    return tTable;
+}
+
+static int xllm__openai_set_reasoning_vendor_extra(xllm_output_thinking *pThinking, const xllm_profile *pProfile)
+{
+    xvalue tVendorExtra;
+
+    if ( !pThinking || !xllm__openai_family_uses_reasoning_content(pProfile) ) {
+        return XRT_NET_OK;
+    }
+    if ( xllm__openai_reasoning_vendor_is_reasoning_content(pThinking->tVendorExtra) ) {
+        return XRT_NET_OK;
+    }
+
+    tVendorExtra = xllm__openai_create_reasoning_vendor_extra(pProfile);
+    if ( !tVendorExtra ) {
+        return XRT_NET_ERROR;
+    }
+
+    xllm__xvalue_release(&pThinking->tVendorExtra);
+    pThinking->tVendorExtra = tVendorExtra;
+    return XRT_NET_OK;
+}
+
+static const char *xllm__openai_message_reasoning_content(const xllm_message *pMessage)
+{
+    const char *sReasoningText;
+
+    if ( !pMessage || !xllm__openai_reasoning_vendor_is_reasoning_content(pMessage->tVendorExtra) ) {
+        return NULL;
+    }
+
+    sReasoningText = (const char *)xvoTableGetText(pMessage->tVendorExtra, (str)"reasoning_content", 0u);
+    return (sReasoningText && sReasoningText[0]) ? sReasoningText : NULL;
 }
 
 static const char *xllm__openai_response_status_name(xllm_response_status eStatus)
@@ -2452,6 +2544,7 @@ static int xllm__openai_append_message(
 )
 {
     const char *sRole;
+    const char *sReasoningContent;
     char *sContent = NULL;
     int iStatus;
     bool bUseContentArray;
@@ -2461,6 +2554,10 @@ static int xllm__openai_append_message(
     }
 
     sRole = xllm__openai_role_name(pMessage->eRole);
+    sReasoningContent = (
+        pMessage->eRole == XLLM_ROLE_ASSISTANT &&
+        xllm__openai_family_uses_reasoning_content(pProfile)
+    ) ? xllm__openai_message_reasoning_content(pMessage) : NULL;
     bUseContentArray = xllm__openai_message_requires_content_array(pMessage);
     if ( !bUseContentArray ) {
         iStatus = xllm__openai_message_to_text(pMessage, &sContent, pError);
@@ -2471,6 +2568,10 @@ static int xllm__openai_append_message(
 
     if ( !xllm__json_builder_append_cstr(pBuilder, "{\"role\":") ) goto fail;
     if ( !xllm__json_builder_append_escaped(pBuilder, sRole) ) goto fail;
+    if ( sReasoningContent ) {
+        if ( !xllm__json_builder_append_cstr(pBuilder, ",\"reasoning_content\":") ) goto fail;
+        if ( !xllm__json_builder_append_escaped(pBuilder, sReasoningContent) ) goto fail;
+    }
 
     if ( pMessage->eRole == XLLM_ROLE_TOOL ) {
         if ( !xllm__json_builder_append_cstr(pBuilder, ",\"tool_call_id\":") ) goto fail;
@@ -3629,6 +3730,7 @@ static int xllm__openai_build_response(
     xvalue tToolCalls;
     xvalue tUsage;
     const char *sFinishReason;
+    const char *sReasoningText;
     char *sVisibleText = NULL;
     char *sRefusalText = NULL;
     char *sNormalizedJson = NULL;
@@ -3693,6 +3795,7 @@ static int xllm__openai_build_response(
             sRefusalText = xllm__dup_cstr(sMessageRefusal);
         }
     }
+    sReasoningText = xllm__json_table_get_text(tMessage, "reasoning_content");
 
     if ( tEffectiveParams.tResponseFormat.eKind != XLLM_RESPONSE_TEXT && sVisibleText && sVisibleText[0] ) {
         if ( xllm__openai_parse_structured_output(
@@ -3719,6 +3822,9 @@ static int xllm__openai_build_response(
     }
 
     if ( iMessagePartCount > 0u ) {
+        ++iOutputCount;
+    }
+    if ( sReasoningText && sReasoningText[0] ) {
         ++iOutputCount;
     }
     iOutputCount += iToolCallCount;
@@ -3748,6 +3854,21 @@ static int xllm__openai_build_response(
             goto fail;
         }
         pResponse->iOutputCount = iOutputCount;
+    }
+
+    if ( sReasoningText && sReasoningText[0] ) {
+        xllm_output_item *pOutput = &pResponse->pOutputs[iOutputIndex++];
+
+        pOutput->eKind = XLLM_OUTPUT_THINKING;
+        pOutput->as.tThinking.bVisible = true;
+        pOutput->as.tThinking.sFormat = xllm__dup_cstr("full");
+        pOutput->as.tThinking.sText = xllm__dup_cstr(sReasoningText);
+        if ( !pOutput->as.tThinking.sFormat || !pOutput->as.tThinking.sText ) {
+            goto fail;
+        }
+        if ( xllm__openai_set_reasoning_vendor_extra(&pOutput->as.tThinking, pProfile) != XRT_NET_OK ) {
+            goto fail;
+        }
     }
 
     if ( iMessagePartCount > 0u ) {
@@ -4385,6 +4506,26 @@ static int xllm__openai_stream_append_thinking(xllm__openai_stream_context *pCtx
     return xllm__openai_stream_dispatch(pCtx, &tEvent);
 }
 
+static int xllm__openai_stream_append_reasoning_content(
+    xllm__openai_stream_context *pCtx,
+    const char *sDelta
+)
+{
+    xllm_output_item *pOutput;
+
+    if ( !pCtx || !sDelta || !sDelta[0] ) {
+        return XRT_NET_OK;
+    }
+
+    if ( xllm__openai_stream_ensure_thinking_output(pCtx, &pOutput) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__openai_set_reasoning_vendor_extra(&pOutput->as.tThinking, pCtx->pProfile) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    return xllm__openai_stream_append_thinking(pCtx, sDelta);
+}
+
 static int xllm__openai_stream_ensure_refusal_output(
     xllm__openai_stream_context *pCtx,
     xllm_output_item **ppOutput
@@ -4686,6 +4827,23 @@ static int xllm__openai_stream_process_payload(
                     const char *sDeltaRefusal = xllm__json_table_get_text(tDelta, "refusal");
                     if ( sDeltaRefusal ) {
                         sRefusal = xllm__dup_cstr(sDeltaRefusal);
+                    }
+                }
+                {
+                    const char *sReasoningContent = xllm__json_table_get_text(tDelta, "reasoning_content");
+
+                    if ( sReasoningContent &&
+                         xllm__openai_stream_append_reasoning_content(pCtx, sReasoningContent) != XRT_NET_OK ) {
+                        xllm__free_cstr(&sVisibleText);
+                        xllm__free_cstr(&sRefusal);
+                        if ( pMessageParts ) {
+                            for ( j = 0u; j < iMessagePartCount; ++j ) {
+                                xllm__content_part_free(&pMessageParts[j]);
+                            }
+                            xrtFree(pMessageParts);
+                        }
+                        xvoUnref(tRoot);
+                        return pCtx->bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
                     }
                 }
 
