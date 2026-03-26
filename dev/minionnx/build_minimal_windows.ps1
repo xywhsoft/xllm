@@ -28,16 +28,38 @@ if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
 }
 
 if ([string]::IsNullOrWhiteSpace($OrtRepo)) {
-    throw "Provide -OrtRepo pointing at an ONNX Runtime source checkout."
+    if ($PrintOnly) {
+        $OrtRepo = "<ORT_REPO>"
+    } else {
+        throw "Provide -OrtRepo pointing at an ONNX Runtime source checkout."
+    }
 }
 
 $buildScript = Join-Path $OrtRepo "build.bat"
-if (-not (Test-Path $buildScript)) {
+if (-not (Test-Path $buildScript) -and -not $PrintOnly) {
     throw "Could not find build.bat under $OrtRepo"
 }
 
 $cmake = Get-Command cmake -ErrorAction SilentlyContinue
-$command = "`"$buildScript`" --config MinSizeRel --build_shared_lib --skip_tests --parallel --minimal_build --include_ops_by_config `"$ConfigPath`""
+
+$commandParts = @(
+    "`"$buildScript`""
+    "--update"
+    "--build"
+    "--config MinSizeRel"
+    "--build_shared_lib"
+    "--skip_tests"
+    "--parallel"
+    "--targets onnxruntime"
+    "--minimal_build"
+    "--disable_ml_ops"
+    "--disable_exceptions"
+    "--disable_rtti"
+    "--include_ops_by_config `"$ConfigPath`""
+    "--enable_reduced_operator_type_support"
+)
+
+$command = $commandParts -join " "
 
 Write-Host "Suggested minimal runtime build command:"
 Write-Host $command
