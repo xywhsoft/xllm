@@ -1,5 +1,6 @@
 #include "xllm.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +13,91 @@ static const char *demo_env(const char *sName, const char *sDefault)
 {
     const char *sValue = getenv(sName);
     return (sValue && sValue[0]) ? sValue : sDefault;
+}
+
+static bool demo_env_enabled(const char *sName)
+{
+    const char *sValue = getenv(sName);
+
+    if ( !sValue || !sValue[0] ) {
+        return false;
+    }
+    return strcmp(sValue, "1") == 0 ||
+           strcmp(sValue, "true") == 0 ||
+           strcmp(sValue, "TRUE") == 0 ||
+           strcmp(sValue, "on") == 0 ||
+           strcmp(sValue, "ON") == 0;
+}
+
+static uint32 demo_env_u32(const char *sName, uint32 uDefaultValue)
+{
+    const char *sValue = getenv(sName);
+    char *pEnd = NULL;
+    unsigned long uParsed;
+
+    if ( !sValue || !sValue[0] ) {
+        return uDefaultValue;
+    }
+
+    errno = 0;
+    uParsed = strtoul(sValue, &pEnd, 10);
+    if ( errno != 0 || pEnd == sValue || (pEnd && *pEnd != '\0') ) {
+        return uDefaultValue;
+    }
+    if ( uParsed == 0ul ) {
+        return uDefaultValue;
+    }
+    if ( uParsed > 0xfffffffful ) {
+        return 0xffffffffu;
+    }
+    return (uint32)uParsed;
+}
+
+static const char *demo_log_level_name(xllm_log_level eLevel)
+{
+    switch ( eLevel ) {
+        case XLLM_LOG_ERROR: return "error";
+        case XLLM_LOG_WARN: return "warn";
+        case XLLM_LOG_INFO: return "info";
+        case XLLM_LOG_DEBUG: return "debug";
+        case XLLM_LOG_TRACE: return "trace";
+        default: return "unknown";
+    }
+}
+
+static void demo_log_callback(void *pCtx, xllm_log_level eLevel, const char *sComponent, const char *sMessage)
+{
+    FILE *pOut = (FILE *)pCtx;
+
+    if ( !pOut ) {
+        pOut = stderr;
+    }
+    fprintf(
+        pOut,
+        "[xllm:%s:%s] %s\n",
+        demo_log_level_name(eLevel),
+        sComponent ? sComponent : "(null)",
+        sMessage ? sMessage : "(null)"
+    );
+    fflush(pOut);
+}
+
+static void demo_trace_callback(void *pCtx, xllm_trace_kind eKind, const xvalue *pPayload)
+{
+    FILE *pOut = (FILE *)pCtx;
+    char *sJson = NULL;
+
+    if ( !pOut ) {
+        pOut = stderr;
+    }
+    if ( pPayload && *pPayload ) {
+        sJson = (char *)xrtStringifyJSON(*pPayload, 0, NULL);
+    }
+    fprintf(pOut, "[xllm:trace:%d] %s\n", (int)eKind, sJson ? sJson : "(null)");
+    fflush(pOut);
+    if ( sJson ) {
+        xrtFree(sJson);
+    }
 }
 
 static char *build_vertex_base_url(const char *sProjectId, const char *sLocation)
@@ -91,7 +177,10 @@ int main(void)
     printf("auth     : %s\n\n", sAuthLabel);
     printf("Optional envs:\n");
     printf("  VERTEX_GEMINI_IMAGE_URL / VERTEX_GEMINI_IMAGE_PATH / VERTEX_GEMINI_IMAGE_FILE_ID\n");
-    printf("  VERTEX_GEMINI_FILE_URL / VERTEX_GEMINI_FILE_PATH / VERTEX_GEMINI_FILE_FILE_ID\n\n");
+    printf("  VERTEX_GEMINI_FILE_URL / VERTEX_GEMINI_FILE_PATH / VERTEX_GEMINI_FILE_FILE_ID\n");
+    printf("  VERTEX_GEMINI_TIMEOUT_MS\n");
+    printf("  VERTEX_GEMINI_DEBUG=1\n");
+    printf("  VERTEX_GEMINI_MULTIMODAL_STREAM=1\n\n");
 
     if ( !sBaseUrl || !sBaseUrl[0] ) {
         fprintf(stderr, "set VERTEX_GEMINI_BASE_URL or VERTEX_GEMINI_PROJECT_ID\n");
@@ -116,6 +205,11 @@ int main(void)
         fprintf(stderr, "failed to create runtime\n");
         xrtFree(sOwnedBaseUrl);
         return 4;
+    }
+    if ( demo_env_enabled("VERTEX_GEMINI_DEBUG") ) {
+        (void)xllm_runtime_set_log_callback(pRuntime, demo_log_callback, stderr);
+        (void)xllm_runtime_set_trace_callback(pRuntime, demo_trace_callback, stderr);
+        (void)xllm_runtime_set_debug_mode(pRuntime, XLLM_DEBUG_BODY, XLLM_REDACT_DEFAULT);
     }
     if ( xllm_register_vertex_gemini_native_adapter(pRuntime) != XRT_NET_OK ) {
         fprintf(stderr, "failed to register vertex gemini native adapter\n");
@@ -237,7 +331,12 @@ int main(void)
         return 0;
     }
 
-    tCallOpts.uTimeoutMs = 120000u;
+    tCallOpts.uTimeoutMs = demo_env_u32("VERTEX_GEMINI_TIMEOUT_MS", 120000u);
+    if ( demo_env_enabled("VERTEX_GEMINI_MULTIMODAL_STREAM") ) {
+        tCallOpts.eStreamMode = XLLM_STREAM_PREFER;
+    }
+
+    printf("timeout ms: %u\n\n", (unsigned)tCallOpts.uTimeoutMs);
 
     iStatus = xllm_send_ex(pLlm, &tTurn, &tCallOpts, &pResponse, &tError);
     if ( iStatus != XRT_NET_OK || !pResponse ) {

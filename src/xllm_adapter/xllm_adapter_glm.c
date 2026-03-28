@@ -80,6 +80,21 @@ static bool xllm__glm_message_requires_content_array(const xllm_message *pMessag
     return false;
 }
 
+static bool xllm__glm_message_has_unsupported_parts(const xllm_message *pMessage)
+{
+    size_t i;
+
+    if ( !pMessage ) {
+        return false;
+    }
+    for ( i = 0u; i < pMessage->iPartCount; ++i ) {
+        if ( !xllm__glm_part_is_native_supported(&pMessage->pParts[i]) ) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static int xllm__glm_append_content_part(
     xllm__json_builder *pBuilder,
     const xllm_content_part *pPart,
@@ -180,44 +195,6 @@ static int xllm__glm_append_content_part(
     }
 }
 
-static bool xllm__glm_request_needs_openai_fallback(
-    const xllm_request *pRequest,
-    const xllm_call_options *pOptions
-)
-{
-    size_t i;
-    (void)pOptions;
-
-    if ( !pRequest ) {
-        return true;
-    }
-    for ( i = 0u; i < pRequest->iMessageCount; ++i ) {
-        size_t j;
-        const xllm_message *pMessage = &pRequest->pMessages[i];
-
-        for ( j = 0u; j < pMessage->iPartCount; ++j ) {
-            if ( !xllm__glm_part_is_native_supported(&pMessage->pParts[j]) ) {
-                return true;
-            }
-        }
-    }
-    for ( i = 0u; i < pRequest->iContextBlockCount; ++i ) {
-        size_t j;
-        for ( j = 0u; j < pRequest->pContextBlocks[i].iMessageCount; ++j ) {
-            size_t k;
-            const xllm_message *pMessage = &pRequest->pContextBlocks[i].pMessages[j];
-
-            for ( k = 0u; k < pMessage->iPartCount; ++k ) {
-                if ( !xllm__glm_part_is_native_supported(&pMessage->pParts[k]) ) {
-                    return true;
-                }
-            }
-        }
-    }
-
-    return false;
-}
-
 static int xllm__glm_append_message(
     xllm__json_builder *pBuilder,
     const xllm_message *pMessage,
@@ -239,6 +216,10 @@ static int xllm__glm_append_message(
     sRole = xllm__openai_role_name(pMessage->eRole);
     if ( !sRole ) {
         xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "glm native adapter encountered unknown role");
+        return XRT_NET_ERROR;
+    }
+    if ( xllm__glm_message_has_unsupported_parts(pMessage) ) {
+        xllm__error_set(pError, XLLM_ERROR_UNSUPPORTED_INPUT_TYPE, "glm native adapter only supports text/json/image inputs");
         return XRT_NET_ERROR;
     }
     bUseContentArray = xllm__glm_message_requires_content_array(pMessage);
@@ -1427,9 +1408,6 @@ static int32 xllm__glm_native_chat(
     xllm_error *pError
 )
 {
-    if ( xllm__glm_request_needs_openai_fallback(pRequest, pOptions) ) {
-        return xllm__openai_compat_chat(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
-    }
     if ( pOptions && pOptions->eStreamMode != XLLM_STREAM_OFF ) {
         return xllm__glm_native_chat_stream_buffered(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
     }

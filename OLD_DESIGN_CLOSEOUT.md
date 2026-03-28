@@ -32,6 +32,38 @@
 - [smoke_matrix_report.json](/D:/Git/xllm/build/smoke_runs/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](/D:/Git/xllm/build/smoke_runs/smoke_matrix_report.txt)
 
+当前 matrix 已覆盖并通过这些 probe alias-env 入口：
+
+- `OPENAI_*`
+- `ANTHROPIC_*`
+- `GLM_*`
+- `MINIMAX_*`
+- `KIMI_*`
+- `QWEN_*`
+- `DOUBAO_*`
+- `GEMINI_*`
+- `VERTEX_GEMINI_*`
+
+当前 matrix 也已经覆盖并通过这些 probe 多模态 alias-env 入口：
+- `OPENAI_*`
+- `ANTHROPIC_*`
+- `GLM_*`
+- `MINIMAX_*`
+- `KIMI_*`
+- `QWEN_*`
+- `DOUBAO_*`
+- `GEMINI_*`
+- `VERTEX_GEMINI_*`
+
+当前 matrix 也已经纳入并通过这些平台直驱示例构建链：
+
+- `examples/glm/build.bat`
+- `examples/minimax/build.bat`
+- `examples/kimi/build.bat`
+- `examples/qwen/build.bat`
+- `examples/doubao/build.bat`
+- `examples/gemini/build.bat`
+
 ## 3. 已完成的旧设计范围
 
 ### 3.1 OpenAI-compatible
@@ -157,7 +189,46 @@
 - 如需走 inline image bytes，优先使用小尺寸图片
 - 更大图片、更多输入物料或资源专属 endpoint 的进一步验证，保留到下一轮设计/联调阶段
 
-## 7. 建议的切换点
+## 7. GLM / Kimi 多模态真实联调补充
+
+基于原生 adapter，已对 GLM / Kimi 做了一轮真实多模态补充联调，测试入口位于：
+
+- [glm_multimodal.c](/D:/Git/xllm/examples/glm/glm_multimodal.c)
+- [kimi_multimodal.c](/D:/Git/xllm/examples/kimi/kimi_multimodal.c)
+
+已确认可用的真实能力：
+
+- `image_url` 输入：
+  - GLM native 可用
+  - Kimi native 可用
+- 本地小图 `inline image bytes`：
+  - Azure OpenAI 已验证可用
+  - 本轮 GLM / Kimi 未再单独复测小图，但链路与原生输入构造保持一致
+
+已观察到的真实行为：
+
+- 对本地图片 `C:\1.png`（约 67 KB，编码后请求体约 89 KB）：
+  - GLM native 失败
+  - Kimi native 失败
+- 两者的失败表现一致：
+  - `transport_status=-4`
+  - `http_status=0`
+  - `error_code=network`
+- 相同图片改用公开 `image_url` 后，两家都能成功完成识图
+
+当前更合理的工程结论是：
+
+- `xllm` 的本地图像读取与 base64 data URL 构造并非整体失效；因为更小图片和 `image_url` 路径都已成功
+- 当前更像是特定 provider / 网关 / 路由对较大 inline image body 存在尺寸敏感行为
+- 因此本轮将其记录为“真实联调行为差异”，而不是直接归因到 `xllm` 输入编码 bug
+
+本轮收尾建议：
+
+- GLM / Kimi 真实多模态联调优先使用 `image_url`
+- 若必须测试 `inline image bytes`，优先先用小尺寸图片
+- 后续若要继续深挖大图行为，建议在下一轮设计/联调阶段结合 provider 官方端点差异继续验证
+
+## 8. 建议的切换点
 
 满足以下条件后，可以视为旧设计阶段完成，开始进入下一轮整体设计与开发：
 
@@ -165,3 +236,35 @@
 - OpenAI 真实联调至少完成一轮基础验证
 - 当前已接受限制已明确记录
 - 新一轮设计以 [MEMORY_DESIGN.md](/D:/Git/xllm/MEMORY_DESIGN.md) 为主线重新展开
+
+## 9. Unsupported Capability Baselines
+
+当前本地 `probe` matrix 已固定以下“明确不支持”的能力边界，并持续自动回归：
+
+- `probe_anthropic_json_schema_unsupported`
+  - `anthropic_native` 在未开启 best-effort 时，请求 `json_schema` 应返回 `unsupported_capability`
+- `probe_ollama_tool_choice_required_unsupported`
+  - `ollama_native` 请求 `tool_choice=required` 应返回 `unsupported_capability`
+- `probe_ollama_file_alias_envs_unsupported`
+  - `ollama_native` 的文件输入应返回 `unsupported_input_type`
+- `probe_ollama_image_file_id_alias_envs_unsupported`
+  - `ollama_native` 的图片 `file_id` 输入应返回 `unsupported_input_type`
+
+说明：
+
+- `ollama_native + json_schema` 当前不会在本地前置失败，而是会继续发请求；因此这条没有被记录成 unsupported 基线，避免把错误假设固化进回归。
+
+## 10. Additional ASCII Notes
+
+- `probe_qwen_named_tool_with_thinking_unsupported`
+  - `qwen_native` with `reasoning/thinking` enabled and `tool_choice=named`
+  - Expected local result: `unsupported_capability`
+  - Expected message: `qwen native thinking mode does not support forcing a specific tool`
+- `probe_gemini_tool_result_image_unsupported`
+  - `gemini_native` tool result with image/file content should fail locally
+  - Expected local result: `unsupported_input_type`
+  - Expected message: `gemini tool result currently supports only text/json parts`
+- `probe_vertex_gemini_tool_result_image_unsupported`
+  - `vertex_gemini_native` tool result with image/file content should fail locally
+  - Expected local result: `unsupported_input_type`
+  - Expected message: `gemini tool result currently supports only text/json parts`

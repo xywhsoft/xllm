@@ -1,0 +1,10 @@
+@echo off
+setlocal
+if not exist build mkdir build
+gcc -std=c11 -Wall -Wextra -I. -Ilib ^
+    -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
+    examples\smoke_real_provider_probe_glm_file_alias_envs_unsupported.c ^
+    -o build\smoke_real_provider_probe_glm_file_alias_envs_unsupported.exe ^
+    -lws2_32 -liphlpapi -lshell32 -lcrypt32
+if errorlevel 1 exit /b %errorlevel%
+build\smoke_real_provider_probe_glm_file_alias_envs_unsupported.exe

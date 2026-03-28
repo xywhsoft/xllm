@@ -800,6 +800,11 @@ static int xllm__qwen_build_body(
             return XRT_NET_ERROR;
         }
     }
+    if ( pOptions && pOptions->eStreamMode != XLLM_STREAM_OFF ) {
+        if ( !xllm__json_builder_append_cstr(pBody, ",\"stream\":true") ) {
+            return XRT_NET_ERROR;
+        }
+    }
 
     if ( !xllm__json_builder_append_cstr(pBody, "}}") ) {
         return XRT_NET_ERROR;
@@ -1073,7 +1078,7 @@ fail_root:
     return XRT_NET_ERROR;
 }
 
-static int32 xllm__qwen_native_chat(
+static int32 xllm__qwen_native_chat_direct(
     void *pCtx,
     const xllm_profile *pProfile,
     const xllm_request *pRequest,
@@ -1355,6 +1360,410 @@ fail:
     xllm__json_builder_reset(&tBody);
     xrtHttpRequestUnit(&tHttpRequest);
     return iStatus;
+}
+
+static int32 xllm__qwen_native_chat_stream_buffered(
+    void *pCtx,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
+)
+{
+    xllm_runtime *pRuntime = (xllm_runtime *)pCtx;
+    xllm__json_builder tBody;
+    xllm__openai_stream_context tStream;
+    xllm_effective_params tEffectiveParams;
+    xhttprequest tHttpRequest;
+    xhttpresponse *pHttpResponse = NULL;
+    xllm_response *pResponse = NULL;
+    char *sBody = NULL;
+    char *sUrl = NULL;
+    const char *sModel;
+    const char *sRequestId = NULL;
+    const char *sContentType = NULL;
+    xnet_result iNetStatus = XRT_NET_ERROR;
+    int iStatus = XRT_NET_ERROR;
+    bool bRetryable = false;
+    bool bTreatAsSse = false;
+    bool bParsedSse = false;
+    uint32 uAttempt = 0u;
+    uint32 uMaxAttempts = 1u;
+    uint32 uMessageCount = 0u;
+
+    if ( !pProfile || !pRequest || !ppResponse ) {
+        return XRT_NET_ERROR;
+    }
+    *ppResponse = NULL;
+
+    memset(&tBody, 0, sizeof(tBody));
+    memset(&tStream, 0, sizeof(tStream));
+    memset(&tEffectiveParams, 0, sizeof(tEffectiveParams));
+    xrtHttpRequestInit(&tHttpRequest);
+
+    if ( pOptions && pOptions->uMaxRetries > 0u ) {
+        uMaxAttempts += pOptions->uMaxRetries;
+    }
+    tStream.pProfile = pProfile;
+    tStream.pRequest = pRequest;
+    tStream.pOptions = pOptions;
+    tStream.pError = pError;
+    tStream.pRuntime = pRuntime;
+    tStream.iMessageOutputIndex = (size_t)-1;
+    tStream.iThinkingOutputIndex = (size_t)-1;
+    tStream.iRefusalOutputIndex = (size_t)-1;
+
+    sModel = xllm__openai_select_model(pProfile, pRequest, NULL);
+    tStream.sSelectedModel = sModel;
+    if ( !sModel || !sModel[0] ) {
+        xllm__error_set(pError, XLLM_ERROR_MODEL_NOT_FOUND, "no model bound for qwen request");
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__openai_fill_effective_params(
+            &tEffectiveParams,
+            pProfile,
+            pRequest,
+            pOptions ? pOptions->eStreamMode : XLLM_STREAM_PREFER
+         ) != XRT_NET_OK ) {
+        goto fail;
+    }
+    if ( xllm__qwen_build_body(&tBody, pRequest, &tEffectiveParams, pOptions, sModel, &uMessageCount, pError) != XRT_NET_OK ) {
+        goto fail;
+    }
+    sBody = xllm__json_builder_detach(&tBody);
+    if ( !sBody ) {
+        goto fail;
+    }
+    sUrl = xllm__qwen_build_url(pProfile, pRequest);
+    if ( !sUrl ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "qwen native profile missing base url");
+        goto fail;
+    }
+
+    if ( !xrtHttpRequestSetMethod(&tHttpRequest, "POST") ) goto fail;
+    if ( !xrtHttpRequestSetURL(&tHttpRequest, sUrl) ) goto fail;
+    if ( !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) goto fail;
+    if ( xllm__openai_fill_request_headers(&tHttpRequest, pProfile) != XRT_NET_OK ) goto fail;
+    if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ) goto fail;
+    if ( xllm__openai_apply_transport(&tHttpRequest, pRuntime, pProfile, pOptions, pError) != XRT_NET_OK ) goto fail;
+
+retry_execute:
+    ++uAttempt;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_DEBUG,
+        xllm__openai_family_component_name(pProfile),
+        "request start: model=%s streaming=true attempt=%u/%u body_bytes=%u",
+        sModel,
+        (unsigned)uAttempt,
+        (unsigned)uMaxAttempts,
+        (unsigned)strlen(sBody)
+    );
+    xllm__openai_trace_request(
+        pRuntime,
+        pProfile,
+        pRequest,
+        sModel,
+        true,
+        false,
+        uAttempt,
+        strlen(sBody)
+    );
+
+    pHttpResponse = xrtHttpExecuteSync(NULL, &tHttpRequest, &iNetStatus);
+    if ( !pHttpResponse ) {
+        if ( iNetStatus == XRT_NET_TIMEOUT ) {
+            xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "qwen native stream request timed out");
+            iStatus = XRT_NET_TIMEOUT;
+        } else if ( iNetStatus == XRT_NET_CANCELLED ) {
+            xllm__error_set(pError, XLLM_ERROR_CANCELLED, "qwen native stream request cancelled");
+            iStatus = XRT_NET_CANCELLED;
+        } else {
+            xllm__error_set(pError, XLLM_ERROR_NETWORK, "qwen native stream request failed");
+            iStatus = XRT_NET_ERROR;
+        }
+        goto fail;
+    }
+
+    sRequestId = xrtHttpResponseHeader(pHttpResponse, "x-request-id");
+    if ( pHttpResponse->iStatusCode >= 400u ) {
+        xvalue tErrorRoot = NULL;
+        if ( pHttpResponse->pBody && pHttpResponse->iBodyLen > 0u ) {
+            tErrorRoot = xrtParseJSON((str)pHttpResponse->pBody, pHttpResponse->iBodyLen);
+        }
+        xllm__qwen_fill_error_from_http(pError, pHttpResponse, tErrorRoot);
+        xllm__xvalue_release(&tErrorRoot);
+        goto fail;
+    }
+    if ( !pHttpResponse->pBody || pHttpResponse->iBodyLen == 0u ) {
+        xllm__error_set(pError, XLLM_ERROR_PARSE, "qwen native stream response body is empty");
+        goto fail;
+    }
+
+    sContentType = xrtHttpResponseHeader(pHttpResponse, "content-type");
+    bTreatAsSse = xllm__buffer_starts_with_sse_data(pHttpResponse->pBody, pHttpResponse->iBodyLen);
+    if ( !bTreatAsSse && sContentType ) {
+        bTreatAsSse = xllm__text_contains_ci(sContentType, "text/event-stream");
+    }
+
+    if ( bTreatAsSse ) {
+        if ( xllm__openai_stream_process_buffer(&tStream, pHttpResponse->pBody, pHttpResponse->iBodyLen) != XRT_NET_OK ) {
+            if ( pError && pError->eCode == XLLM_ERROR_NONE && tStream.bCancelled ) {
+                xllm__error_set(pError, XLLM_ERROR_CANCELLED, "qwen native stream cancelled");
+            }
+            iStatus = tStream.bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+            goto fail;
+        }
+        if ( tStream.iParsedBytes < pHttpResponse->iBodyLen ) {
+            size_t iRemain = pHttpResponse->iBodyLen - tStream.iParsedBytes;
+            if ( xllm__openai_stream_process_event_block(&tStream, pHttpResponse->pBody + tStream.iParsedBytes, iRemain) != XRT_NET_OK ) {
+                if ( pError && pError->eCode == XLLM_ERROR_NONE && tStream.bCancelled ) {
+                    xllm__error_set(pError, XLLM_ERROR_CANCELLED, "qwen native stream cancelled");
+                }
+                iStatus = tStream.bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+                goto fail;
+            }
+            tStream.iParsedBytes = pHttpResponse->iBodyLen;
+        }
+        bParsedSse = tStream.iParsedBytes > 0u || tStream.bDone || tStream.pResponse != NULL;
+    }
+
+    if ( bParsedSse ) {
+        if ( xllm__openai_stream_finalize_response(&tStream) != XRT_NET_OK ) {
+            if ( pError && pError->eCode == XLLM_ERROR_NONE && tStream.bCancelled ) {
+                xllm__error_set(pError, XLLM_ERROR_CANCELLED, "qwen native stream cancelled");
+            }
+            iStatus = tStream.bCancelled ? XRT_NET_CANCELLED : XRT_NET_ERROR;
+            goto fail;
+        }
+
+        pResponse = tStream.pResponse;
+        tStream.pResponse = NULL;
+        if ( !pResponse ) {
+            xllm__error_set(pError, XLLM_ERROR_PARSE, "qwen native stream did not produce a response");
+            goto fail;
+        }
+
+        *ppResponse = pResponse;
+        pResponse = NULL;
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_INFO,
+            xllm__openai_family_component_name(pProfile),
+            "response complete: model=%s streaming=true attempt=%u status=%s outputs=%u messages=%u",
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            (unsigned)uAttempt,
+            xllm__openai_response_status_name((*ppResponse)->eStatus),
+            (unsigned)(*ppResponse)->iOutputCount,
+            (unsigned)uMessageCount
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            pProfile,
+            *ppResponse,
+            (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+            pHttpResponse,
+            sRequestId,
+            NULL,
+            XRT_NET_OK,
+            uAttempt,
+            false,
+            true,
+            false
+        );
+        iStatus = XRT_NET_OK;
+        goto fail;
+    }
+
+    if ( pOptions && pOptions->eStreamMode == XLLM_STREAM_REQUIRE ) {
+        xllm__error_set(pError, XLLM_ERROR_UNSUPPORTED_CAPABILITY, "qwen native upstream did not return an SSE stream");
+        goto fail;
+    }
+
+    if ( xllm__qwen_parse_response(
+            pProfile,
+            pRequest,
+            pOptions,
+            &tEffectiveParams,
+            sModel,
+            (const char *)pHttpResponse->pBody,
+            pHttpResponse->iBodyLen,
+            &pResponse,
+            pError
+         ) != XRT_NET_OK ) {
+        iStatus = XRT_NET_ERROR;
+        goto fail;
+    }
+    if ( xllm__openai_emit_synthetic_events(pResponse, pOptions) != XRT_NET_OK ) {
+        xllm__error_set(pError, XLLM_ERROR_CANCELLED, "qwen native stream cancelled");
+        iStatus = XRT_NET_CANCELLED;
+        goto fail;
+    }
+
+    *ppResponse = pResponse;
+    pResponse = NULL;
+    xllm__openai_logf(
+        pRuntime,
+        XLLM_LOG_INFO,
+        xllm__openai_family_component_name(pProfile),
+        "response fallback complete: model=%s streaming=true attempt=%u status=%s outputs=%u messages=%u",
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        (unsigned)uAttempt,
+        xllm__openai_response_status_name((*ppResponse)->eStatus),
+        (unsigned)(*ppResponse)->iOutputCount,
+        (unsigned)uMessageCount
+    );
+    xllm__openai_trace_response(
+        pRuntime,
+        pProfile,
+        *ppResponse,
+        (*ppResponse)->sModel ? (*ppResponse)->sModel : sModel,
+        pHttpResponse,
+        sRequestId,
+        NULL,
+        XRT_NET_OK,
+        uAttempt,
+        false,
+        true,
+        false
+    );
+    iStatus = XRT_NET_OK;
+
+fail:
+    if ( iStatus != XRT_NET_OK ) {
+        int32 iTraceTransportStatus = pHttpResponse ? XRT_NET_OK : (iNetStatus != XRT_NET_OK ? (int32)iNetStatus : (int32)iStatus);
+        int32 iHttpStatus = pHttpResponse ? (int32)pHttpResponse->iStatusCode : (pError ? pError->iHttpStatus : 0);
+
+        bRetryable =
+            xllm__openai_error_is_retryable(pError ? pError->eCode : XLLM_ERROR_NONE) &&
+            !tStream.bStartEmitted &&
+            !tStream.bDone &&
+            tStream.uPayloadCount == 0u &&
+            tStream.pResponse == NULL;
+        if ( bRetryable && uAttempt < uMaxAttempts ) {
+            uint32 uDelayMs = xllm__openai_retry_delay_ms(pOptions, uAttempt);
+            xllm__openai_logf(
+                pRuntime,
+                XLLM_LOG_WARN,
+                xllm__openai_family_component_name(pProfile),
+                "response failed: model=%s streaming=true attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=true retry_in_ms=%u",
+                sModel ? sModel : "",
+                (unsigned)uAttempt,
+                (unsigned)uMaxAttempts,
+                (int)iTraceTransportStatus,
+                (int)iHttpStatus,
+                (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+                (unsigned)uDelayMs
+            );
+            xllm__openai_trace_response(
+                pRuntime,
+                pProfile,
+                NULL,
+                sModel,
+                pHttpResponse,
+                sRequestId,
+                pError,
+                iTraceTransportStatus,
+                uAttempt,
+                true,
+                true,
+                false
+            );
+            if ( pHttpResponse ) {
+                xrtHttpResponseDestroy(pHttpResponse);
+                pHttpResponse = NULL;
+            }
+            if ( pResponse ) {
+                xllm_response_free(pResponse);
+                pResponse = NULL;
+            }
+            if ( tStream.pResponse ) {
+                xllm_response_free(tStream.pResponse);
+                tStream.pResponse = NULL;
+            }
+            xllm_error_free(pError);
+            if ( pError ) {
+                xllm_error_init(pError);
+            }
+            memset(&tStream, 0, sizeof(tStream));
+            tStream.pProfile = pProfile;
+            tStream.pRequest = pRequest;
+            tStream.pOptions = pOptions;
+            tStream.pError = pError;
+            tStream.pRuntime = pRuntime;
+            tStream.iMessageOutputIndex = (size_t)-1;
+            tStream.iThinkingOutputIndex = (size_t)-1;
+            tStream.iRefusalOutputIndex = (size_t)-1;
+            tStream.sSelectedModel = sModel;
+            xllm__openai_retry_sleep(uDelayMs);
+            goto retry_execute;
+        }
+
+        xllm__openai_logf(
+            pRuntime,
+            XLLM_LOG_WARN,
+            xllm__openai_family_component_name(pProfile),
+            "response failed: model=%s streaming=true attempt=%u/%u transport_status=%d http_status=%d error=%s retryable=%s",
+            sModel ? sModel : "",
+            (unsigned)(uAttempt ? uAttempt : 1u),
+            (unsigned)uMaxAttempts,
+            (int)iTraceTransportStatus,
+            (int)iHttpStatus,
+            (pError && pError->eCode != XLLM_ERROR_NONE) ? xllm__openai_error_code_name(pError->eCode) : "unknown",
+            bRetryable ? "true" : "false"
+        );
+        xllm__openai_trace_response(
+            pRuntime,
+            pProfile,
+            NULL,
+            sModel,
+            pHttpResponse,
+            sRequestId,
+            pError,
+            iTraceTransportStatus,
+            (uAttempt ? uAttempt : 1u),
+            bRetryable,
+            true,
+            false
+        );
+    }
+
+    if ( pHttpResponse ) {
+        xrtHttpResponseDestroy(pHttpResponse);
+    }
+    if ( pResponse ) {
+        xllm_response_free(pResponse);
+    }
+    if ( tStream.pResponse ) {
+        xllm_response_free(tStream.pResponse);
+    }
+    if ( sBody ) {
+        xrtFree(sBody);
+    }
+    if ( sUrl ) {
+        xrtFree(sUrl);
+    }
+    xllm__effective_params_reset(&tEffectiveParams);
+    xllm__json_builder_reset(&tBody);
+    xrtHttpRequestUnit(&tHttpRequest);
+    return iStatus;
+}
+
+static int32 xllm__qwen_native_chat(
+    void *pCtx,
+    const xllm_profile *pProfile,
+    const xllm_request *pRequest,
+    const xllm_call_options *pOptions,
+    xllm_response **ppResponse,
+    xllm_error *pError
+)
+{
+    if ( pOptions && pOptions->eStreamMode != XLLM_STREAM_OFF ) {
+        return xllm__qwen_native_chat_stream_buffered(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
+    }
+    return xllm__qwen_native_chat_direct(pCtx, pProfile, pRequest, pOptions, ppResponse, pError);
 }
 
 XLLM_API int xllm_register_qwen_native_adapter(xllm_runtime *pRuntime)

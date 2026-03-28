@@ -300,7 +300,7 @@ static int xllm__gemini_stream_process_root(
     }
 
     tCandidates = xllm__json_table_get(tRoot, "candidates");
-    if ( !tCandidates || xvoType(tCandidates) != XVO_DT_ARRAY || xvoGetSize(tCandidates) == 0u ) {
+    if ( !tCandidates || xvoType(tCandidates) != XVO_DT_ARRAY || xvoArrayItemCount(tCandidates) == 0u ) {
         xllm__openai_trace_stream(pCtx->pRuntime, pCtx, "payload", iPayloadLen);
         return XRT_NET_OK;
     }
@@ -351,7 +351,7 @@ static int xllm__gemini_stream_process_root(
         return XRT_NET_OK;
     }
 
-    for ( i = 0u; i < xvoGetSize(tParts); ++i ) {
+    for ( i = 0u; i < xvoArrayItemCount(tParts); ++i ) {
         xvalue tPartObj = xvoArrayGetValue(tParts, (uint32)i);
         xvalue tFunctionCall = xllm__json_table_get(tPartObj, "functionCall");
         const char *sText = xllm__json_table_get_text(tPartObj, "text");
@@ -1598,7 +1598,7 @@ static int xllm__gemini_parse_response(
     }
 
     tCandidates = xllm__json_table_get(tRoot, "candidates");
-    if ( !tCandidates || xvoType(tCandidates) != XVO_DT_ARRAY || xvoGetSize(tCandidates) == 0u ) {
+    if ( !tCandidates || xvoType(tCandidates) != XVO_DT_ARRAY || xvoArrayItemCount(tCandidates) == 0u ) {
         pResponse->eStatus = XLLM_STATUS_ERRORED;
         pResponse->sFinishReason = xllm__dup_cstr("error");
         pResponse->sVisibleText = xllm__dup_cstr("");
@@ -1615,7 +1615,7 @@ static int xllm__gemini_parse_response(
     tParts = xllm__json_table_get(tContent, "parts");
 
     if ( tParts && xvoType(tParts) == XVO_DT_ARRAY ) {
-        for ( i = 0u; i < xvoGetSize(tParts); ++i ) {
+        for ( i = 0u; i < xvoArrayItemCount(tParts); ++i ) {
             xvalue tPartObj = xvoArrayGetValue(tParts, (uint32)i);
             const char *sText = xllm__json_table_get_text(tPartObj, "text");
             xvalue tFunctionCall = xllm__json_table_get(tPartObj, "functionCall");
@@ -1624,7 +1624,7 @@ static int xllm__gemini_parse_response(
 
             (void)xllm__json_table_get_bool(tPartObj, "thought", &bThought);
 
-            if ( tFunctionCall ) {
+            if ( tFunctionCall && xvoType(tFunctionCall) == XVO_DT_TABLE ) {
                 const char *sName = xllm__json_table_get_text(tFunctionCall, "name");
                 xvalue tArgs = xllm__json_table_get(tFunctionCall, "args");
                 xllm_output_item tToolOutput;

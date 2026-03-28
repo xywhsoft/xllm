@@ -65,6 +65,30 @@ cmd /c build_real_provider_probe_example.bat
 - `XLLM_REAL_BASE_URL`
 - `XLLM_REAL_MODEL`
 
+如果不想重复设置通用 `XLLM_REAL_*` 变量，`real_provider_probe` 现在也支持直接读取平台别名环境变量。
+当前已由本地 smoke 覆盖并验证过的别名入口包括：
+
+- `OPENAI_*`
+- `ANTHROPIC_*`
+- `GLM_*`
+- `MINIMAX_*`
+- `KIMI_*`
+- `QWEN_*`
+- `DOUBAO_*`
+- `GEMINI_*`
+- `VERTEX_GEMINI_*`
+
+当前也已经有本地 smoke 验证过的多模态 alias-env probe 入口：
+- `OPENAI_*`
+- `ANTHROPIC_*`
+- `GLM_*`
+- `MINIMAX_*`
+- `KIMI_*`
+- `QWEN_*`
+- `DOUBAO_*`
+- `GEMINI_*`
+- `VERTEX_GEMINI_*`
+
 常见示例：
 
 ```powershell
@@ -219,6 +243,8 @@ runner 会：
   - `api_key_header`
 - `XLLM_REAL_AUTH_HEADER`
 - `XLLM_REAL_AUTH_SCHEME`
+- `*_AUTH_KIND / *_AUTH_HEADER / *_AUTH_SCHEME`
+  - probe 现在也支持平台别名认证变量，例如 `AZURE_OPENAI_AUTH_KIND`、`OPENAI_AUTH_HEADER`、`VERTEX_GEMINI_AUTH_KIND`
 - `XLLM_REAL_OPENAI_ORGANIZATION`
 - `XLLM_REAL_OPENAI_PROJECT`
 - `XLLM_REAL_ANTHROPIC_VERSION`
@@ -373,6 +399,20 @@ runner 会：
 - 再确认结构化输出
 - 最后再看工具和多模态
 
+## Unsupported Capability Notes
+
+当前本地 `probe` matrix 还固定了两条与真实联调直接相关的“已知不支持”行为：
+
+- `anthropic_native + json_schema`
+  - 未开启 best-effort 时，预期本地返回 `unsupported_capability`
+- `ollama_native + tool_choice=required`
+  - 预期本地返回 `unsupported_capability`
+
+另外需要注意：
+
+- `ollama_native + json_schema` 当前不会在本地前置拒绝，而是会继续尝试请求上游。
+- 因此这条行为目前不作为 unsupported smoke 基线，而是保留为“实现现状”，后续在新设计阶段再统一评估。
+
 ## Azure OpenAI 真实联调备注
 
 当前仓库已提供一组 Azure OpenAI 专用示例，位于：
@@ -413,8 +453,62 @@ runner 会：
 - 如需测试 inline image bytes，优先使用小尺寸图片
 - 如需继续排查大图行为，建议单独对资源专属 endpoint 或不同网关路径复测
 
+## GLM / Kimi 多模态真实联调补充
+
+基于原生 adapter，已补充验证：
+
+- [glm_multimodal.c](/D:/Git/xllm/examples/glm/glm_multimodal.c)
+- [kimi_multimodal.c](/D:/Git/xllm/examples/kimi/kimi_multimodal.c)
+
+并为两条示例增加了便于排障的环境变量：
+
+- GLM：
+  - `GLM_DEBUG=1`
+  - `GLM_TIMEOUT_MS`
+- Kimi：
+  - `KIMI_DEBUG=1`
+  - `KIMI_TIMEOUT_MS`
+  - `KIMI_IMAGE_FILE_ID`
+
+当前真实结论：
+
+- `image_url` 输入：
+  - GLM native 成功
+  - Kimi native 成功
+- 本地图片 `C:\1.png`（约 67 KB，最终请求体约 89 KB）：
+  - GLM native 失败
+  - Kimi native 失败
+- 两家的失败表现一致：
+  - `transport_status=-4`
+  - `http_status=0`
+  - `error_code=network`
+
+因此当前建议是：
+
+- GLM / Kimi 的真实多模态联调优先走 `image_url`
+- 若要测 `inline image bytes`，先用小图
+- 对较大 inline 图像的异常关闭连接行为，先视为 provider / 网关侧真实行为差异记录，后续再结合官方端点继续复测
+
 ## 建议
 
 - 保留现有 smoke，继续作为离线回归基线
 - 对难模拟、模拟价值低的 provider 特性，直接以真实 probe 结果为准
 - 最终平台适配是否稳定，以真实 key 联调结果为准
+
+## Additional ASCII Notes
+
+- `probe_qwen_named_tool_with_thinking_unsupported`
+  - Adapter: `qwen_native`
+  - Trigger: `XLLM_REAL_REASONING=medium` with `XLLM_REAL_TOOL_CHOICE=named`
+  - Expected result: `unsupported_capability`
+  - Expected message: `qwen native thinking mode does not support forcing a specific tool`
+- `probe_gemini_tool_result_image_unsupported`
+  - Adapter: `gemini_native`
+  - Trigger: tool loop enabled with `GEMINI_TOOL_RESULT_IMAGE_URL`
+  - Expected result: `unsupported_input_type`
+  - Expected message: `gemini tool result currently supports only text/json parts`
+- `probe_vertex_gemini_tool_result_image_unsupported`
+  - Adapter: `vertex_gemini_native`
+  - Trigger: tool loop enabled with `VERTEX_GEMINI_TOOL_RESULT_IMAGE_URL`
+  - Expected result: `unsupported_input_type`
+  - Expected message: `gemini tool result currently supports only text/json parts`

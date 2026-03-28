@@ -76,6 +76,142 @@ static const char *demo_env_optional(const char *sName, const char *sDefaultValu
     return sValue;
 }
 
+static const char *demo_env_optional2(const char *sNameA, const char *sNameB, const char *sDefaultValue)
+{
+    const char *sValue = demo_env_optional(sNameA, NULL);
+
+    if ( sValue != NULL && *sValue != '\0' ) {
+        return sValue;
+    }
+    return demo_env_optional(sNameB, sDefaultValue);
+}
+
+static const char *demo_adapter_base_url(const char *sAdapter)
+{
+    const char *sValue = demo_env_optional("XLLM_REAL_BASE_URL", NULL);
+
+    if ( sValue != NULL && *sValue != '\0' ) {
+        return sValue;
+    }
+    if ( sAdapter == NULL || *sAdapter == '\0' ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_BASE_URL", "OPENAI_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional("GLM_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional("MINIMAX_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional("KIMI_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional("ANTHROPIC_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+        return demo_env_optional("OLLAMA_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("GEMINI_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("VERTEX_GEMINI_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_BASE_URL", "DASHSCOPE_BASE_URL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_BASE_URL", "ARK_BASE_URL", NULL);
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_model(const char *sAdapter)
+{
+    const char *sValue = demo_env_optional("XLLM_REAL_MODEL", NULL);
+
+    if ( sValue != NULL && *sValue != '\0' ) {
+        return sValue;
+    }
+    if ( sAdapter == NULL || *sAdapter == '\0' ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_DEPLOYMENT", "OPENAI_MODEL", demo_env_optional("AZURE_OPENAI_MODEL", NULL));
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional("GLM_MODEL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional("MINIMAX_MODEL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional("KIMI_MODEL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional("ANTHROPIC_MODEL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+        return demo_env_optional("OLLAMA_MODEL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("GEMINI_MODEL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("VERTEX_GEMINI_MODEL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_MODEL", "DASHSCOPE_MODEL", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_MODEL", "ARK_MODEL", NULL);
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_api_key(const char *sAdapter)
+{
+    const char *sValue = demo_env_optional("XLLM_REAL_API_KEY", NULL);
+
+    if ( sValue != NULL && *sValue != '\0' ) {
+        return sValue;
+    }
+    if ( sAdapter == NULL || *sAdapter == '\0' ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_API_KEY", "OPENAI_API_KEY", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional("GLM_API_KEY", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional("MINIMAX_API_KEY", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional("KIMI_API_KEY", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional("ANTHROPIC_API_KEY", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("GEMINI_API_KEY", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("VERTEX_GEMINI_API_KEY", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_API_KEY", "DASHSCOPE_API_KEY", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_API_KEY", "ARK_API_KEY", NULL);
+    }
+    return NULL;
+}
+
 static bool demo_env_bool(const char *sName, bool bDefaultValue)
 {
     const char *sValue = getenv(sName);
@@ -389,10 +525,85 @@ static int demo_parse_header_list(const char *sInput, xllm_header **ppHeaders, s
     return XRT_NET_OK;
 }
 
-static xllm_stream_mode demo_stream_mode_from_env(void)
+static const char *demo_adapter_timeout_env(const char *sAdapter)
+{
+    if ( sAdapter == NULL || *sAdapter == '\0' ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return "AZURE_OPENAI_MULTIMODAL_TIMEOUT_MS";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return "GLM_TIMEOUT_MS";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return "KIMI_TIMEOUT_MS";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return "QWEN_TIMEOUT_MS";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return "DOUBAO_TIMEOUT_MS";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return "GEMINI_TIMEOUT_MS";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return "VERTEX_GEMINI_TIMEOUT_MS";
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_timeout_env2(const char *sAdapter)
+{
+    if ( sAdapter != NULL && strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return "ARK_TIMEOUT_MS";
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_stream_env(const char *sAdapter)
+{
+    if ( sAdapter == NULL || *sAdapter == '\0' ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return "AZURE_OPENAI_MULTIMODAL_STREAM";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return "QWEN_MULTIMODAL_STREAM";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return "DOUBAO_MULTIMODAL_STREAM";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return "GEMINI_MULTIMODAL_STREAM";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return "VERTEX_GEMINI_MULTIMODAL_STREAM";
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_stream_env2(const char *sAdapter)
+{
+    if ( sAdapter != NULL && strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return "ARK_MULTIMODAL_STREAM";
+    }
+    return NULL;
+}
+
+static xllm_stream_mode demo_stream_mode_from_env(const char *sAdapter)
 {
     const char *sValue = getenv("XLLM_REAL_STREAM");
     if ( sValue == NULL || *sValue == '\0' ) {
+        const char *sAlias = demo_adapter_stream_env(sAdapter);
+        const char *sAlias2 = demo_adapter_stream_env2(sAdapter);
+
+        if ( (sAlias && demo_env_bool(sAlias, false)) ||
+             (sAlias2 && demo_env_bool(sAlias2, false)) ) {
+            return XLLM_STREAM_PREFER;
+        }
         return XLLM_STREAM_OFF;
     }
     if ( demo_stricmp(sValue, "require") == 0 ) {
@@ -455,13 +666,181 @@ static bool demo_tool_kind_is_provider(void)
     return (sKind != NULL && demo_stricmp(sKind, "provider") == 0);
 }
 
-static int demo_apply_tool_choice_from_env(xllm_turn *pTurn)
+static const char *demo_adapter_tool_choice(const char *sAdapter)
 {
-    const char *sToolChoice = demo_env_optional("XLLM_REAL_TOOL_CHOICE", NULL);
-    const char *sToolChoiceName = demo_env_optional(
-        "XLLM_REAL_TOOL_CHOICE_NAME",
-        demo_env_optional("XLLM_REAL_TOOL_WIRE_NAME", NULL)
+    if ( demo_env_has_value("XLLM_REAL_TOOL_CHOICE") ) {
+        return getenv("XLLM_REAL_TOOL_CHOICE");
+    }
+    if ( sAdapter == NULL ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_TOOL_CHOICE", "OPENAI_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+        return demo_env_optional("OLLAMA_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional("ANTHROPIC_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional("GLM_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional("MINIMAX_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional("KIMI_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_TOOL_CHOICE", "DASHSCOPE_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_TOOL_CHOICE", "ARK_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("GEMINI_TOOL_CHOICE", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("VERTEX_GEMINI_TOOL_CHOICE", NULL);
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_tool_choice_name(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_CHOICE_NAME") ) {
+        return getenv("XLLM_REAL_TOOL_CHOICE_NAME");
+    }
+    if ( demo_env_has_value("XLLM_REAL_TOOL_WIRE_NAME") ) {
+        return getenv("XLLM_REAL_TOOL_WIRE_NAME");
+    }
+    if ( sAdapter == NULL ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2(
+            "AZURE_OPENAI_TOOL_CHOICE_NAME",
+            "OPENAI_TOOL_CHOICE_NAME",
+            demo_env_optional2("AZURE_OPENAI_TOOL_WIRE_NAME", "OPENAI_TOOL_WIRE_NAME", NULL)
+        );
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+        return demo_env_optional2("OLLAMA_TOOL_CHOICE_NAME", "OLLAMA_TOOL_WIRE_NAME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional2("ANTHROPIC_TOOL_CHOICE_NAME", "ANTHROPIC_TOOL_WIRE_NAME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional2("GLM_TOOL_CHOICE_NAME", "GLM_TOOL_WIRE_NAME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional2("MINIMAX_TOOL_CHOICE_NAME", "MINIMAX_TOOL_WIRE_NAME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional2("KIMI_TOOL_CHOICE_NAME", "KIMI_TOOL_WIRE_NAME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_TOOL_CHOICE_NAME", "QWEN_TOOL_WIRE_NAME", demo_env_optional2("DASHSCOPE_TOOL_CHOICE_NAME", "DASHSCOPE_TOOL_WIRE_NAME", NULL));
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_TOOL_CHOICE_NAME", "DOUBAO_TOOL_WIRE_NAME", demo_env_optional2("ARK_TOOL_CHOICE_NAME", "ARK_TOOL_WIRE_NAME", NULL));
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional2("GEMINI_TOOL_CHOICE_NAME", "GEMINI_TOOL_WIRE_NAME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional2("VERTEX_GEMINI_TOOL_CHOICE_NAME", "VERTEX_GEMINI_TOOL_WIRE_NAME", NULL);
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_tool_result_text(const char *sAdapter);
+static const char *demo_adapter_tool_result_image_url(const char *sAdapter);
+static const char *demo_adapter_tool_result_image_file_id(const char *sAdapter);
+static const char *demo_adapter_tool_result_file_url(const char *sAdapter);
+static const char *demo_adapter_tool_result_file_file_id(const char *sAdapter);
+
+static bool demo_adapter_tool_enabled(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_ENABLE_TOOL") ) {
+        return demo_env_bool("XLLM_REAL_ENABLE_TOOL", false);
+    }
+    if ( sAdapter != NULL ) {
+        if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+            if ( demo_env_has_value("AZURE_OPENAI_ENABLE_TOOL") ||
+                 demo_env_has_value("OPENAI_ENABLE_TOOL") ) {
+                return demo_env_bool("AZURE_OPENAI_ENABLE_TOOL", demo_env_bool("OPENAI_ENABLE_TOOL", false));
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+            if ( demo_env_has_value("OLLAMA_ENABLE_TOOL") ) {
+                return demo_env_bool("OLLAMA_ENABLE_TOOL", false);
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+            if ( demo_env_has_value("ANTHROPIC_ENABLE_TOOL") ) {
+                return demo_env_bool("ANTHROPIC_ENABLE_TOOL", false);
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+            if ( demo_env_has_value("GLM_ENABLE_TOOL") ) {
+                return demo_env_bool("GLM_ENABLE_TOOL", false);
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+            if ( demo_env_has_value("MINIMAX_ENABLE_TOOL") ) {
+                return demo_env_bool("MINIMAX_ENABLE_TOOL", false);
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+            if ( demo_env_has_value("KIMI_ENABLE_TOOL") ) {
+                return demo_env_bool("KIMI_ENABLE_TOOL", false);
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+            if ( demo_env_has_value("QWEN_ENABLE_TOOL") ||
+                 demo_env_has_value("DASHSCOPE_ENABLE_TOOL") ) {
+                return demo_env_bool("QWEN_ENABLE_TOOL", demo_env_bool("DASHSCOPE_ENABLE_TOOL", false));
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+            if ( demo_env_has_value("DOUBAO_ENABLE_TOOL") ||
+                 demo_env_has_value("ARK_ENABLE_TOOL") ) {
+                return demo_env_bool("DOUBAO_ENABLE_TOOL", demo_env_bool("ARK_ENABLE_TOOL", false));
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+            if ( demo_env_has_value("GEMINI_ENABLE_TOOL") ) {
+                return demo_env_bool("GEMINI_ENABLE_TOOL", false);
+            }
+        } else if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+            if ( demo_env_has_value("VERTEX_GEMINI_ENABLE_TOOL") ) {
+                return demo_env_bool("VERTEX_GEMINI_ENABLE_TOOL", false);
+            }
+        }
+    }
+    if ( demo_env_has_value("XLLM_REAL_TOOL_KIND") ||
+         demo_env_has_value("XLLM_REAL_TOOL_CHOICE") ||
+         demo_env_has_value("XLLM_REAL_TOOL_REQUIRED") ||
+         demo_env_has_value("XLLM_REAL_TOOL_ID") ||
+         demo_env_has_value("XLLM_REAL_TOOL_WIRE_NAME") ||
+         demo_env_has_value("XLLM_REAL_TOOL_SCHEMA") ||
+         demo_env_has_value("XLLM_REAL_PROVIDER_TOOL_JSON") ||
+         demo_env_has_value("XLLM_REAL_TOOL_RESULT_TEXT") ||
+         demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_URL") ||
+         demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_FILE_ID") ||
+         demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_URL") ||
+         demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_FILE_ID") ) {
+        return true;
+    }
+    return (
+        demo_adapter_tool_choice(sAdapter) != NULL ||
+        demo_adapter_tool_choice_name(sAdapter) != NULL ||
+        demo_adapter_tool_result_text(sAdapter) != NULL ||
+        demo_adapter_tool_result_image_url(sAdapter) != NULL ||
+        demo_adapter_tool_result_image_file_id(sAdapter) != NULL ||
+        demo_adapter_tool_result_file_url(sAdapter) != NULL ||
+        demo_adapter_tool_result_file_file_id(sAdapter) != NULL
     );
+}
+
+static int demo_apply_tool_choice_from_env(const char *sAdapter, xllm_turn *pTurn)
+{
+    const char *sToolChoice = demo_adapter_tool_choice(sAdapter);
+    const char *sToolChoiceName = demo_adapter_tool_choice_name(sAdapter);
     bool bAllowParallel = demo_env_bool("XLLM_REAL_ALLOW_PARALLEL_TOOL_CALLS", false);
     xllm_tool_choice_mode eMode = XLLM_TOOL_CHOICE_AUTO;
 
@@ -1000,11 +1379,140 @@ static const char *demo_provider_name(const char *sAdapter)
     return "unknown";
 }
 
+static const char *demo_adapter_auth_kind(const char *sAdapter)
+{
+    const char *sValue = demo_env_optional("XLLM_REAL_AUTH_KIND", NULL);
+
+    if ( sValue != NULL && *sValue != '\0' ) {
+        return sValue;
+    }
+    if ( sAdapter == NULL || *sAdapter == '\0' ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_AUTH_KIND", "OPENAI_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional("GLM_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional("MINIMAX_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional("KIMI_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional("ANTHROPIC_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+        return demo_env_optional("OLLAMA_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("GEMINI_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("VERTEX_GEMINI_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_AUTH_KIND", "DASHSCOPE_AUTH_KIND", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_AUTH_KIND", "ARK_AUTH_KIND", NULL);
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_auth_header(const char *sAdapter)
+{
+    const char *sValue = getenv("XLLM_REAL_AUTH_HEADER");
+
+    if ( sValue != NULL && *sValue != '\0' ) {
+        return sValue;
+    }
+    if ( sAdapter == NULL || *sAdapter == '\0' ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_AUTH_HEADER", "OPENAI_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional("GLM_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional("MINIMAX_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional("KIMI_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional("ANTHROPIC_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+        return demo_env_optional("OLLAMA_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("GEMINI_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("VERTEX_GEMINI_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_AUTH_HEADER", "DASHSCOPE_AUTH_HEADER", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_AUTH_HEADER", "ARK_AUTH_HEADER", NULL);
+    }
+    return NULL;
+}
+
+static const char *demo_adapter_auth_scheme(const char *sAdapter)
+{
+    const char *sValue = demo_env_optional("XLLM_REAL_AUTH_SCHEME", NULL);
+
+    if ( sValue != NULL && *sValue != '\0' ) {
+        return sValue;
+    }
+    if ( sAdapter == NULL || *sAdapter == '\0' ) {
+        return NULL;
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_AUTH_SCHEME", "OPENAI_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional("GLM_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional("MINIMAX_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional("KIMI_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional("ANTHROPIC_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+        return demo_env_optional("OLLAMA_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("GEMINI_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("VERTEX_GEMINI_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_AUTH_SCHEME", "DASHSCOPE_AUTH_SCHEME", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_AUTH_SCHEME", "ARK_AUTH_SCHEME", NULL);
+    }
+    return NULL;
+}
+
 static int demo_configure_auth(xllm_profile *pProfile, const char *sAdapter)
 {
-    const char *sAuthKind = demo_env_optional("XLLM_REAL_AUTH_KIND", NULL);
-    const char *sApiKey = getenv("XLLM_REAL_API_KEY");
-    const char *sHeaderName = getenv("XLLM_REAL_AUTH_HEADER");
+    const char *sAuthKind = demo_adapter_auth_kind(sAdapter);
+    const char *sApiKey = demo_adapter_api_key(sAdapter);
+    const char *sHeaderName = demo_adapter_auth_header(sAdapter);
 
     if ( sAuthKind == NULL || *sAuthKind == '\0' ) {
         if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
@@ -1031,14 +1539,14 @@ static int demo_configure_auth(xllm_profile *pProfile, const char *sAdapter)
     }
 
     if ( sApiKey == NULL || *sApiKey == '\0' ) {
-        fprintf(stderr, "XLLM_REAL_API_KEY is required for auth kind %s\n", sAuthKind);
+        fprintf(stderr, "API key is required for auth kind %s (set XLLM_REAL_API_KEY or adapter-specific *_API_KEY)\n", sAuthKind);
         return -1;
     }
 
     if ( demo_stricmp(sAuthKind, "bearer") == 0 ) {
         pProfile->tAuth.eKind = XLLM_AUTH_BEARER;
         pProfile->tAuth.sSecret = sApiKey;
-        pProfile->tAuth.sScheme = demo_env_optional("XLLM_REAL_AUTH_SCHEME", "Bearer");
+        pProfile->tAuth.sScheme = demo_env_optional(demo_adapter_auth_scheme(sAdapter), "Bearer");
         return 0;
     }
 
@@ -1061,6 +1569,68 @@ static int demo_configure_auth(xllm_profile *pProfile, const char *sAdapter)
 
     fprintf(stderr, "unsupported XLLM_REAL_AUTH_KIND: %s\n", sAuthKind);
     return -1;
+}
+
+static int demo_apply_vertex_credentials_from_env(xllm_profile *pProfile, const char *sAdapter)
+{
+    const char *sCredentialsPath;
+    const char *sCredentialsJson;
+    bool bUseAdc;
+    xvalue tVendorExtra;
+
+    if ( pProfile == NULL || sAdapter == NULL || strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) != 0 ) {
+        return 0;
+    }
+
+    sCredentialsPath = demo_env_optional2(
+        "XLLM_REAL_VERTEX_CREDENTIALS_PATH",
+        "VERTEX_GEMINI_CREDENTIALS_PATH",
+        NULL
+    );
+    sCredentialsJson = demo_env_optional2(
+        "XLLM_REAL_VERTEX_CREDENTIALS_JSON",
+        "VERTEX_GEMINI_CREDENTIALS_JSON",
+        NULL
+    );
+    bUseAdc = demo_env_bool("XLLM_REAL_VERTEX_USE_ADC", false) ||
+              demo_env_bool("VERTEX_GEMINI_USE_ADC", false);
+
+    if ( (!sCredentialsPath || !sCredentialsPath[0]) &&
+         (!sCredentialsJson || !sCredentialsJson[0]) &&
+         !bUseAdc ) {
+        return 0;
+    }
+
+    tVendorExtra = xvoCreateTable();
+    if ( tVendorExtra == NULL ) {
+        fprintf(stderr, "failed to create vertex vendor extra table\n");
+        return -1;
+    }
+
+    if ( sCredentialsPath && sCredentialsPath[0] ) {
+        if ( !xvoTableSetText(tVendorExtra, "vertex_credentials_path", 0u, (ptr)sCredentialsPath, 0u, TRUE) ) {
+            xvoUnref(tVendorExtra);
+            fprintf(stderr, "failed to set vertex_credentials_path\n");
+            return -1;
+        }
+    }
+    if ( sCredentialsJson && sCredentialsJson[0] ) {
+        if ( !xvoTableSetText(tVendorExtra, "vertex_credentials_json", 0u, (ptr)sCredentialsJson, 0u, TRUE) ) {
+            xvoUnref(tVendorExtra);
+            fprintf(stderr, "failed to set vertex_credentials_json\n");
+            return -1;
+        }
+    }
+    if ( bUseAdc ) {
+        if ( !xvoTableSetText(tVendorExtra, "vertex_credentials_path", 0u, (ptr)"USE_ADC", 0u, TRUE) ) {
+            xvoUnref(tVendorExtra);
+            fprintf(stderr, "failed to set vertex ADC marker\n");
+            return -1;
+        }
+    }
+
+    pProfile->tProviderOptions.tVendorExtra = tVendorExtra;
+    return 0;
 }
 
 static int demo_apply_proxy_from_env(xllm_profile *pProfile)
@@ -1146,13 +1716,145 @@ static void demo_configure_profile_caps(
     }
 }
 
-static bool demo_tool_result_requires_multimodal_model(void)
+static const char *demo_adapter_tool_result_text(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_RESULT_TEXT") ) {
+        return getenv("XLLM_REAL_TOOL_RESULT_TEXT");
+    }
+    if ( sAdapter == NULL ) {
+        return "probe-value";
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_TOOL_RESULT_TEXT", "OPENAI_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) {
+        return demo_env_optional("OLLAMA_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) {
+        return demo_env_optional("ANTHROPIC_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) {
+        return demo_env_optional("GLM_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) {
+        return demo_env_optional("MINIMAX_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) {
+        return demo_env_optional("KIMI_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) {
+        return demo_env_optional2("QWEN_TOOL_RESULT_TEXT", "DASHSCOPE_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) {
+        return demo_env_optional2("DOUBAO_TOOL_RESULT_TEXT", "ARK_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("GEMINI_TOOL_RESULT_TEXT", "probe-value");
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) {
+        return demo_env_optional("VERTEX_GEMINI_TOOL_RESULT_TEXT", "probe-value");
+    }
+    return "probe-value";
+}
+
+static const char *demo_adapter_tool_result_image_url(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_URL") ) return getenv("XLLM_REAL_TOOL_RESULT_IMAGE_URL");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional2("AZURE_OPENAI_TOOL_RESULT_IMAGE_URL", "OPENAI_TOOL_RESULT_IMAGE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_TOOL_RESULT_IMAGE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_TOOL_RESULT_IMAGE_URL", "DASHSCOPE_TOOL_RESULT_IMAGE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_TOOL_RESULT_IMAGE_URL", "ARK_TOOL_RESULT_IMAGE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_TOOL_RESULT_IMAGE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_TOOL_RESULT_IMAGE_URL", NULL);
+    return NULL;
+}
+
+static const char *demo_adapter_tool_result_image_file_id(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_FILE_ID") ) return getenv("XLLM_REAL_TOOL_RESULT_IMAGE_FILE_ID");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional2("AZURE_OPENAI_TOOL_RESULT_IMAGE_FILE_ID", "OPENAI_TOOL_RESULT_IMAGE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_TOOL_RESULT_IMAGE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_TOOL_RESULT_IMAGE_FILE_ID", "DASHSCOPE_TOOL_RESULT_IMAGE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_TOOL_RESULT_IMAGE_FILE_ID", "ARK_TOOL_RESULT_IMAGE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_TOOL_RESULT_IMAGE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_TOOL_RESULT_IMAGE_FILE_ID", NULL);
+    return NULL;
+}
+
+static const char *demo_adapter_tool_result_image_mime(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_MIME") ) return getenv("XLLM_REAL_TOOL_RESULT_IMAGE_MIME");
+    if ( sAdapter == NULL ) return "image/png";
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional2("AZURE_OPENAI_TOOL_RESULT_IMAGE_MIME", "OPENAI_TOOL_RESULT_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_TOOL_RESULT_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_TOOL_RESULT_IMAGE_MIME", "DASHSCOPE_TOOL_RESULT_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_TOOL_RESULT_IMAGE_MIME", "ARK_TOOL_RESULT_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_TOOL_RESULT_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_TOOL_RESULT_IMAGE_MIME", "image/png");
+    return "image/png";
+}
+
+static const char *demo_adapter_tool_result_file_url(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_URL") ) return getenv("XLLM_REAL_TOOL_RESULT_FILE_URL");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional2("AZURE_OPENAI_TOOL_RESULT_FILE_URL", "OPENAI_TOOL_RESULT_FILE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_TOOL_RESULT_FILE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_TOOL_RESULT_FILE_URL", "DASHSCOPE_TOOL_RESULT_FILE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_TOOL_RESULT_FILE_URL", "ARK_TOOL_RESULT_FILE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_TOOL_RESULT_FILE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_TOOL_RESULT_FILE_URL", NULL);
+    return NULL;
+}
+
+static const char *demo_adapter_tool_result_file_file_id(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_FILE_ID") ) return getenv("XLLM_REAL_TOOL_RESULT_FILE_FILE_ID");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional2("AZURE_OPENAI_TOOL_RESULT_FILE_FILE_ID", "OPENAI_TOOL_RESULT_FILE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_TOOL_RESULT_FILE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_TOOL_RESULT_FILE_FILE_ID", "DASHSCOPE_TOOL_RESULT_FILE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_TOOL_RESULT_FILE_FILE_ID", "ARK_TOOL_RESULT_FILE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_TOOL_RESULT_FILE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_TOOL_RESULT_FILE_FILE_ID", NULL);
+    return NULL;
+}
+
+static const char *demo_adapter_tool_result_file_mime(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_MIME") ) return getenv("XLLM_REAL_TOOL_RESULT_FILE_MIME");
+    if ( sAdapter == NULL ) return "application/pdf";
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional2("AZURE_OPENAI_TOOL_RESULT_FILE_MIME", "OPENAI_TOOL_RESULT_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_TOOL_RESULT_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_TOOL_RESULT_FILE_MIME", "DASHSCOPE_TOOL_RESULT_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_TOOL_RESULT_FILE_MIME", "ARK_TOOL_RESULT_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_TOOL_RESULT_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_TOOL_RESULT_FILE_MIME", "application/pdf");
+    return "application/pdf";
+}
+
+static const char *demo_adapter_tool_result_file_name(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_NAME") ) return getenv("XLLM_REAL_TOOL_RESULT_FILE_NAME");
+    if ( sAdapter == NULL ) return "tool-result.bin";
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional2("AZURE_OPENAI_TOOL_RESULT_FILE_NAME", "OPENAI_TOOL_RESULT_FILE_NAME", "tool-result.bin");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_TOOL_RESULT_FILE_NAME", "tool-result.bin");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_TOOL_RESULT_FILE_NAME", "DASHSCOPE_TOOL_RESULT_FILE_NAME", "tool-result.bin");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_TOOL_RESULT_FILE_NAME", "ARK_TOOL_RESULT_FILE_NAME", "tool-result.bin");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_TOOL_RESULT_FILE_NAME", "tool-result.bin");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_TOOL_RESULT_FILE_NAME", "tool-result.bin");
+    return "tool-result.bin";
+}
+
+static bool demo_tool_result_requires_multimodal_model(const char *sAdapter)
 {
     return
-        demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_URL") ||
-        demo_env_has_value("XLLM_REAL_TOOL_RESULT_IMAGE_FILE_ID") ||
-        demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_URL") ||
-        demo_env_has_value("XLLM_REAL_TOOL_RESULT_FILE_FILE_ID");
+        (demo_adapter_tool_result_image_url(sAdapter) != NULL) ||
+        (demo_adapter_tool_result_image_file_id(sAdapter) != NULL) ||
+        (demo_adapter_tool_result_file_url(sAdapter) != NULL) ||
+        (demo_adapter_tool_result_file_file_id(sAdapter) != NULL);
 }
 
 static char *demo_xrt_dup_cstr(const char *sText)
@@ -1177,8 +1879,64 @@ static char *demo_xrt_dup_cstr(const char *sText)
 
 static int demo_override_optional_input_names(xllm_turn *pTurn)
 {
-    const char *sImageName = getenv("XLLM_REAL_IMAGE_NAME");
-    const char *sFileName = getenv("XLLM_REAL_FILE_NAME");
+    const char *sImageName = demo_env_optional(
+        "XLLM_REAL_IMAGE_NAME",
+        demo_env_optional2(
+            "AZURE_OPENAI_IMAGE_NAME",
+            "OPENAI_IMAGE_NAME",
+            demo_env_optional(
+                "ANTHROPIC_IMAGE_NAME",
+                demo_env_optional(
+                    "GLM_IMAGE_NAME",
+                    demo_env_optional(
+                        "MINIMAX_IMAGE_NAME",
+                        demo_env_optional(
+                            "KIMI_IMAGE_NAME",
+                            demo_env_optional(
+                                "QWEN_IMAGE_NAME",
+                                demo_env_optional(
+                                    "DOUBAO_IMAGE_NAME",
+                                    demo_env_optional(
+                                        "GEMINI_IMAGE_NAME",
+                                        demo_env_optional("VERTEX_GEMINI_IMAGE_NAME", NULL)
+                                    )
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        )
+    );
+    const char *sFileName = demo_env_optional(
+        "XLLM_REAL_FILE_NAME",
+        demo_env_optional2(
+            "AZURE_OPENAI_FILE_NAME",
+            "OPENAI_FILE_NAME",
+            demo_env_optional(
+                "ANTHROPIC_FILE_NAME",
+                demo_env_optional(
+                    "GLM_FILE_NAME",
+                    demo_env_optional(
+                        "KIMI_FILE_NAME",
+                        demo_env_optional(
+                    "MINIMAX_FILE_NAME",
+                    demo_env_optional(
+                        "QWEN_FILE_NAME",
+                        demo_env_optional(
+                            "DOUBAO_FILE_NAME",
+                            demo_env_optional(
+                                "GEMINI_FILE_NAME",
+                                demo_env_optional("VERTEX_GEMINI_FILE_NAME", NULL)
+                            )
+                        )
+                    )
+                        )
+                    )
+                )
+            )
+        )
+    );
     size_t i;
 
     if ( pTurn == NULL ) {
@@ -1225,16 +1983,155 @@ static int demo_override_optional_input_names(xllm_turn *pTurn)
     return 0;
 }
 
-static int demo_add_optional_inputs(xllm_turn *pTurn, bool *pbUseMultimodal)
+static const char *demo_adapter_image_url(const char *sAdapter)
 {
-    const char *sImageUrl = getenv("XLLM_REAL_IMAGE_URL");
-    const char *sImagePath = getenv("XLLM_REAL_IMAGE_PATH");
-    const char *sImageFileId = getenv("XLLM_REAL_IMAGE_FILE_ID");
-    const char *sImageMime = demo_env_optional("XLLM_REAL_IMAGE_MIME", "image/png");
-    const char *sFileUrl = getenv("XLLM_REAL_FILE_URL");
-    const char *sFilePath = getenv("XLLM_REAL_FILE_PATH");
-    const char *sFileFileId = getenv("XLLM_REAL_FILE_FILE_ID");
-    const char *sFileMime = demo_env_optional("XLLM_REAL_FILE_MIME", "application/pdf");
+    if ( demo_env_has_value("XLLM_REAL_IMAGE_URL") ) return getenv("XLLM_REAL_IMAGE_URL");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return getenv("AZURE_OPENAI_IMAGE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) return getenv("OLLAMA_IMAGE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return getenv("ANTHROPIC_IMAGE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) return getenv("GLM_IMAGE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) return getenv("MINIMAX_IMAGE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) return getenv("KIMI_IMAGE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_IMAGE_URL", "DASHSCOPE_IMAGE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_IMAGE_URL", "ARK_IMAGE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return getenv("GEMINI_IMAGE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return getenv("VERTEX_GEMINI_IMAGE_URL");
+    return NULL;
+}
+
+static const char *demo_adapter_image_path(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_IMAGE_PATH") ) return getenv("XLLM_REAL_IMAGE_PATH");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return getenv("AZURE_OPENAI_IMAGE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) return getenv("OLLAMA_IMAGE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return getenv("ANTHROPIC_IMAGE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) return getenv("GLM_IMAGE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) return getenv("MINIMAX_IMAGE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) return getenv("KIMI_IMAGE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_IMAGE_PATH", "DASHSCOPE_IMAGE_PATH", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_IMAGE_PATH", "ARK_IMAGE_PATH", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return getenv("GEMINI_IMAGE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return getenv("VERTEX_GEMINI_IMAGE_PATH");
+    return NULL;
+}
+
+static const char *demo_adapter_image_file_id(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_IMAGE_FILE_ID") ) return getenv("XLLM_REAL_IMAGE_FILE_ID");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) {
+        return demo_env_optional2("AZURE_OPENAI_IMAGE_FILE_ID", "OPENAI_IMAGE_FILE_ID", NULL);
+    }
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) return getenv("OLLAMA_IMAGE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return getenv("ANTHROPIC_IMAGE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) return getenv("GLM_IMAGE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) return getenv("MINIMAX_IMAGE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) return getenv("KIMI_IMAGE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_IMAGE_FILE_ID", "DASHSCOPE_IMAGE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_IMAGE_FILE_ID", "ARK_IMAGE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return getenv("GEMINI_IMAGE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return getenv("VERTEX_GEMINI_IMAGE_FILE_ID");
+    return NULL;
+}
+
+static const char *demo_adapter_image_mime(const char *sAdapter)
+{
+    const char *sValue = demo_env_optional("XLLM_REAL_IMAGE_MIME", NULL);
+    if ( sValue && *sValue ) return sValue;
+    if ( sAdapter == NULL ) return "image/png";
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional("AZURE_OPENAI_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) return demo_env_optional("OLLAMA_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) return demo_env_optional("GLM_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) return demo_env_optional("MINIMAX_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) return demo_env_optional("KIMI_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_IMAGE_MIME", "DASHSCOPE_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_IMAGE_MIME", "ARK_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_IMAGE_MIME", "image/png");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_IMAGE_MIME", "image/png");
+    return "image/png";
+}
+
+static const char *demo_adapter_file_url(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_FILE_URL") ) return getenv("XLLM_REAL_FILE_URL");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) return getenv("OLLAMA_FILE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return getenv("ANTHROPIC_FILE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return getenv("GEMINI_FILE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return getenv("VERTEX_GEMINI_FILE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return getenv("AZURE_OPENAI_FILE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) return getenv("GLM_FILE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) return getenv("MINIMAX_FILE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) return getenv("KIMI_FILE_URL");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_FILE_URL", "DASHSCOPE_FILE_URL", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_FILE_URL", "ARK_FILE_URL", NULL);
+    return NULL;
+}
+
+static const char *demo_adapter_file_path(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_FILE_PATH") ) return getenv("XLLM_REAL_FILE_PATH");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) return getenv("OLLAMA_FILE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return getenv("ANTHROPIC_FILE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return getenv("GEMINI_FILE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return getenv("VERTEX_GEMINI_FILE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return getenv("AZURE_OPENAI_FILE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) return getenv("GLM_FILE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) return getenv("MINIMAX_FILE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) return getenv("KIMI_FILE_PATH");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_FILE_PATH", "DASHSCOPE_FILE_PATH", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_FILE_PATH", "ARK_FILE_PATH", NULL);
+    return NULL;
+}
+
+static const char *demo_adapter_file_file_id(const char *sAdapter)
+{
+    if ( demo_env_has_value("XLLM_REAL_FILE_FILE_ID") ) return getenv("XLLM_REAL_FILE_FILE_ID");
+    if ( sAdapter == NULL ) return NULL;
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OLLAMA_NATIVE) == 0 ) return getenv("OLLAMA_FILE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return getenv("ANTHROPIC_FILE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return getenv("GEMINI_FILE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return getenv("VERTEX_GEMINI_FILE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return getenv("AZURE_OPENAI_FILE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) return getenv("GLM_FILE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) return getenv("MINIMAX_FILE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) return getenv("KIMI_FILE_FILE_ID");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_FILE_FILE_ID", "DASHSCOPE_FILE_FILE_ID", NULL);
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_FILE_FILE_ID", "ARK_FILE_FILE_ID", NULL);
+    return NULL;
+}
+
+static const char *demo_adapter_file_mime(const char *sAdapter)
+{
+    const char *sValue = demo_env_optional("XLLM_REAL_FILE_MIME", NULL);
+    if ( sValue && *sValue ) return sValue;
+    if ( sAdapter == NULL ) return "application/pdf";
+    if ( strcmp(sAdapter, XLLM_ADAPTER_ANTHROPIC_NATIVE) == 0 ) return demo_env_optional("ANTHROPIC_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GEMINI_NATIVE) == 0 ) return demo_env_optional("GEMINI_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_VERTEX_GEMINI_NATIVE) == 0 ) return demo_env_optional("VERTEX_GEMINI_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_OPENAI_COMPAT) == 0 ) return demo_env_optional("AZURE_OPENAI_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_GLM_NATIVE) == 0 ) return demo_env_optional("GLM_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_MINIMAX_NATIVE) == 0 ) return demo_env_optional("MINIMAX_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_KIMI_NATIVE) == 0 ) return demo_env_optional("KIMI_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_QWEN_NATIVE) == 0 ) return demo_env_optional2("QWEN_FILE_MIME", "DASHSCOPE_FILE_MIME", "application/pdf");
+    if ( strcmp(sAdapter, XLLM_ADAPTER_DOUBAO_NATIVE) == 0 ) return demo_env_optional2("DOUBAO_FILE_MIME", "ARK_FILE_MIME", "application/pdf");
+    return "application/pdf";
+}
+
+static int demo_add_optional_inputs(const char *sAdapter, xllm_turn *pTurn, bool *pbUseMultimodal)
+{
+    const char *sImageUrl = demo_adapter_image_url(sAdapter);
+    const char *sImagePath = demo_adapter_image_path(sAdapter);
+    const char *sImageFileId = demo_adapter_image_file_id(sAdapter);
+    const char *sImageMime = demo_adapter_image_mime(sAdapter);
+    const char *sFileUrl = demo_adapter_file_url(sAdapter);
+    const char *sFilePath = demo_adapter_file_path(sAdapter);
+    const char *sFileFileId = demo_adapter_file_file_id(sAdapter);
+    const char *sFileMime = demo_adapter_file_mime(sAdapter);
     int iStatus;
 
     if ( sImageUrl && *sImageUrl ) {
@@ -1498,19 +2395,18 @@ static int32 demo_tool_execute(
     xllm_error *pError
 )
 {
+    const char *sAdapter = (const char *)pCtx;
     const char *sExpectedToolId = demo_env_optional("XLLM_REAL_TOOL_ID", "app.probe.get_value");
-    const char *sResultText = demo_env_optional("XLLM_REAL_TOOL_RESULT_TEXT", "probe-value");
-    const char *sResultImageUrl = getenv("XLLM_REAL_TOOL_RESULT_IMAGE_URL");
-    const char *sResultImageFileId = getenv("XLLM_REAL_TOOL_RESULT_IMAGE_FILE_ID");
-    const char *sResultImageMime = demo_env_optional("XLLM_REAL_TOOL_RESULT_IMAGE_MIME", "image/png");
-    const char *sResultFileUrl = getenv("XLLM_REAL_TOOL_RESULT_FILE_URL");
-    const char *sResultFileFileId = getenv("XLLM_REAL_TOOL_RESULT_FILE_FILE_ID");
-    const char *sResultFileMime = demo_env_optional("XLLM_REAL_TOOL_RESULT_FILE_MIME", "application/pdf");
-    const char *sResultFileName = demo_env_optional("XLLM_REAL_TOOL_RESULT_FILE_NAME", "tool-result.bin");
+    const char *sResultText = demo_adapter_tool_result_text(sAdapter);
+    const char *sResultImageUrl = demo_adapter_tool_result_image_url(sAdapter);
+    const char *sResultImageFileId = demo_adapter_tool_result_image_file_id(sAdapter);
+    const char *sResultImageMime = demo_adapter_tool_result_image_mime(sAdapter);
+    const char *sResultFileUrl = demo_adapter_tool_result_file_url(sAdapter);
+    const char *sResultFileFileId = demo_adapter_tool_result_file_file_id(sAdapter);
+    const char *sResultFileMime = demo_adapter_tool_result_file_mime(sAdapter);
+    const char *sResultFileName = demo_adapter_tool_result_file_name(sAdapter);
     size_t iPartCount = 1u;
     size_t iWrite = 0u;
-
-    (void)pCtx;
 
     if ( pRequest == NULL || pResult == NULL || pRequest->sToolId == NULL ) {
         if ( pError ) {
@@ -1613,8 +2509,8 @@ static int32 demo_tool_execute(
 int main(void)
 {
     const char *sAdapter = demo_env_required("XLLM_REAL_ADAPTER");
-    const char *sBaseUrl = demo_env_required("XLLM_REAL_BASE_URL");
-    const char *sModelId = demo_env_required("XLLM_REAL_MODEL");
+    const char *sBaseUrl = demo_adapter_base_url(sAdapter);
+    const char *sModelId = demo_adapter_model(sAdapter);
     const char *sProfileId = demo_env_optional("XLLM_REAL_PROFILE_ID", "real-profile");
     const char *sSystemPrompt = demo_env_optional("XLLM_REAL_SYSTEM_PROMPT", "You are a concise connectivity test assistant.");
     const char *sPrompt = NULL;
@@ -1637,7 +2533,7 @@ int main(void)
     uint32 uTimeoutMs;
     uint32 uMaxOutputTokens;
     bool bUseMultimodal = false;
-    bool bEnableTool = demo_env_bool("XLLM_REAL_ENABLE_TOOL", false);
+    bool bEnableTool = demo_adapter_tool_enabled(sAdapter);
     bool bProviderTool = false;
     bool bBestEffortStructuredOutput = demo_env_bool("XLLM_REAL_BEST_EFFORT_JSON", false);
     bool bUseStructuredOutput = demo_response_format_is_json(sResponseFormat);
@@ -1665,7 +2561,7 @@ int main(void)
     uint64 uDurationMs = 0u;
 
     memset(&tEvents, 0, sizeof(tEvents));
-    eStreamMode = demo_stream_mode_from_env();
+    eStreamMode = demo_stream_mode_from_env(sAdapter);
     sProvider = (sAdapter != NULL && *sAdapter != '\0') ? demo_provider_name(sAdapter) : NULL;
     bProviderTool = bEnableTool && demo_tool_kind_is_provider();
 
@@ -1673,7 +2569,7 @@ int main(void)
         return demo_fail_with_summary(
             2,
             XLLM_ERROR_INVALID_REQUEST,
-            "missing required environment variables",
+            "missing required environment variables (set XLLM_REAL_* or adapter-specific aliases)",
             sAdapter,
             sProvider,
             sBaseUrl,
@@ -1692,7 +2588,19 @@ int main(void)
     memset(&tCreate, 0, sizeof(tCreate));
     memset(&tTool, 0, sizeof(tTool));
     memset(&tExecutor, 0, sizeof(tExecutor));
-    uTimeoutMs = demo_env_u32("XLLM_REAL_TIMEOUT_MS", 60000u);
+    {
+        const char *sTimeoutEnv = demo_adapter_timeout_env(sAdapter);
+        const char *sTimeoutEnv2 = demo_adapter_timeout_env2(sAdapter);
+        uint32 uDefaultTimeout = 60000u;
+
+        if ( sTimeoutEnv && demo_env_has_value(sTimeoutEnv) ) {
+            uDefaultTimeout = demo_env_u32(sTimeoutEnv, uDefaultTimeout);
+        }
+        if ( sTimeoutEnv2 && demo_env_has_value(sTimeoutEnv2) ) {
+            uDefaultTimeout = demo_env_u32(sTimeoutEnv2, uDefaultTimeout);
+        }
+        uTimeoutMs = demo_env_u32("XLLM_REAL_TIMEOUT_MS", uDefaultTimeout);
+    }
     uMaxOutputTokens = demo_env_u32("XLLM_REAL_MAX_OUTPUT_TOKENS", 128u);
     eReasoningLevel = demo_reasoning_level_from_env(&bReasoningConfigured);
     sPrompt = (sPromptEnv && *sPromptEnv) ? sPromptEnv : demo_default_prompt(bEnableTool, sResponseFormat);
@@ -1782,6 +2690,25 @@ int main(void)
             uStartMs
         );
     }
+    if ( demo_apply_vertex_credentials_from_env(&tProfile, sAdapter) != 0 ) {
+        xllm_runtime_destroy(pRuntime);
+        return demo_fail_with_summary(
+            5,
+            XLLM_ERROR_INVALID_REQUEST,
+            "demo_apply_vertex_credentials_from_env failed",
+            sAdapter,
+            sProvider,
+            sBaseUrl,
+            sModelId,
+            eStreamMode,
+            false,
+            sResponseFormat,
+            bEnableTool,
+            bBestEffortStructuredOutput,
+            &tEvents,
+            uStartMs
+        );
+    }
     if ( demo_apply_proxy_from_env(&tProfile) != 0 ) {
         xllm_runtime_destroy(pRuntime);
         return demo_fail_with_summary(
@@ -1826,7 +2753,7 @@ int main(void)
         );
     }
 
-    iStatus = demo_add_optional_inputs(&tTurn, &bUseMultimodal);
+    iStatus = demo_add_optional_inputs(sAdapter, &tTurn, &bUseMultimodal);
     if ( iStatus != 0 ) {
         fprintf(stderr, "adding optional multimodal inputs failed: %d\n", iStatus);
         xllm_turn_reset(&tTurn);
@@ -1871,7 +2798,7 @@ int main(void)
         );
     }
 
-    if ( bEnableTool && demo_tool_result_requires_multimodal_model() ) {
+    if ( bEnableTool && demo_tool_result_requires_multimodal_model(sAdapter) ) {
         bUseMultimodal = true;
     }
 
@@ -2013,7 +2940,7 @@ int main(void)
                 );
             }
 
-            tTool.sWireName = demo_env_optional("XLLM_REAL_TOOL_WIRE_NAME", NULL);
+            tTool.sWireName = demo_env_optional("XLLM_REAL_TOOL_WIRE_NAME", demo_adapter_tool_choice_name(sAdapter));
             tTool.sDescription = demo_env_optional("XLLM_REAL_TOOL_DESCRIPTION", "Provider-native tool for connectivity testing.");
             tTool.eKind = XLLM_TOOL_PROVIDER;
             tTool.tVendorExtra = tSchema;
@@ -2049,7 +2976,10 @@ int main(void)
                 );
             }
 
-            tTool.sWireName = demo_env_optional("XLLM_REAL_TOOL_WIRE_NAME", "get_probe_value");
+            tTool.sWireName = demo_env_optional("XLLM_REAL_TOOL_WIRE_NAME", demo_adapter_tool_choice_name(sAdapter));
+            if ( tTool.sWireName == NULL || tTool.sWireName[0] == '\0' ) {
+                tTool.sWireName = "get_probe_value";
+            }
             tTool.sDescription = demo_env_optional("XLLM_REAL_TOOL_DESCRIPTION", "Return a probe value for connectivity testing.");
             tTool.tInputSchema = tSchema;
             iStatus = xllm_turn_add_tool(&tTurn, &tTool);
@@ -2078,7 +3008,7 @@ int main(void)
             );
         }
 
-        iStatus = demo_apply_tool_choice_from_env(&tTurn);
+        iStatus = demo_apply_tool_choice_from_env(sAdapter, &tTurn);
         if ( iStatus != XRT_NET_OK ) {
             fprintf(stderr, "failed to apply tool choice configuration: %d\n", iStatus);
             xllm_turn_reset(&tTurn);
@@ -2228,6 +3158,7 @@ int main(void)
         tCall.pUserData = &tEvents;
     }
     if ( bEnableTool && !bProviderTool ) {
+        tExecutor.pCtx = (void *)sAdapter;
         tExecutor.pfnExecute = demo_tool_execute;
         iStatus = xllm_set_tool_executor(pLlm, &tExecutor);
         if ( iStatus != XRT_NET_OK ) {
