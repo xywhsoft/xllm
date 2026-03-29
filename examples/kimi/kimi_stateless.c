@@ -2,7 +2,7 @@
 #define KIMI_BASE_URL "https://api.moonshot.cn/v1"
 #define KIMI_MODEL    "kimi-k2.5"
 
-#include "xllm.h"
+#include "xllm-session.h"
 
 #include <stdio.h>
 #include <windows.h>

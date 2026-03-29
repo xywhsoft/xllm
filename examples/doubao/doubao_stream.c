@@ -1,7 +1,7 @@
 #define DOUBAO_BASE_URL "https://ark.cn-beijing.volces.com/api/v3"
 #define DOUBAO_MODEL    "doubao-seed-1-6-thinking-250715"
 
-#include "xllm.h"
+#include "xllm-session.h"
 
 #include <stdbool.h>
 #include <stdio.h>

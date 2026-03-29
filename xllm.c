@@ -1,2 +1,2 @@
 #include "xllm.h"
-#include "src/xllm_all.c"
+#include "src/xllm_core_all.c"

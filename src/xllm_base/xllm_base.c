@@ -734,6 +734,7 @@ static void xllm__turn_release(xllm_turn *pTurn)
     memset(pTurn, 0, sizeof(*pTurn));
 }
 
+#if defined(XLLM__WITH_SESSION)
 static int xllm__turn_clone(xllm_turn *pOut, const xllm_turn *pIn)
 {
     if ( !pOut || !pIn ) {
@@ -775,6 +776,7 @@ static int xllm__turn_clone(xllm_turn *pOut, const xllm_turn *pIn)
 
     return XRT_NET_OK;
 }
+#endif
 
 static void xllm__tool_exec_result_release(xllm_tool_exec_result *pResult)
 {
@@ -827,6 +829,7 @@ static const xllm_adapter *xllm__runtime_find_adapter(const xllm_runtime *pRunti
     return NULL;
 }
 
+#if defined(XLLM__WITH_SESSION)
 static int xllm__build_request_from_turn(
     xllm_request *pOut,
     const char *sProfileId,
@@ -937,6 +940,7 @@ static int xllm__build_request_from_turn(
 
     return XRT_NET_OK;
 }
+#endif
 
 static int xllm__async_future_result_error(xfuture_result *pOut, int32 iStatus, const char *sError)
 {

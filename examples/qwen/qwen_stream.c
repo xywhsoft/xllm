@@ -1,7 +1,7 @@
 #define QWEN_BASE_URL "https://dashscope.aliyuncs.com/compatible-mode/v1"
 #define QWEN_MODEL    "qwen-plus"
 
-#include "xllm.h"
+#include "xllm-session.h"
 
 #include <stdbool.h>
 #include <stdio.h>

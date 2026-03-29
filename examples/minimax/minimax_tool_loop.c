@@ -2,7 +2,7 @@
 #define MINIMAX_BASE_URL "https://api.minimaxi.com/v1"
 #define MINIMAX_MODEL    "MiniMax-M2.7"
 
-#include "xllm.h"
+#include "xllm-session.h"
 
 #include <stdio.h>
 #include <string.h>

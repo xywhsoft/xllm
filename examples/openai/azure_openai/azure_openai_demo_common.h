@@ -2,7 +2,7 @@
 #define DEMO_AZURE_OPENAI_DEMO_COMMON_H
 
 #include "azure_openai_config.h"
-#include "xllm.h"
+#include "xllm-session.h"
 
 #include <stdio.h>
 #include <stdlib.h>

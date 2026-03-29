@@ -15,7 +15,7 @@
 #define GLM_BASE_URL   "https://open.bigmodel.cn/api/anthropic/v1"
 #define GLM_MODEL      "glm-5-turbo"
 
-#include "xllm.h"
+#include "xllm-session.h"
 
 #include <stdio.h>
 #include <string.h>
