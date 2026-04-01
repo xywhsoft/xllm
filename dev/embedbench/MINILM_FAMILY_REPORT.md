@@ -11,9 +11,9 @@
 
 对应的原始 benchmark 结果：
 
-- 英文 family：[results_real_onnx_english_family_compact.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx_english_family_compact.md)
-- 多语 family：[results_real_onnx_multilingual_family_compact.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx_multilingual_family_compact.md)
-- 英文模型中文补测：[results_real_onnx_english_models_on_zh.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx_english_models_on_zh.md)
+- 英文 family：[results_real_onnx_english_family_compact.md](./build/real_onnx/results_real_onnx_english_family_compact.md)
+- 多语 family：[results_real_onnx_multilingual_family_compact.md](./build/real_onnx/results_real_onnx_multilingual_family_compact.md)
+- 英文模型中文补测：[results_real_onnx_english_models_on_zh.md](./build/real_onnx/results_real_onnx_english_models_on_zh.md)
 
 ## 基准说明
 

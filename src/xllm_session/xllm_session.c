@@ -47,6 +47,25 @@ static void xllm__session_options_reset(xllm_session_options *pOptions)
     memset(pOptions, 0, sizeof(*pOptions));
 }
 
+static void xllm__session_state_init_defaults(xllm_session_state *pState)
+{
+    xllm_session_options tDefaults;
+
+    if ( !pState ) {
+        return;
+    }
+
+    memset(pState, 0, sizeof(*pState));
+    xllm_session_options_init(&tDefaults);
+    pState->bEnableAutoCompact = tDefaults.bEnableAutoCompact;
+    pState->fCompactTriggerRatio = tDefaults.fCompactTriggerRatio;
+    pState->uCompactTriggerTurns = tDefaults.uCompactTriggerTurns;
+    pState->uReserveOutputTokens = tDefaults.uReserveOutputTokens;
+    pState->uKeepRecentTurns = tDefaults.uKeepRecentTurns;
+    pState->bKeepActiveToolChain = tDefaults.bKeepActiveToolChain;
+    pState->eCompactStrategy = tDefaults.eCompactStrategy;
+}
+
 typedef struct {
     char *sText;
     size_t iLength;
@@ -2102,7 +2121,7 @@ static int xllm__session_build_summary_message_array(
 )
 {
     xllm_message *pMessages;
-    char sPrefix[96];
+    const char *sPrefix = "Session summary:\n";
     xllm__text_builder tBuilder;
 
     if ( !ppMessages || !piMessageCount ) {
@@ -2121,8 +2140,8 @@ static int xllm__session_build_summary_message_array(
     }
 
     xllm__text_builder_init(&tBuilder, 0u);
-    if ( snprintf(sPrefix, sizeof(sPrefix), "Session summary (%u turns):\n", (unsigned)uSummaryTurns) <= 0 ||
-         xllm__text_builder_append_cstr(&tBuilder, sPrefix) != XRT_NET_OK ||
+    (void)uSummaryTurns;
+    if ( xllm__text_builder_append_cstr(&tBuilder, sPrefix) != XRT_NET_OK ||
          xllm__text_builder_append_cstr(&tBuilder, sSummary) != XRT_NET_OK ) {
         xllm__text_builder_reset(&tBuilder);
         xrtFree(pMessages);
@@ -2265,6 +2284,86 @@ static uint32 xllm__session_snapshot_input_tokens(xllm_session *pSession)
         }
         xllm_request_reset(&tRequest);
     }
+    xllm_turn_reset(&tTurn);
+    return uInputTokens;
+}
+
+static uint32 xllm__session_snapshot_input_tokens_locked(
+    xllm_session *pSession,
+    const xllm_message *pHistory,
+    size_t iHistoryCount,
+    const char *sSessionSummary,
+    uint32 uSummaryTurns
+)
+{
+    xllm_turn tTurn;
+    xllm_request tRequest;
+    xllm_message *pHistorySnapshot = NULL;
+    xllm_message *pSummaryMessages = NULL;
+    size_t iSummaryMessageCount = 0u;
+    xllm_token_count_result tTokens;
+    uint32 uInputTokens = 0u;
+    int32 iStatus;
+
+    if ( !pSession || !pSession->pRuntime || !pSession->sProfileId ) {
+        return 0u;
+    }
+
+    xllm_turn_init(&tTurn);
+    iStatus = xllm__build_request_from_turn(&tRequest, pSession->sProfileId, pSession->sSystemPrompt, &tTurn);
+    if ( iStatus != XRT_NET_OK ) {
+        xllm_turn_reset(&tTurn);
+        return 0u;
+    }
+
+    if ( pHistory && iHistoryCount > 0u &&
+         xllm__message_array_clone(&pHistorySnapshot, &iHistoryCount, pHistory, iHistoryCount) != XRT_NET_OK ) {
+        xllm_request_reset(&tRequest);
+        xllm_turn_reset(&tTurn);
+        return 0u;
+    }
+
+    if ( xllm__session_build_summary_message_array(
+            sSessionSummary,
+            uSummaryTurns,
+            &pSummaryMessages,
+            &iSummaryMessageCount
+         ) != XRT_NET_OK ) {
+        xllm__message_array_free(pHistorySnapshot, iHistoryCount);
+        xllm_request_reset(&tRequest);
+        xllm_turn_reset(&tTurn);
+        return 0u;
+    }
+
+    if ( xllm__request_insert_owned_messages(
+            &tRequest,
+            xllm__request_leading_system_count(&tRequest),
+            pHistorySnapshot,
+            iHistoryCount
+         ) != XRT_NET_OK ) {
+        xllm__message_array_free(pSummaryMessages, iSummaryMessageCount);
+        xllm_request_reset(&tRequest);
+        xllm_turn_reset(&tTurn);
+        return 0u;
+    }
+
+    if ( xllm__request_insert_owned_messages(
+            &tRequest,
+            xllm__request_leading_system_count(&tRequest),
+            pSummaryMessages,
+            iSummaryMessageCount
+         ) != XRT_NET_OK ) {
+        xllm_request_reset(&tRequest);
+        xllm_turn_reset(&tTurn);
+        return 0u;
+    }
+
+    memset(&tTokens, 0, sizeof(tTokens));
+    if ( xllm_count_tokens(pSession->pRuntime, &tRequest, &tTokens, NULL) == XRT_NET_OK ) {
+        uInputTokens = tTokens.uInputTokens;
+    }
+
+    xllm_request_reset(&tRequest);
     xllm_turn_reset(&tTurn);
     return uInputTokens;
 }
@@ -3091,7 +3190,11 @@ XLLM_API int xllm_session_compact(
     uint32 uKeepRecentTurns;
     uint32 uRemovedTurns = 0u;
     uint32 uNewSummaryTurns = 0u;
+    uint32 uCandidateInputTokens = 0u;
+    uint32 uTruncatedInputTokens = 0u;
     size_t iKeepStart;
+    bool bApplyCandidateHistory = false;
+    bool bApplyClearHistory = false;
     char *sOldSummary = NULL;
     char *sNewSummary = NULL;
     xllm__session_compact_trace_state tTraceState;
@@ -3166,6 +3269,38 @@ XLLM_API int xllm_session_compact(
                 pSession->pHistory + iKeepStart,
                 pSession->iHistoryCount - iKeepStart
              ) == XRT_NET_OK ) {
+            bApplyCandidateHistory = true;
+            if ( eStrategy == XLLM_COMPACT_SUMMARIZE && sNewSummary ) {
+                uCandidateInputTokens = xllm__session_snapshot_input_tokens_locked(
+                    pSession,
+                    pNewHistory,
+                    iNewHistoryCount,
+                    sNewSummary,
+                    uNewSummaryTurns + uRemovedTurns
+                );
+                if ( pResult->uInputTokensBefore > 0u &&
+                     uCandidateInputTokens > 0u &&
+                     uCandidateInputTokens >= pResult->uInputTokensBefore ) {
+                    uTruncatedInputTokens = xllm__session_snapshot_input_tokens_locked(
+                        pSession,
+                        pNewHistory,
+                        iNewHistoryCount,
+                        pSession->sSessionSummary,
+                        pSession->uSummaryTurns
+                    );
+                    if ( uTruncatedInputTokens > 0u &&
+                         uTruncatedInputTokens < pResult->uInputTokensBefore ) {
+                        xllm__free_cstr(&sNewSummary);
+                    } else {
+                        xllm__message_array_free(pNewHistory, iNewHistoryCount);
+                        pNewHistory = NULL;
+                        iNewHistoryCount = 0u;
+                        bApplyCandidateHistory = false;
+                    }
+                }
+            }
+        }
+        if ( bApplyCandidateHistory ) {
             xllm__session_history_reset_locked(pSession);
             pSession->pHistory = pNewHistory;
             pSession->iHistoryCount = iNewHistoryCount;
@@ -3206,16 +3341,49 @@ XLLM_API int xllm_session_compact(
             }
             xllm__free_cstr(&sOldSummary);
         }
-        xllm__session_history_reset_locked(pSession);
         if ( eStrategy == XLLM_COMPACT_SUMMARIZE && sNewSummary ) {
-            xllm__free_cstr(&pSession->sSessionSummary);
-            pSession->sSessionSummary = sNewSummary;
-            sNewSummary = NULL;
-            pSession->uSummaryTurns = uNewSummaryTurns + uRemovedTurns;
-            pResult->bSummarized = true;
+            uCandidateInputTokens = xllm__session_snapshot_input_tokens_locked(
+                pSession,
+                NULL,
+                0u,
+                sNewSummary,
+                uNewSummaryTurns + uRemovedTurns
+            );
+            if ( pResult->uInputTokensBefore > 0u &&
+                 uCandidateInputTokens > 0u &&
+                 uCandidateInputTokens >= pResult->uInputTokensBefore ) {
+                uTruncatedInputTokens = xllm__session_snapshot_input_tokens_locked(
+                    pSession,
+                    NULL,
+                    0u,
+                    pSession->sSessionSummary,
+                    pSession->uSummaryTurns
+                );
+                if ( !(uTruncatedInputTokens > 0u &&
+                       uTruncatedInputTokens < pResult->uInputTokensBefore) ) {
+                    xllm__free_cstr(&sNewSummary);
+                } else {
+                    xllm__free_cstr(&sNewSummary);
+                    bApplyClearHistory = true;
+                }
+            } else {
+                bApplyClearHistory = true;
+            }
+        } else {
+            bApplyClearHistory = true;
         }
-        pResult->bCompacted = true;
-        tTraceState.uHistoryTurnsAfter = pSession->uCommittedTurns;
+        if ( bApplyClearHistory ) {
+            xllm__session_history_reset_locked(pSession);
+            if ( eStrategy == XLLM_COMPACT_SUMMARIZE && sNewSummary ) {
+                xllm__free_cstr(&pSession->sSessionSummary);
+                pSession->sSessionSummary = sNewSummary;
+                sNewSummary = NULL;
+                pSession->uSummaryTurns = uNewSummaryTurns + uRemovedTurns;
+                pResult->bSummarized = true;
+            }
+            pResult->bCompacted = true;
+            tTraceState.uHistoryTurnsAfter = pSession->uCommittedTurns;
+        }
     }
     tTraceState.uSummaryTurnsAfter = pSession->uSummaryTurns;
     xllm__session_unlock(pSession);
@@ -3992,13 +4160,22 @@ XLLM_API int xllm_session_export_state(
     if ( !pState ) {
         return XRT_NET_ERROR;
     }
+    xllm__session_state_init_defaults(pState);
 
     xllm__session_lock(pSession);
     pState->sProfileId = xllm__dup_cstr(pSession->sProfileId);
     pState->sSystemPrompt = xllm__dup_cstr(pSession->sSystemPrompt);
     pState->sSessionSummary = xllm__dup_cstr(pSession->sSessionSummary);
+    pState->sSummarizerProfileId = xllm__dup_cstr(pSession->tOptions.sSummarizerProfileId);
     pState->uCommittedTurns = pSession->uCommittedTurns;
     pState->uSummaryTurns = pSession->uSummaryTurns;
+    pState->bEnableAutoCompact = pSession->tOptions.bEnableAutoCompact;
+    pState->fCompactTriggerRatio = pSession->tOptions.fCompactTriggerRatio;
+    pState->uCompactTriggerTurns = pSession->tOptions.uCompactTriggerTurns;
+    pState->uReserveOutputTokens = pSession->tOptions.uReserveOutputTokens;
+    pState->uKeepRecentTurns = pSession->tOptions.uKeepRecentTurns;
+    pState->bKeepActiveToolChain = pSession->tOptions.bKeepActiveToolChain;
+    pState->eCompactStrategy = pSession->tOptions.eCompactStrategy;
     pState->tVendorExtra = pSession->tOptions.tVendorExtra;
     xllm__xvalue_addref(pState->tVendorExtra);
     if ( xllm__message_array_clone(&pState->pHistory, &pState->iHistoryCount, pSession->pHistory, pSession->iHistoryCount) != XRT_NET_OK ) {
@@ -4028,6 +4205,14 @@ XLLM_API int xllm_session_import_state(
     xllm_session_options_init(&tOptions);
     tOptions.sProfileId = pState->sProfileId;
     tOptions.sSystemPrompt = pState->sSystemPrompt;
+    tOptions.bEnableAutoCompact = pState->bEnableAutoCompact;
+    tOptions.fCompactTriggerRatio = pState->fCompactTriggerRatio;
+    tOptions.uCompactTriggerTurns = pState->uCompactTriggerTurns;
+    tOptions.uReserveOutputTokens = pState->uReserveOutputTokens;
+    tOptions.uKeepRecentTurns = pState->uKeepRecentTurns;
+    tOptions.bKeepActiveToolChain = pState->bKeepActiveToolChain;
+    tOptions.eCompactStrategy = pState->eCompactStrategy;
+    tOptions.sSummarizerProfileId = pState->sSummarizerProfileId;
     tOptions.tVendorExtra = pState->tVendorExtra;
     iStatus = xllm_session_create(pRuntime, &tOptions, ppSession);
     if ( iStatus == XRT_NET_OK && *ppSession ) {
@@ -4072,12 +4257,20 @@ XLLM_API int xllm_session_state_to_xvalue(
     }
 
     if ( !xllm__session_state_table_set_text(tTable, "type", "xllm_session_state") ||
-         !xvoTableSetInt(tTable, (str)"version", 0u, 1) ||
+         !xvoTableSetInt(tTable, (str)"version", 0u, 2) ||
          !xllm__session_state_table_set_text(tTable, "profile_id", pState->sProfileId) ||
          !xllm__session_state_table_set_text(tTable, "system_prompt", pState->sSystemPrompt) ||
          !xllm__session_state_table_set_text(tTable, "session_summary", pState->sSessionSummary) ||
+         !xllm__session_state_table_set_text(tTable, "summarizer_profile_id", pState->sSummarizerProfileId) ||
          !xvoTableSetInt(tTable, (str)"committed_turns", 0u, (int64)pState->uCommittedTurns) ||
          !xvoTableSetInt(tTable, (str)"summary_turns", 0u, (int64)pState->uSummaryTurns) ||
+         !xvoTableSetBool(tTable, (str)"enable_auto_compact", 0u, pState->bEnableAutoCompact) ||
+         !xvoTableSetFloat(tTable, (str)"compact_trigger_ratio", 0u, pState->fCompactTriggerRatio) ||
+         !xvoTableSetInt(tTable, (str)"compact_trigger_turns", 0u, (int64)pState->uCompactTriggerTurns) ||
+         !xvoTableSetInt(tTable, (str)"reserve_output_tokens", 0u, (int64)pState->uReserveOutputTokens) ||
+         !xvoTableSetInt(tTable, (str)"keep_recent_turns", 0u, (int64)pState->uKeepRecentTurns) ||
+         !xvoTableSetBool(tTable, (str)"keep_active_tool_chain", 0u, pState->bKeepActiveToolChain) ||
+         !xvoTableSetInt(tTable, (str)"compact_strategy", 0u, (int64)pState->eCompactStrategy) ||
          !xllm__session_state_table_set_value(tTable, "vendor_extra", pState->tVendorExtra) ) {
         xvoUnref(tTable);
         return XRT_NET_ERROR;
@@ -4103,6 +4296,7 @@ XLLM_API int xllm_session_state_from_xvalue(
 )
 {
     xllm_session_state *pState;
+    int64 iVersion;
     xvalue tExtra;
 
     if ( !tValue || !ppState || xvoType(tValue) != XVO_DT_TABLE ) {
@@ -4114,12 +4308,24 @@ XLLM_API int xllm_session_state_from_xvalue(
     if ( !pState ) {
         return XRT_NET_ERROR;
     }
+    xllm__session_state_init_defaults(pState);
 
     pState->sProfileId = xllm__dup_cstr((const char *)xvoTableGetText(tValue, (str)"profile_id", 0u));
     pState->sSystemPrompt = xllm__dup_cstr((const char *)xvoTableGetText(tValue, (str)"system_prompt", 0u));
     pState->sSessionSummary = xllm__dup_cstr((const char *)xvoTableGetText(tValue, (str)"session_summary", 0u));
     pState->uCommittedTurns = (uint32)xvoTableGetInt(tValue, (str)"committed_turns", 0u);
     pState->uSummaryTurns = (uint32)xvoTableGetInt(tValue, (str)"summary_turns", 0u);
+    iVersion = xvoTableGetInt(tValue, (str)"version", 0u);
+    if ( iVersion >= 2 ) {
+        pState->sSummarizerProfileId = xllm__dup_cstr((const char *)xvoTableGetText(tValue, (str)"summarizer_profile_id", 0u));
+        pState->bEnableAutoCompact = xvoTableGetBool(tValue, (str)"enable_auto_compact", 0u);
+        pState->fCompactTriggerRatio = xvoTableGetFloat(tValue, (str)"compact_trigger_ratio", 0u);
+        pState->uCompactTriggerTurns = (uint32)xvoTableGetInt(tValue, (str)"compact_trigger_turns", 0u);
+        pState->uReserveOutputTokens = (uint32)xvoTableGetInt(tValue, (str)"reserve_output_tokens", 0u);
+        pState->uKeepRecentTurns = (uint32)xvoTableGetInt(tValue, (str)"keep_recent_turns", 0u);
+        pState->bKeepActiveToolChain = xvoTableGetBool(tValue, (str)"keep_active_tool_chain", 0u);
+        pState->eCompactStrategy = (xllm_compact_strategy)xvoTableGetInt(tValue, (str)"compact_strategy", 0u);
+    }
 
     tExtra = xvoTableGetValue(tValue, (str)"vendor_extra", 0u);
     if ( tExtra && xvoType(tExtra) != XVO_DT_NULL ) {
@@ -4149,6 +4355,7 @@ XLLM_API void xllm_session_state_free(xllm_session_state *pState)
     xllm__free_cstr(&pState->sProfileId);
     xllm__free_cstr(&pState->sSystemPrompt);
     xllm__free_cstr(&pState->sSessionSummary);
+    xllm__free_cstr(&pState->sSummarizerProfileId);
     xllm__message_array_free(pState->pHistory, pState->iHistoryCount);
     xllm__xvalue_release(&pState->tVendorExtra);
     xrtFree(pState);

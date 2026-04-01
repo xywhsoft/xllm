@@ -33,17 +33,17 @@ int main(void)
     xllm_memory_search_result tSearchResult;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp";
-    const char *sSrcDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\src";
-    const char *sNodeDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\node_modules";
-    const char *sBuildDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\build";
-    const char *sGitDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\.git";
-    const char *sReadmePath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\README.md";
-    const char *sSourcePath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\src\\main.c";
-    const char *sNodePath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\node_modules\\dep.js";
-    const char *sBuildPath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\build\\artifact.txt";
-    const char *sGitPath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\.git\\config";
-    const char *sImagePath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_defaults_tmp\\logo.png";
+    const char *sRootDir = "build\\smoke_memory_workspace_defaults_tmp";
+    const char *sSrcDir = "build\\smoke_memory_workspace_defaults_tmp\\src";
+    const char *sNodeDir = "build\\smoke_memory_workspace_defaults_tmp\\node_modules";
+    const char *sBuildDir = "build\\smoke_memory_workspace_defaults_tmp\\build";
+    const char *sGitDir = "build\\smoke_memory_workspace_defaults_tmp\\.git";
+    const char *sReadmePath = "build\\smoke_memory_workspace_defaults_tmp\\README.md";
+    const char *sSourcePath = "build\\smoke_memory_workspace_defaults_tmp\\src\\main.c";
+    const char *sNodePath = "build\\smoke_memory_workspace_defaults_tmp\\node_modules\\dep.js";
+    const char *sBuildPath = "build\\smoke_memory_workspace_defaults_tmp\\build\\artifact.txt";
+    const char *sGitPath = "build\\smoke_memory_workspace_defaults_tmp\\.git\\config";
+    const char *sImagePath = "build\\smoke_memory_workspace_defaults_tmp\\logo.png";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));

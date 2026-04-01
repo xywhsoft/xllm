@@ -10,6 +10,21 @@ static int smoke_skip(const char *sReason)
     return 0;
 }
 
+static int file_exists(const char *sPath)
+{
+    FILE *pFile;
+
+    if ( !sPath || !sPath[0] ) {
+        return 0;
+    }
+    pFile = fopen(sPath, "rb");
+    if ( !pFile ) {
+        return 0;
+    }
+    fclose(pFile);
+    return 1;
+}
+
 int main(void)
 {
     xllm_runtime_options tRuntimeOptions;
@@ -23,15 +38,15 @@ int main(void)
     xllm_error tError;
     xllm_memory *pMemory = NULL;
     xllm_memory *pReloadedMemory = NULL;
-    const char *sDbPath = "D:\\Git\\xllm\\build\\smoke_memory_builtin_e5.db";
-    const char *sVectorExt = "D:\\Git\\xllm\\lib\\sqlite-vec\\sqlite-vec.dll";
+    const char *sDbPath = "build\\smoke_memory_builtin_e5.db";
+    const char *sVectorExt = "lib\\sqlite-vec\\sqlite-vec.dll";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));
     xllm_error_init(&tError);
     xllm_memory_options_init(&tMemoryOptions);
     xllm_memory_builtin_embedder_options_init(&tEmbedderOptions);
-    xllm_memory_builtin_embedder_probe_reset(&tProbe);
+    memset(&tProbe, 0, sizeof(tProbe));
     xllm_memory_ingest_options_init(&tIngest);
     xllm_memory_search_options_init(&tSearchOptions);
     memset(&tSearchResult, 0, sizeof(tSearchResult));
@@ -48,6 +63,11 @@ int main(void)
         xllm_error_free(&tError);
         return smoke_skip("E5 runtime/model/tokenizer assets are not ready");
     }
+    if ( !file_exists(sVectorExt) ) {
+        xllm_memory_builtin_embedder_probe_reset(&tProbe);
+        xllm_error_free(&tError);
+        return smoke_skip("sqlite-vec extension is not ready");
+    }
 
     iStatus = xllm_runtime_create(&tRuntimeOptions, &pRuntime);
     if ( iStatus != XRT_NET_OK ) {
@@ -57,16 +77,9 @@ int main(void)
         return 2;
     }
 
-    iStatus = xllm_memory_make_builtin_embedder(&tEmbedderOptions, &tMemoryOptions.tEmbedder, &tError);
-    if ( iStatus != XRT_NET_OK ) {
-        fprintf(stderr, "builtin e5 create failed: %s\n", tError.sMessage ? tError.sMessage : "(null)");
-        xllm_runtime_destroy(pRuntime);
-        xllm_memory_builtin_embedder_probe_reset(&tProbe);
-        xllm_error_free(&tError);
-        return 3;
-    }
-
     remove(sDbPath);
+    tMemoryOptions.eScheme = XLLM_MEMORY_SCHEME_ONNX_E5;
+    tMemoryOptions.sMemoryProfileId = "onnx_e5.v1";
     tMemoryOptions.sNamespace = "smoke-e5";
     tMemoryOptions.sSqlitePath = sDbPath;
     tMemoryOptions.sSqliteVectorExtensionPath = sVectorExt;
@@ -75,7 +88,6 @@ int main(void)
     tMemoryOptions.tVectorWeight.bSet = true;
     tMemoryOptions.tVectorWeight.fValue = 1.0;
     iStatus = xllm_memory_create(pRuntime, &tMemoryOptions, &pMemory);
-    xllm_memory_embedder_reset(&tMemoryOptions.tEmbedder);
     if ( iStatus != XRT_NET_OK ) {
         fprintf(stderr, "memory create failed: %d\n", iStatus);
         xllm_runtime_destroy(pRuntime);

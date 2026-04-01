@@ -1,23 +1,46 @@
+param(
+    [string]$OutputDir,
+    [string]$Filter,
+    [string]$StartAt,
+    [switch]$ListCases
+)
+
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $root
 
-$outputDir = $env:XLLM_SMOKE_OUTPUT_DIR
+$outputDir = $OutputDir
+if ([string]::IsNullOrWhiteSpace($outputDir)) {
+    $outputDir = $env:XLLM_SMOKE_OUTPUT_DIR
+}
 if ([string]::IsNullOrWhiteSpace($outputDir)) {
     $outputDir = Join-Path $root "build\smoke_runs"
 }
 
-$filterRaw = $env:XLLM_SMOKE_FILTER
+$filterRaw = $Filter
+if ([string]::IsNullOrWhiteSpace($filterRaw)) {
+    $filterRaw = $env:XLLM_SMOKE_FILTER
+}
 $filters = @()
 if (-not [string]::IsNullOrWhiteSpace($filterRaw)) {
     $filters = $filterRaw.Split(",") | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ -ne "" }
+}
+
+$startAtRaw = $StartAt
+if ([string]::IsNullOrWhiteSpace($startAtRaw)) {
+    $startAtRaw = $env:XLLM_SMOKE_START_AT
+}
+$startAt = $null
+if (-not [string]::IsNullOrWhiteSpace($startAtRaw)) {
+    $startAt = $startAtRaw.Trim().ToLowerInvariant()
 }
 
 $cases = @(
     @{ Name = "public_error_ex"; Group = "core"; Script = "build_smoke_public_error_ex_example.bat" },
     @{ Name = "auto_tool_loop"; Group = "core"; Script = "build_smoke_auto_tool_loop_example.bat" },
     @{ Name = "session_summary"; Group = "session"; Script = "build_smoke_session_summary_example.bat" },
+    @{ Name = "session_state_options"; Group = "session"; Script = "build_smoke_session_state_options_example.bat" },
     @{ Name = "openai_basic"; Group = "openai"; Script = "build_smoke_openai_compat_example.bat" },
     @{ Name = "openai_stream_retry"; Group = "openai"; Script = "build_smoke_openai_compat_stream_retry_example.bat" },
     @{ Name = "openai_session_stream_output_artifacts"; Group = "openai"; Script = "build_smoke_openai_compat_session_stream_output_artifacts_example.bat" },
@@ -58,10 +81,28 @@ $cases = @(
     @{ Name = "memory_list_filters"; Group = "examples"; Script = "build_smoke_memory_list_filters_example.bat" },
     @{ Name = "memory_exact_source_uri"; Group = "examples"; Script = "build_smoke_memory_exact_source_uri_example.bat" },
     @{ Name = "memory_remove_by_source_uri"; Group = "examples"; Script = "build_smoke_memory_remove_by_source_uri_example.bat" },
+    @{ Name = "memory_remove_by_conversation"; Group = "examples"; Script = "build_smoke_memory_remove_by_conversation_example.bat" },
     @{ Name = "memory_metadata_filters"; Group = "examples"; Script = "build_smoke_memory_metadata_filters_example.bat" },
     @{ Name = "memory_workspace_defaults"; Group = "examples"; Script = "build_smoke_memory_workspace_defaults_example.bat" },
     @{ Name = "memory_workspace_incremental"; Group = "examples"; Script = "build_smoke_memory_workspace_incremental_example.bat" },
     @{ Name = "memory_builtin_e5"; Group = "examples"; Script = "build_smoke_memory_builtin_e5_example.bat" },
+    @{ Name = "memory_search_apply_turn"; Group = "examples"; Script = "build_smoke_memory_search_apply_turn_example.bat" },
+    @{ Name = "memory_search_apply_budget"; Group = "examples"; Script = "build_smoke_memory_search_apply_budget_example.bat" },
+    @{ Name = "memory_search_apply_distinct"; Group = "examples"; Script = "build_smoke_memory_search_apply_distinct_example.bat" },
+    @{ Name = "memory_ingest_turn_response"; Group = "examples"; Script = "build_smoke_memory_ingest_turn_response_example.bat" },
+    @{ Name = "memory_ingest_turn_response_stable"; Group = "examples"; Script = "build_smoke_memory_ingest_turn_response_stable_example.bat" },
+    @{ Name = "memory_conversation_filters"; Group = "examples"; Script = "build_smoke_memory_conversation_filters_example.bat" },
+    @{ Name = "memory_remove_expired"; Group = "examples"; Script = "build_smoke_memory_remove_expired_example.bat" },
+    @{ Name = "memory_priority_search"; Group = "examples"; Script = "build_smoke_memory_priority_search_example.bat" },
+    @{ Name = "memory_recency_search"; Group = "examples"; Script = "build_smoke_memory_recency_search_example.bat" },
+    @{ Name = "memory_list_recency_sort"; Group = "examples"; Script = "build_smoke_memory_list_recency_sort_example.bat" },
+    @{ Name = "memory_trim_conversation"; Group = "examples"; Script = "build_smoke_memory_trim_conversation_example.bat" },
+    @{ Name = "memory_trim_conversation_priority"; Group = "examples"; Script = "build_smoke_memory_trim_conversation_priority_example.bat" },
+    @{ Name = "memory_trim_conversation_budget"; Group = "examples"; Script = "build_smoke_memory_trim_conversation_budget_example.bat" },
+    @{ Name = "memory_search_skip_expired"; Group = "examples"; Script = "build_smoke_memory_search_skip_expired_example.bat" },
+    @{ Name = "memory_list_skip_expired"; Group = "examples"; Script = "build_smoke_memory_list_skip_expired_example.bat" },
+    @{ Name = "memory_scheme_mode"; Group = "examples"; Script = "build_smoke_memory_scheme_mode_example.bat" },
+    @{ Name = "memory_scheme_mode_custom"; Group = "examples"; Script = "build_smoke_memory_scheme_mode_custom_example.bat" },
     @{ Name = "azure_openai_examples_build"; Group = "examples"; Script = "build_smoke_azure_openai_examples_example.bat" },
     @{ Name = "probe_proxy_preflight"; Group = "probe"; Script = "build_smoke_real_provider_probe_matrix_proxy_preflight_only_example.bat" },
     @{ Name = "probe_openai_alias_envs"; Group = "probe"; Script = "build_smoke_real_provider_probe_openai_alias_envs_example.bat" },
@@ -158,6 +199,46 @@ $logDir = Join-Path $outputDir "logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
 $selectedCases = @($cases | Where-Object { Test-CaseSelected $_ $filters })
+
+if (-not [string]::IsNullOrWhiteSpace($startAt)) {
+    $startIndex = -1
+    for ($i = 0; $i -lt $selectedCases.Count; $i += 1) {
+        if ($selectedCases[$i].Name.ToLowerInvariant() -eq $startAt) {
+            $startIndex = $i
+            break
+        }
+    }
+
+    if ($startIndex -lt 0) {
+        $report = [ordered]@{
+            success = $false
+            output_dir = $outputDir
+            case_filter = $filterRaw
+            start_at = $startAtRaw
+            case_count = 0
+            failed_count = 0
+            executed_case_count = 0
+            generated_at = (Get-Date).ToString("s")
+            error = "start_at case not found in selected smoke cases"
+            results = @()
+        }
+        $jsonPath = Join-Path $outputDir "smoke_matrix_report.json"
+        $txtPath = Join-Path $outputDir "smoke_matrix_report.txt"
+        $report | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 $jsonPath
+        "start_at case not found in selected smoke cases" | Set-Content -Encoding UTF8 $txtPath
+        Write-Error ("start_at case not found: {0}" -f $startAtRaw)
+    }
+
+    $selectedCases = @($selectedCases[$startIndex..($selectedCases.Count - 1)])
+}
+
+if ($ListCases) {
+    foreach ($case in $selectedCases) {
+        Write-Host ("{0}`t{1}`t{2}" -f $case.Group, $case.Name, $case.Script)
+    }
+    exit 0
+}
+
 $results = New-Object System.Collections.Generic.List[object]
 $failed = 0
 $executed = 0
@@ -168,6 +249,7 @@ if ($selectedCases.Count -eq 0) {
         success = $false
         output_dir = $outputDir
         case_filter = $filterRaw
+        start_at = $startAtRaw
         case_count = 0
         failed_count = 0
         executed_case_count = 0
@@ -210,6 +292,7 @@ $report = [ordered]@{
     success = ($failed -eq 0)
     output_dir = $outputDir
     case_filter = $filterRaw
+    start_at = $startAtRaw
     case_count = $selectedCases.Count
     failed_count = $failed
     executed_case_count = $executed
@@ -226,6 +309,7 @@ $txt = New-Object System.Text.StringBuilder
 [void]$txt.AppendLine(("success: {0}" -f $report.success))
 [void]$txt.AppendLine(("output_dir: {0}" -f $report.output_dir))
 [void]$txt.AppendLine(("case_filter: {0}" -f $report.case_filter))
+[void]$txt.AppendLine(("start_at: {0}" -f $report.start_at))
 [void]$txt.AppendLine(("case_count: {0}" -f $report.case_count))
 [void]$txt.AppendLine(("failed_count: {0}" -f $report.failed_count))
 [void]$txt.AppendLine(("executed_case_count: {0}" -f $report.executed_case_count))

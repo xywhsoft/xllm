@@ -17,11 +17,47 @@
 extern "C" {
 #endif
 
+#define XLLM_MEMORY_SCHEME_MODE_ONNX_E5 1
+#define XLLM_MEMORY_SCHEME_MODE_BUILTIN_SPARSE 2
+#define XLLM_MEMORY_SCHEME_MODE_CUSTOM 3
+#define XLLM_MEMORY_SCHEME_MODE_ALL 4
+
+#ifndef XLLM_MEMORY_SCHEME_MODE
+#define XLLM_MEMORY_SCHEME_MODE XLLM_MEMORY_SCHEME_MODE_ALL
+#endif
+
+#if XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_ONNX_E5
+#define XLLM__MEMORY_HAS_SCHEME_ONNX_E5 1
+#define XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE 0
+#define XLLM__MEMORY_HAS_SCHEME_CUSTOM 0
+#elif XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_BUILTIN_SPARSE
+#define XLLM__MEMORY_HAS_SCHEME_ONNX_E5 0
+#define XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE 1
+#define XLLM__MEMORY_HAS_SCHEME_CUSTOM 0
+#elif XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_CUSTOM
+#define XLLM__MEMORY_HAS_SCHEME_ONNX_E5 0
+#define XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE 0
+#define XLLM__MEMORY_HAS_SCHEME_CUSTOM 1
+#elif XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_ALL
+#define XLLM__MEMORY_HAS_SCHEME_ONNX_E5 1
+#define XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE 1
+#define XLLM__MEMORY_HAS_SCHEME_CUSTOM 1
+#else
+#error "XLLM_MEMORY_SCHEME_MODE must be one of XLLM_MEMORY_SCHEME_MODE_ONNX_E5, XLLM_MEMORY_SCHEME_MODE_BUILTIN_SPARSE, XLLM_MEMORY_SCHEME_MODE_CUSTOM, or XLLM_MEMORY_SCHEME_MODE_ALL"
+#endif
+
 typedef struct xllm_memory xllm_memory;
 typedef struct xllm_memory_file_event_queue xllm_memory_file_event_queue;
 typedef struct xllm_memory_watcher_bridge xllm_memory_watcher_bridge;
 typedef struct xllm_memory_watcher_pump xllm_memory_watcher_pump;
 typedef struct xllm_memory_watcher_worker xllm_memory_watcher_worker;
+
+typedef enum {
+    XLLM_MEMORY_SCHEME_AUTO = 0,
+    XLLM_MEMORY_SCHEME_BUILTIN_SPARSE,
+    XLLM_MEMORY_SCHEME_ONNX_E5,
+    XLLM_MEMORY_SCHEME_CUSTOM
+} xllm_memory_scheme;
 
 typedef enum {
     XLLM_MEMORY_SCOPE_ANY = 0,
@@ -107,6 +143,8 @@ typedef struct {
     const char *sSqliteVectorExtensionPath;
     bool bLoadSqliteVectorExtension;
     xllm_memory_embedder tEmbedder;
+    xllm_memory_scheme eScheme;
+    const char *sMemoryProfileId;
     bool bEnableHybridSearch;
     xllm_opt_f64 tLexicalWeight;
     xllm_opt_f64 tVectorWeight;
@@ -128,6 +166,47 @@ typedef struct {
     xvalue tMetadata;
     xvalue tVendorExtra;
 } xllm_memory_ingest_options;
+
+typedef struct {
+    xllm_memory_scope eScope;
+    const xllm_turn *pTurn;
+    const xllm_response *pResponse;
+    const char *sConversationId;
+    const char *sTurnId;
+    const char *sRecordId;
+    const char *sTitle;
+    const char *sSourceUri;
+    bool bReplaceExisting;
+    bool bUseStableIdentity;
+    int32 iPriority;
+    int64 iExpiresAtUnix;
+    int64 iUpdatedAtUnix;
+    bool bIncludeSystemPrompt;
+    bool bIncludeContextBlocks;
+    bool bIncludeThinking;
+    uint32 uChunkChars;
+    uint32 uChunkOverlapChars;
+    xvalue tMetadata;
+    xvalue tVendorExtra;
+} xllm_memory_ingest_turn_response_options;
+
+typedef struct {
+    xllm_memory_scope eScope;
+    const char *sSourceUriPrefix;
+    const char *sMetadataKey;
+    int64 iNowUnix;
+    xvalue tVendorExtra;
+} xllm_memory_remove_expired_options;
+
+typedef struct {
+    xllm_memory_scope eScope;
+    const char *sConversationId;
+    uint32 uKeepLatestRecords;
+    uint64 uMaxTotalChars;
+    uint32 uMaxTotalChunks;
+    xllm_opt_bool tPreferPriorityDesc;
+    xvalue tVendorExtra;
+} xllm_memory_trim_conversation_options;
 
 typedef struct {
     xllm_memory_scope eScope;
@@ -269,6 +348,8 @@ typedef struct {
 typedef struct {
     xllm_memory_scope eScope;
     const char *sQuery;
+    const char *sConversationId;
+    const char *sTurnId;
     const char *sRecordId;
     const char *sSourceUri;
     const char *sRecordIdContains;
@@ -279,12 +360,18 @@ typedef struct {
     const char *sMetadataValue;
     uint32 uMaxHits;
     xllm_opt_f64 tMinScore;
+    xllm_opt_f64 tPriorityWeight;
+    xllm_opt_f64 tRecencyWeight;
+    bool bSkipExpired;
+    int64 iNowUnix;
     uint32 uMaxCharsPerHit;
     xvalue tVendorExtra;
 } xllm_memory_search_options;
 
 typedef struct {
     xllm_memory_scope eScope;
+    const char *sConversationId;
+    const char *sTurnId;
     const char *sRecordId;
     const char *sSourceUri;
     const char *sRecordIdContains;
@@ -296,6 +383,9 @@ typedef struct {
     const char *sMetadataValue;
     uint32 uOffset;
     uint32 uMaxItems;
+    xllm_opt_bool tSortByUpdatedAtDesc;
+    bool bSkipExpired;
+    int64 iNowUnix;
     uint32 uMaxCharsPerText;
     xvalue tVendorExtra;
 } xllm_memory_list_options;
@@ -304,9 +394,11 @@ typedef struct {
     xllm_context_block_kind eKindOverride;
     int32 iPriority;
     bool bPinned;
+    bool bDistinctByRecord;
     const char *sLabel;
     uint32 uMaxHits;
     uint32 uMaxCharsPerHit;
+    uint32 uMaxTotalChars;
     xvalue tVendorExtra;
 } xllm_memory_context_options;
 
@@ -517,6 +609,9 @@ XLLM_API int xllm_memory_make_builtin_embedder(
 
 XLLM_API void xllm_memory_options_init(xllm_memory_options *pOptions);
 XLLM_API void xllm_memory_ingest_options_init(xllm_memory_ingest_options *pOptions);
+XLLM_API void xllm_memory_ingest_turn_response_options_init(xllm_memory_ingest_turn_response_options *pOptions);
+XLLM_API void xllm_memory_remove_expired_options_init(xllm_memory_remove_expired_options *pOptions);
+XLLM_API void xllm_memory_trim_conversation_options_init(xllm_memory_trim_conversation_options *pOptions);
 XLLM_API void xllm_memory_ingest_file_options_init(xllm_memory_ingest_file_options *pOptions);
 XLLM_API void xllm_memory_ingest_directory_options_init(xllm_memory_ingest_directory_options *pOptions);
 XLLM_API void xllm_memory_ingest_workspace_options_init(xllm_memory_ingest_workspace_options *pOptions);
@@ -554,6 +649,12 @@ XLLM_API void xllm_memory_destroy(xllm_memory *pMemory);
 XLLM_API int xllm_memory_ingest_text(
     xllm_memory *pMemory,
     const xllm_memory_ingest_options *pOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_ingest_turn_response(
+    xllm_memory *pMemory,
+    const xllm_memory_ingest_turn_response_options *pOptions,
     xllm_error *pError
 );
 
@@ -955,6 +1056,29 @@ XLLM_API int xllm_memory_remove_by_source_uri(
     xllm_error *pError
 );
 
+XLLM_API int xllm_memory_remove_by_conversation(
+    xllm_memory *pMemory,
+    xllm_memory_scope eScope,
+    const char *sConversationId,
+    const char *sTurnId,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_trim_conversation(
+    xllm_memory *pMemory,
+    const xllm_memory_trim_conversation_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_remove_expired(
+    xllm_memory *pMemory,
+    const xllm_memory_remove_expired_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+);
+
 XLLM_API int xllm_memory_search(
     xllm_memory *pMemory,
     const xllm_memory_search_options *pOptions,
@@ -983,6 +1107,34 @@ XLLM_API int xllm_memory_apply_search_to_request(
     xllm_error *pError
 );
 
+XLLM_API int xllm_memory_apply_search_to_turn(
+    xllm_turn *pTurn,
+    const xllm_memory_search_result *pResult,
+    const xllm_memory_context_options *pOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_search_and_apply_to_request(
+    xllm_memory *pMemory,
+    const xllm_memory_search_options *pSearchOptions,
+    xllm_request *pRequest,
+    const xllm_memory_context_options *pContextOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_search_and_apply_to_turn(
+    xllm_memory *pMemory,
+    const xllm_memory_search_options *pSearchOptions,
+    xllm_turn *pTurn,
+    const xllm_memory_context_options *pContextOptions,
+    xllm_error *pError
+);
+
+#define xllm_memory_apply_search_to_turn_request xllm_memory_apply_search_to_turn
+#define xllm_memory_search_and_apply_to_turn_request xllm_memory_search_and_apply_to_turn
+
+XLLM_API xllm_memory_scheme xllm_memory_get_scheme(const xllm_memory *pMemory);
+XLLM_API const char *xllm_memory_get_profile_id(const xllm_memory *pMemory);
 XLLM_API size_t xllm_memory_record_count(const xllm_memory *pMemory, xllm_memory_scope eScope);
 XLLM_API size_t xllm_memory_chunk_count(const xllm_memory *pMemory, xllm_memory_scope eScope);
 

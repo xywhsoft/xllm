@@ -8,9 +8,9 @@ gcc -std=c11 -Wall -Wextra -I. -Ilib -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION 
     -o build\smoke_ollama_native_image_url.exe ^
     -lws2_32 -liphlpapi -lshell32
 
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 build\smoke_ollama_native_image_url.exe
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 echo smoke_ollama_native_image_url ok

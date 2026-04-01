@@ -93,4 +93,4 @@ build\word2vec_demo.exe "向量 检索 文本 切分" "语义 检索 向量 索�
 ## 上游来源
 
 - upstream: [tmikolov/word2vec](https://github.com/tmikolov/word2vec)
-- license: `Apache-2.0`, 见 [vendor/word2vec/LICENSE](/D:/git/xllm/dev/word2vec/vendor/word2vec/LICENSE)
+- license: `Apache-2.0`, 见 [vendor/word2vec/LICENSE](./vendor/word2vec/LICENSE)

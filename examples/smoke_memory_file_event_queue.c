@@ -51,13 +51,13 @@ int main(void)
     xllm_error tError;
     xllm_memory *pMemory = NULL;
     xllm_memory_file_event_queue *pQueue = NULL;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp";
-    const char *sAlphaPath = "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp\\alpha.c";
-    const char *sBetaPath = "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp\\beta.c";
-    const char *sGammaPath = "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp\\gamma.c";
-    const char *sDeltaPath = "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp\\delta.c";
-    const char *sEpsilonPath = "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp\\epsilon.c";
-    const char *sZetaPath = "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp\\zeta.c";
+    const char *sRootDir = "build\\smoke_memory_file_event_queue_tmp";
+    const char *sAlphaPath = "build\\smoke_memory_file_event_queue_tmp\\alpha.c";
+    const char *sBetaPath = "build\\smoke_memory_file_event_queue_tmp\\beta.c";
+    const char *sGammaPath = "build\\smoke_memory_file_event_queue_tmp\\gamma.c";
+    const char *sDeltaPath = "build\\smoke_memory_file_event_queue_tmp\\delta.c";
+    const char *sEpsilonPath = "build\\smoke_memory_file_event_queue_tmp\\epsilon.c";
+    const char *sZetaPath = "build\\smoke_memory_file_event_queue_tmp\\zeta.c";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));
@@ -138,8 +138,8 @@ int main(void)
         fprintf(stderr, "queue push beta failed: %s\n", tError.sMessage ? tError.sMessage : "(null)");
         return 9;
     }
-    if ( xllm_memory_file_event_queue_push_created(pQueue, "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp\\temp.c", &tError) != XRT_NET_OK ||
-         xllm_memory_file_event_queue_push_deleted(pQueue, "D:\\Git\\xllm\\build\\smoke_memory_file_event_queue_tmp\\temp.c", &tError) != XRT_NET_OK ) {
+    if ( xllm_memory_file_event_queue_push_created(pQueue, "build\\smoke_memory_file_event_queue_tmp\\temp.c", &tError) != XRT_NET_OK ||
+         xllm_memory_file_event_queue_push_deleted(pQueue, "build\\smoke_memory_file_event_queue_tmp\\temp.c", &tError) != XRT_NET_OK ) {
         fprintf(stderr, "queue push temp create/delete failed: %s\n", tError.sMessage ? tError.sMessage : "(null)");
         return 10;
     }

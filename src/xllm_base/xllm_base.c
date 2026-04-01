@@ -54,10 +54,18 @@ struct xllm_session_state {
     char *sProfileId;
     char *sSystemPrompt;
     char *sSessionSummary;
+    char *sSummarizerProfileId;
     xllm_message *pHistory;
     size_t iHistoryCount;
     uint32 uCommittedTurns;
     uint32 uSummaryTurns;
+    bool bEnableAutoCompact;
+    double fCompactTriggerRatio;
+    uint32 uCompactTriggerTurns;
+    uint32 uReserveOutputTokens;
+    uint32 uKeepRecentTurns;
+    bool bKeepActiveToolChain;
+    xllm_compact_strategy eCompactStrategy;
     xvalue tVendorExtra;
 };
 

@@ -7,6 +7,6 @@ gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     examples\smoke_real_provider_probe_kimi_image_file_id_alias_envs.c ^
     -o build\smoke_real_provider_probe_kimi_image_file_id_alias_envs.exe ^
     -lws2_32 -liphlpapi -lshell32
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 build\smoke_real_provider_probe_kimi_image_file_id_alias_envs.exe
 exit /b %errorlevel%

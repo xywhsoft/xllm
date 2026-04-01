@@ -24,5 +24,6 @@ if errorlevel 1 (
 echo.
 echo Running smoke example...
 build\smoke_mock_adapter.exe
+set "RC=%errorlevel%"
 
-endlocal
+endlocal & exit /b %RC%

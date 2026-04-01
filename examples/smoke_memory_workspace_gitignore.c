@@ -31,15 +31,15 @@ int main(void)
     xllm_memory_ingest_directory_result tResult;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp";
-    const char *sSrcDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp\\src";
-    const char *sDocsPrivateDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp\\docs\\private";
-    const char *sReadmePath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp\\README.md";
-    const char *sMainPath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp\\src\\main.c";
-    const char *sGeneratedPath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp\\src\\generated.auto.c";
-    const char *sPrivatePath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp\\docs\\private\\secret.md";
-    const char *sGitIgnorePath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp\\.gitignore";
-    const char *sCustomIgnorePath = "D:\\Git\\xllm\\build\\smoke_memory_workspace_gitignore_tmp\\.xllmignore";
+    const char *sRootDir = "build\\smoke_memory_workspace_gitignore_tmp";
+    const char *sSrcDir = "build\\smoke_memory_workspace_gitignore_tmp\\src";
+    const char *sDocsPrivateDir = "build\\smoke_memory_workspace_gitignore_tmp\\docs\\private";
+    const char *sReadmePath = "build\\smoke_memory_workspace_gitignore_tmp\\README.md";
+    const char *sMainPath = "build\\smoke_memory_workspace_gitignore_tmp\\src\\main.c";
+    const char *sGeneratedPath = "build\\smoke_memory_workspace_gitignore_tmp\\src\\generated.auto.c";
+    const char *sPrivatePath = "build\\smoke_memory_workspace_gitignore_tmp\\docs\\private\\secret.md";
+    const char *sGitIgnorePath = "build\\smoke_memory_workspace_gitignore_tmp\\.gitignore";
+    const char *sCustomIgnorePath = "build\\smoke_memory_workspace_gitignore_tmp\\.xllmignore";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));

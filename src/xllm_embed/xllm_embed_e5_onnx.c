@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../../lib/onnxruntime/onnxruntime_c_api.h"
+#include "xllm_embed_onnxruntime_compat.h"
 #include "xllm_embed_e5_onnx.h"
 
 #define WIN32_LEAN_AND_MEAN

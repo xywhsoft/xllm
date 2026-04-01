@@ -1,74 +1,76 @@
 @echo off
 setlocal
+cd /d "%~dp0\..\.."
+
 
 if not exist build mkdir build
 
 gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
-    D:\Git\xllm\examples\kimi\kimi_stateless.c ^
-    -o D:\Git\xllm\build\kimi_native_stateless.exe ^
+    examples\kimi\kimi_stateless.c ^
+    -o build\kimi_native_stateless.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
 
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built D:\Git\xllm\build\kimi_native_stateless.exe
+echo Built build\kimi_native_stateless.exe
 
 gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
-    D:\Git\xllm\examples\kimi\kimi_session.c ^
-    -o D:\Git\xllm\build\kimi_native_session.exe ^
+    examples\kimi\kimi_session.c ^
+    -o build\kimi_native_session.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
 
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built D:\Git\xllm\build\kimi_native_session.exe
+echo Built build\kimi_native_session.exe
 
 gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
-    D:\Git\xllm\examples\kimi\kimi_json_schema.c ^
-    -o D:\Git\xllm\build\kimi_native_json_schema.exe ^
+    examples\kimi\kimi_json_schema.c ^
+    -o build\kimi_native_json_schema.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
 
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built D:\Git\xllm\build\kimi_native_json_schema.exe
+echo Built build\kimi_native_json_schema.exe
 
 gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
-    D:\Git\xllm\examples\kimi\kimi_reasoning.c ^
-    -o D:\Git\xllm\build\kimi_native_reasoning.exe ^
+    examples\kimi\kimi_reasoning.c ^
+    -o build\kimi_native_reasoning.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
 
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built D:\Git\xllm\build\kimi_native_reasoning.exe
+echo Built build\kimi_native_reasoning.exe
 
 gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
-    D:\Git\xllm\examples\kimi\kimi_tool_loop.c ^
-    -o D:\Git\xllm\build\kimi_native_tool_loop.exe ^
+    examples\kimi\kimi_tool_loop.c ^
+    -o build\kimi_native_tool_loop.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
 
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built D:\Git\xllm\build\kimi_native_tool_loop.exe
+echo Built build\kimi_native_tool_loop.exe
 
 gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
-    D:\Git\xllm\examples\kimi\kimi_multimodal.c ^
-    -o D:\Git\xllm\build\kimi_native_multimodal.exe ^
+    examples\kimi\kimi_multimodal.c ^
+    -o build\kimi_native_multimodal.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
 
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built D:\Git\xllm\build\kimi_native_multimodal.exe
+echo Built build\kimi_native_multimodal.exe
 
 gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
-    D:\Git\xllm\examples\kimi\kimi_stream.c ^
-    -o D:\Git\xllm\build\kimi_native_stream.exe ^
+    examples\kimi\kimi_stream.c ^
+    -o build\kimi_native_stream.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
 
 if errorlevel 1 exit /b %errorlevel%
 
-echo Built D:\Git\xllm\build\kimi_native_stream.exe
+echo Built build\kimi_native_stream.exe

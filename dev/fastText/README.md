@@ -76,4 +76,4 @@ build\fasttext_demo.exe "向量 检索 文本 切分" "语义 检索 向量 索�
 ## 上游来源
 
 - upstream: [facebookresearch/fastText](https://github.com/facebookresearch/fastText)
-- license: `MIT`, 见 [vendor/fastText/LICENSE](/D:/git/xllm/dev/fastText/vendor/fastText/LICENSE)
+- license: `MIT`, 见 [vendor/fastText/LICENSE](./vendor/fastText/LICENSE)

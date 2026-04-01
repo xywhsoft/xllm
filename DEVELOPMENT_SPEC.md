@@ -4,7 +4,7 @@
 
 本文档用于指导 `xllm` v1 的实际开发推进。
 
-它不重复回答“系统应该设计成什么”，这部分由 [DESIGN.md](/D:/Git/xllm/DESIGN.md) 定义。
+它不重复回答“系统应该设计成什么”，这部分由 [DESIGN.md](./DESIGN.md) 定义。
 
 本文档回答的是：
 
@@ -18,19 +18,19 @@
 
 当前仓库已经具备以下基础：
 
-- 正式设计基线：[DESIGN.md](/D:/Git/xllm/DESIGN.md)
-- 公共 API 草案：[xllm.h](/D:/Git/xllm/xllm.h)
-- 公共入口：[xllm.c](/D:/Git/xllm/xllm.c)
+- 正式设计基线：[DESIGN.md](./DESIGN.md)
+- 公共 API 草案：[xllm.h](./xllm.h)
+- 公共入口：[xllm.c](./xllm.c)
 - 内部子库骨架：
-  - [src/xllm_base](/D:/Git/xllm/src/xllm_base)
-  - [src/xllm_runtime](/D:/Git/xllm/src/xllm_runtime)
-  - [src/xllm_request](/D:/Git/xllm/src/xllm_request)
-  - [src/xllm_response](/D:/Git/xllm/src/xllm_response)
-  - [src/xllm_session](/D:/Git/xllm/src/xllm_session)
-  - [src/xllm_adapter](/D:/Git/xllm/src/xllm_adapter)
-- 内部聚合编译入口：[src/xllm_all.c](/D:/Git/xllm/src/xllm_all.c)
-- 单头文件生成工具：[tools/single_head_maker/single_head_maker.c](/D:/Git/xllm/tools/single_head_maker/single_head_maker.c)
-- 单头文件构建脚本：[build_single_head.bat](/D:/Git/xllm/build_single_head.bat)
+  - [src/xllm_base](./src/xllm_base)
+  - [src/xllm_runtime](./src/xllm_runtime)
+  - [src/xllm_request](./src/xllm_request)
+  - [src/xllm_response](./src/xllm_response)
+  - [src/xllm_session](./src/xllm_session)
+  - [src/xllm_adapter](./src/xllm_adapter)
+- 内部聚合编译入口：[src/xllm_all.c](./src/xllm_all.c)
+- 单头文件生成工具：[tools/single_head_maker/single_head_maker.c](./tools/single_head_maker/single_head_maker.c)
+- 单头文件构建脚本：[build_single_head.bat](./build_single_head.bat)
 
 当前状态仍然是“API 骨架阶段”，距离可用库还有明显差距。
 
@@ -203,12 +203,12 @@
 
 交付物：
 
-- [src/xllm_base/xllm_base.c](/D:/Git/xllm/src/xllm_base/xllm_base.c)
-- [src/xllm_runtime/xllm_runtime.c](/D:/Git/xllm/src/xllm_runtime/xllm_runtime.c)
-- [src/xllm_request/xllm_request.c](/D:/Git/xllm/src/xllm_request/xllm_request.c)
-- [src/xllm_response/xllm_response.c](/D:/Git/xllm/src/xllm_response/xllm_response.c)
-- [src/xllm_session/xllm_session.c](/D:/Git/xllm/src/xllm_session/xllm_session.c)
-- [src/xllm_adapter/xllm_adapter.c](/D:/Git/xllm/src/xllm_adapter/xllm_adapter.c)
+- [src/xllm_base/xllm_base.c](./src/xllm_base/xllm_base.c)
+- [src/xllm_runtime/xllm_runtime.c](./src/xllm_runtime/xllm_runtime.c)
+- [src/xllm_request/xllm_request.c](./src/xllm_request/xllm_request.c)
+- [src/xllm_response/xllm_response.c](./src/xllm_response/xllm_response.c)
+- [src/xllm_session/xllm_session.c](./src/xllm_session/xllm_session.c)
+- [src/xllm_adapter/xllm_adapter.c](./src/xllm_adapter/xllm_adapter.c)
 
 验收标准：
 
@@ -368,7 +368,7 @@
 
 验收标准：
 
-- `build_single_head.bat` 可稳定生成 [singlehead/xllm.h](/D:/Git/xllm/singlehead/xllm.h)
+- `build_single_head.bat` 可稳定生成 [singlehead/xllm.h](./singlehead/xllm.h)
 - 单头文件与 `xrt.h` 共同使用时可编译
 
 ## 8. 每阶段建议提交粒度
@@ -439,7 +439,7 @@ v1 需要优先覆盖：
 
 只有满足下面条件，才能认为 `xllm` v1 进入“可用基线”：
 
-1. 根入口 [xllm.h](/D:/Git/xllm/xllm.h) / [xllm.c](/D:/Git/xllm/xllm.c) 可稳定编译
+1. 根入口 [xllm.h](./xllm.h) / [xllm.c](./xllm.c) 可稳定编译
 2. OpenAI-compatible adapter 可以完成真实文本 chat 调用
 3. 流式和非流式都能返回统一 `xllm_response`
 4. 高层 `xllm` API 可用

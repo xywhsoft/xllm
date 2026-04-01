@@ -131,13 +131,13 @@ int main(void)
     xllm_memory_change_set tFlushChanges;
     xllm_error tError;
     smoke_loop_batch_stats tStats;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_loop_tmp";
-    const char *sAlphaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_loop_tmp\\alpha.c";
-    const char *sBetaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_loop_tmp\\beta.c";
-    const char *sGammaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_loop_tmp\\gamma.c";
-    const char *sDeltaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_loop_tmp\\delta.c";
-    const char *sEpsilonPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_loop_tmp\\epsilon.c";
-    const char *sZetaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_loop_tmp\\zeta.c";
+    const char *sRootDir = "build\\smoke_memory_watcher_worker_run_loop_tmp";
+    const char *sAlphaPath = "build\\smoke_memory_watcher_worker_run_loop_tmp\\alpha.c";
+    const char *sBetaPath = "build\\smoke_memory_watcher_worker_run_loop_tmp\\beta.c";
+    const char *sGammaPath = "build\\smoke_memory_watcher_worker_run_loop_tmp\\gamma.c";
+    const char *sDeltaPath = "build\\smoke_memory_watcher_worker_run_loop_tmp\\delta.c";
+    const char *sEpsilonPath = "build\\smoke_memory_watcher_worker_run_loop_tmp\\epsilon.c";
+    const char *sZetaPath = "build\\smoke_memory_watcher_worker_run_loop_tmp\\zeta.c";
     bool bFlushed = false;
     int iStatus;
 

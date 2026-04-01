@@ -11,13 +11,14 @@
  *       -o minimax_session.exe -lws2_32 -liphlpapi -lshell32 -lcrypt32
  */
 
-#define MINIMAX_API_KEY    "sk-api-QRcwn8jQQDCWFRdN41D0gmUPytW0cq5OlYVjjLskTKtP9qf5NtQbbC6D5EY_3DlRB268PYt8nAxXzVmgRQYBZ4AdHbZIizz1t7nt12J09cS-dpE1SEp7gLc"
+#define MINIMAX_API_KEY getenv("MINIMAX_API_KEY")
 #define MINIMAX_BASE_URL   "https://api.minimaxi.com/v1"
 #define MINIMAX_MODEL      "MiniMax-M2.7"
 
 #include "xllm-session.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 

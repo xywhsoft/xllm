@@ -4,12 +4,12 @@
 
 这份摘要基于当前已经落盘的真实 ONNX benchmark 结果：
 
-- 中文中等规模：[results_real_onnx_zh_medium.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx_zh_medium.md)
-- 英文技术/代码中等规模：[results_real_onnx_ide_en_large.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx_ide_en_large.md)
-- 英文模型中文补测：[results_real_onnx_english_models_on_zh.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx_english_models_on_zh.md)
-- 英文 MiniLM 分支：[results_real_onnx_english_family_compact.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx_english_family_compact.md)
-- 多语分支：[results_real_onnx_multilingual_family_compact.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx_multilingual_family_compact.md)
-- 早期 smoke run：[results_real_onnx.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx.md)
+- 中文中等规模：[results_real_onnx_zh_medium.md](./build/real_onnx/results_real_onnx_zh_medium.md)
+- 英文技术/代码中等规模：[results_real_onnx_ide_en_large.md](./build/real_onnx/results_real_onnx_ide_en_large.md)
+- 英文模型中文补测：[results_real_onnx_english_models_on_zh.md](./build/real_onnx/results_real_onnx_english_models_on_zh.md)
+- 英文 MiniLM 分支：[results_real_onnx_english_family_compact.md](./build/real_onnx/results_real_onnx_english_family_compact.md)
+- 多语分支：[results_real_onnx_multilingual_family_compact.md](./build/real_onnx/results_real_onnx_multilingual_family_compact.md)
+- 早期 smoke run：[results_real_onnx.md](./build/real_onnx/results_real_onnx.md)
 
 ## 综合对比表
 

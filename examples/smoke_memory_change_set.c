@@ -133,12 +133,12 @@ int main(void)
     xllm_memory_change_set tChangeSet;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
-    const char *sIngestDir = "D:\\Git\\xllm\\build\\smoke_memory_change_set_tmp\\ingest";
-    const char *sWorkspaceDir = "D:\\Git\\xllm\\build\\smoke_memory_change_set_tmp\\workspace";
-    const char *sIngestText = "D:\\Git\\xllm\\build\\smoke_memory_change_set_tmp\\ingest\\note.md";
-    const char *sIngestBinary = "D:\\Git\\xllm\\build\\smoke_memory_change_set_tmp\\ingest\\bad.bin";
-    const char *sWorkspaceText = "D:\\Git\\xllm\\build\\smoke_memory_change_set_tmp\\workspace\\README.md";
-    const char *sWorkspaceLarge = "D:\\Git\\xllm\\build\\smoke_memory_change_set_tmp\\workspace\\large.md";
+    const char *sIngestDir = "build\\smoke_memory_change_set_tmp\\ingest";
+    const char *sWorkspaceDir = "build\\smoke_memory_change_set_tmp\\workspace";
+    const char *sIngestText = "build\\smoke_memory_change_set_tmp\\ingest\\note.md";
+    const char *sIngestBinary = "build\\smoke_memory_change_set_tmp\\ingest\\bad.bin";
+    const char *sWorkspaceText = "build\\smoke_memory_change_set_tmp\\workspace\\README.md";
+    const char *sWorkspaceLarge = "build\\smoke_memory_change_set_tmp\\workspace\\large.md";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));

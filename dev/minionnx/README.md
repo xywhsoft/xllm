@@ -11,7 +11,7 @@
 
 - `prepare_demo_minimal_assets.ps1`
   - 本地安装仅用于构建的 Python 依赖：`onnx==1.18.0`、`onnxruntime==1.24.4`
-  - 调用 [../onnxdemo/tools/generate_demo_assets.py](D:\git\xllm\dev\onnxdemo\tools\generate_demo_assets.py) 生成 `toy_text_embedder.onnx`
+  - 调用 [../onnxdemo/tools/generate_demo_assets.py](../onnxdemo/tools/generate_demo_assets.py) 生成 `toy_text_embedder.onnx`
   - 生成手工 reduced-ops 配置
   - 使用官方 `onnxruntime.tools.convert_onnx_models_to_ort` 把 `.onnx` 转成 `.ort`，并输出 `toy_text_embedder.required_operators_and_types.config`
 
@@ -117,9 +117,9 @@ pwsh -File .\build_multilingual_e5_small_minimal_windows.ps1 -OrtRepo .\build\on
 
 其中会使用：
 
-- [model.onnx](/D:/git/xllm/dev/embedbench/build/real_onnx/model_cache/WiseIntelligence__multilingual-e5-small-Optimum-ONNX-Quantized-AVX2/model.onnx)
-- 生成的 ORT 模型：[model.ort](/D:/git/xllm/dev/minionnx/build/multilingual-e5-small/ort/model.ort)
-- 生成的 typed config：[model.required_operators_and_types.config](/D:/git/xllm/dev/minionnx/build/multilingual-e5-small/ort/model.required_operators_and_types.config)
+- [model.onnx](../embedbench/build/real_onnx/model_cache/WiseIntelligence__multilingual-e5-small-Optimum-ONNX-Quantized-AVX2/model.onnx)
+- 生成的 ORT 模型：[model.ort](./build/multilingual-e5-small/ort/model.ort)
+- 生成的 typed config：[model.required_operators_and_types.config](./build/multilingual-e5-small/ort/model.required_operators_and_types.config)
 
 当前这份 `multilingual-e5-small` 的 typed config 只保留了一小组必需算子，其中包含量化相关的 `com.microsoft` 域算子，因此非常适合 model-specific minimal build。
 
@@ -138,9 +138,9 @@ pwsh -File .\build_multilingual_e5_small_minimal_windows.ps1 -OrtRepo .\build\on
 
 基于当前仓库缓存里的 `multilingual-e5-small` 量化模型，按“固定模型 + 只加载 `.ort` + CPU-only”路线实测得到：
 
-- 精简版 DLL：[onnxruntime.dll](/D:/git/xllm/dev/minionnx/build/onnxruntime-1.24.4/build/Windows/MinSizeRel/MinSizeRel/onnxruntime.dll)
+- 精简版 DLL：[onnxruntime.dll](./build/onnxruntime-1.24.4/build/Windows/MinSizeRel/MinSizeRel/onnxruntime.dll)
 - 体积：`1,982,976` bytes，约 `1.89 MiB`
-- 对比官方 CPU 预编译 DLL：[onnxruntime.dll](/D:/git/xllm/dev/onnxdemo/build/onnxruntime.dll)
+- 对比官方 CPU 预编译 DLL：[onnxruntime.dll](../onnxdemo/build/onnxruntime.dll)
 - 官方 DLL 体积：`14,203,464` bytes，约 `13.55 MiB`
 
 这意味着当前专用最小化 runtime 相比官方 CPU DLL 约缩减了 `86%`。
@@ -150,7 +150,7 @@ pwsh -File .\build_multilingual_e5_small_minimal_windows.ps1 -OrtRepo .\build\on
 - 能动态加载这份精简 DLL
 - 能成功创建 `multilingual-e5-small` 的 `.ort` session
 
-验证器源码见 [verify_minimal_runtime.c](/D:/git/xllm/dev/minionnx/verify_minimal_runtime.c)。
+验证器源码见 [verify_minimal_runtime.c](./verify_minimal_runtime.c)。
 
 参考：
 

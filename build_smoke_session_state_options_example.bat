@@ -1,0 +1,16 @@
+@echo off
+setlocal
+
+if not exist build mkdir build
+
+gcc -std=c11 -Wall -Wextra -I. -Ilib -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
+    examples\smoke_session_state_options.c ^
+    -o build\smoke_session_state_options.exe ^
+    -lws2_32 -liphlpapi -lshell32
+
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+
+build\smoke_session_state_options.exe
+if not "%errorlevel%"=="0" exit /b %errorlevel%
+
+echo smoke_session_state_options ok

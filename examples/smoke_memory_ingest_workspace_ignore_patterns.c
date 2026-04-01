@@ -33,13 +33,13 @@ int main(void)
     xllm_memory_search_result tSearchResult;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_ignore_patterns_tmp";
-    const char *sSrcDir = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\src";
-    const char *sDocsPrivateDir = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\docs\\private";
-    const char *sReadmePath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\README.md";
-    const char *sMainPath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\src\\main.c";
-    const char *sGeneratedPath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\src\\generated.auto.c";
-    const char *sPrivatePath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\docs\\private\\secret.md";
+    const char *sRootDir = "build\\smoke_memory_ingest_workspace_ignore_patterns_tmp";
+    const char *sSrcDir = "build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\src";
+    const char *sDocsPrivateDir = "build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\docs\\private";
+    const char *sReadmePath = "build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\README.md";
+    const char *sMainPath = "build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\src\\main.c";
+    const char *sGeneratedPath = "build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\src\\generated.auto.c";
+    const char *sPrivatePath = "build\\smoke_memory_ingest_workspace_ignore_patterns_tmp\\docs\\private\\secret.md";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));

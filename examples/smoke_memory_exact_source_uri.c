@@ -45,6 +45,8 @@ int main(void)
     }
 
     tMemoryOptions.sNamespace = "exact-source-uri";
+    tMemoryOptions.eScheme = XLLM_MEMORY_SCHEME_BUILTIN_SPARSE;
+    tMemoryOptions.sMemoryProfileId = "builtin_sparse.v1";
     iStatus = xllm_memory_create(pRuntime, &tMemoryOptions, &pMemory);
     if ( iStatus != XRT_NET_OK ) {
         fprintf(stderr, "memory create failed: %d\n", iStatus);

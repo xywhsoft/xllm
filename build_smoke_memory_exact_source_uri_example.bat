@@ -1,16 +1,18 @@
 @echo off
 setlocal
+cd /d "%~dp0"
+
 
 if not exist build mkdir build
 
-gcc -std=c11 -Wall -Wextra -I. -Ilib -Ilib\sqlite -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
+gcc -std=c11 -Wall -Wextra -I. -Ilib -Ilib\sqlite -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION -DXLLM_MEMORY_SCHEME_MODE=XLLM_MEMORY_SCHEME_MODE_BUILTIN_SPARSE ^
     examples\smoke_memory_exact_source_uri.c ^
     lib\sqlite\sqlite3.c ^
     -o build\smoke_memory_exact_source_uri.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 build\smoke_memory_exact_source_uri.exe
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 echo smoke_memory_exact_source_uri ok

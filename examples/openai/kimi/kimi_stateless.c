@@ -11,13 +11,14 @@
  *       -o kimi_stateless.exe -lws2_32 -liphlpapi -lshell32 -lcrypt32
  */
 
-#define KIMI_API_KEY     "sk-brI8YnjU6RIgiLr4NTX7gaOr5xnom6UPuidYxbx8wJNRFXnJ"
+#define KIMI_API_KEY getenv("KIMI_API_KEY")
 #define KIMI_BASE_URL    "https://api.moonshot.cn/v1"
 #define KIMI_MODEL       "kimi-k2.5"
 
 #include "xllm-session.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 

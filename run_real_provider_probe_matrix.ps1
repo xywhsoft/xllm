@@ -1,4 +1,7 @@
-param()
+param(
+    [string]$OutputDir,
+    [string]$CaseFilter
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -34,7 +37,12 @@ function Get-BoolEnv {
 }
 
 function Get-CaseFilterSet {
-    $raw = [Environment]::GetEnvironmentVariable("XLLM_REAL_CASE_FILTER")
+    param([string]$RawInput = "")
+
+    $raw = $RawInput
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        $raw = [Environment]::GetEnvironmentVariable("XLLM_REAL_CASE_FILTER")
+    }
     $set = @{}
 
     if ([string]::IsNullOrWhiteSpace($raw)) {
@@ -327,16 +335,22 @@ $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $buildScript = Join-Path $root "build_real_provider_probe_example.bat"
 $exePath = Join-Path $root "build\real_provider_probe.exe"
 $scriptStartedAt = Get-Date
-$outputDirRaw = Get-OptionalEnv "XLLM_REAL_OUTPUT_DIR"
+$outputDirRaw = $OutputDir
+if ([string]::IsNullOrWhiteSpace($outputDirRaw)) {
+    $outputDirRaw = Get-OptionalEnv "XLLM_REAL_OUTPUT_DIR"
+}
 $outputDir = if ([string]::IsNullOrWhiteSpace($outputDirRaw)) { (Join-Path $root "build") } else { $outputDirRaw.Trim() }
 $reportPath = Join-Path $outputDir "real_provider_probe_report.txt"
 $reportJsonPath = Join-Path $outputDir "real_provider_probe_report.json"
 $logDir = Join-Path $outputDir "real_provider_probe_logs"
-$caseFilter = Get-CaseFilterSet
+$caseFilterRaw = $CaseFilter
+if ([string]::IsNullOrWhiteSpace($caseFilterRaw)) {
+    $caseFilterRaw = Get-OptionalEnv "XLLM_REAL_CASE_FILTER"
+}
+$caseFilter = Get-CaseFilterSet -RawInput $caseFilterRaw
 $adapterName = Get-OptionalEnv "XLLM_REAL_ADAPTER"
 $baseUrl = Get-OptionalEnv "XLLM_REAL_BASE_URL"
 $modelName = Get-OptionalEnv "XLLM_REAL_MODEL"
-$caseFilterRaw = Get-OptionalEnv "XLLM_REAL_CASE_FILTER"
 $proxyPreflight = Invoke-ProxyPreflight
 $proxyPreflightOnly = Get-BoolEnv "XLLM_REAL_PROXY_PREFLIGHT_ONLY" $false
 

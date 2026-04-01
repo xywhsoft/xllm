@@ -8,6 +8,6 @@ gcc -std=c11 -Wall -Wextra -I. -Ilib -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION 
     -o build\smoke_openai_compat_content_filter.exe ^
     -lws2_32 -liphlpapi -lshell32
 
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 build\smoke_openai_compat_content_filter.exe

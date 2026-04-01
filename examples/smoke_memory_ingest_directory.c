@@ -71,12 +71,12 @@ int main(void)
     xllm_memory_ingest_directory_result tDirectoryResult;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_ingest_directory_tmp";
-    const char *sNestedDir = "D:\\Git\\xllm\\build\\smoke_memory_ingest_directory_tmp\\nested";
-    const char *sDocPath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_directory_tmp\\keep.md";
-    const char *sHiddenPath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_directory_tmp\\.hidden.md";
-    const char *sBinaryPath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_directory_tmp\\bad.bin";
-    const char *sNestedPath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_directory_tmp\\nested\\guide.txt";
+    const char *sRootDir = "build\\smoke_memory_ingest_directory_tmp";
+    const char *sNestedDir = "build\\smoke_memory_ingest_directory_tmp\\nested";
+    const char *sDocPath = "build\\smoke_memory_ingest_directory_tmp\\keep.md";
+    const char *sHiddenPath = "build\\smoke_memory_ingest_directory_tmp\\.hidden.md";
+    const char *sBinaryPath = "build\\smoke_memory_ingest_directory_tmp\\bad.bin";
+    const char *sNestedPath = "build\\smoke_memory_ingest_directory_tmp\\nested\\guide.txt";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));

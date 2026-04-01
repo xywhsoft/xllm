@@ -13,21 +13,21 @@
 
 当前真实联调围绕两个入口展开：
 
-- 单次 probe: [real_provider_probe.c](/D:/Git/xllm/examples/real_provider_probe.c)
-- 批量 runner: [run_real_provider_probe_matrix.ps1](/D:/Git/xllm/run_real_provider_probe_matrix.ps1)
+- 单次 probe: [real_provider_probe.c](./examples/real_provider_probe.c)
+- 批量 runner: [run_real_provider_probe_matrix.ps1](./run_real_provider_probe_matrix.ps1)
 
 配套脚本：
 
-- 构建脚本: [build_real_provider_probe_example.bat](/D:/Git/xllm/build_real_provider_probe_example.bat)
-- Windows 包装脚本: [run_real_provider_probe_matrix.bat](/D:/Git/xllm/run_real_provider_probe_matrix.bat)
+- 构建脚本: [build_real_provider_probe_example.bat](./build_real_provider_probe_example.bat)
+- Windows 包装脚本: [run_real_provider_probe_matrix.bat](./run_real_provider_probe_matrix.bat)
 
 补充回归：
 
-- 期望断言失败分支: [smoke_real_provider_probe_expectation_failure.c](/D:/Git/xllm/examples/smoke_real_provider_probe_expectation_failure.c)
-- `tool_choice=none` 分支: [smoke_real_provider_probe_tool_choice_none.c](/D:/Git/xllm/examples/smoke_real_provider_probe_tool_choice_none.c)
-- OpenAI 额外 header 分支: [smoke_real_provider_probe_openai_headers.c](/D:/Git/xllm/examples/smoke_real_provider_probe_openai_headers.c)
-- Anthropic 额外 header 分支: [smoke_real_provider_probe_anthropic_headers.c](/D:/Git/xllm/examples/smoke_real_provider_probe_anthropic_headers.c)
-- `tool_choice=named` 分支: [smoke_real_provider_probe_tool_choice_named.c](/D:/Git/xllm/examples/smoke_real_provider_probe_tool_choice_named.c)
+- 期望断言失败分支: [smoke_real_provider_probe_expectation_failure.c](./examples/smoke_real_provider_probe_expectation_failure.c)
+- `tool_choice=none` 分支: [smoke_real_provider_probe_tool_choice_none.c](./examples/smoke_real_provider_probe_tool_choice_none.c)
+- OpenAI 额外 header 分支: [smoke_real_provider_probe_openai_headers.c](./examples/smoke_real_provider_probe_openai_headers.c)
+- Anthropic 额外 header 分支: [smoke_real_provider_probe_anthropic_headers.c](./examples/smoke_real_provider_probe_anthropic_headers.c)
+- `tool_choice=named` 分支: [smoke_real_provider_probe_tool_choice_named.c](./examples/smoke_real_provider_probe_tool_choice_named.c)
 
 ## 目标
 
@@ -55,7 +55,7 @@ cmd /c build_real_provider_probe_example.bat
 
 产物：
 
-- 可执行文件: [real_provider_probe.exe](/D:/Git/xllm/build/real_provider_probe.exe)
+- 可执行文件: [real_provider_probe.exe](./build/real_provider_probe.exe)
 
 ## 单次 probe
 
@@ -181,6 +181,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\run_real_provider_probe_ma
 cmd /c run_real_provider_probe_matrix.bat
 ```
 
+现在也可以直接通过命令行参数覆盖这两个高频入口，避免每次都先设环境变量：
+
+- `-OutputDir`
+- `-CaseFilter`
+
+示例：
+
+```powershell
+.\run_real_provider_probe_matrix.ps1 -OutputDir .\build\real_probe_qwen -CaseFilter text,stream,json
+```
+
 runner 会：
 
 - 自动构建 probe
@@ -217,8 +228,8 @@ runner 会：
 
 默认输出位置：
 
-- 文本报告: [real_provider_probe_report.txt](/D:/Git/xllm/build/real_provider_probe_report.txt)
-- JSON 报告: [real_provider_probe_report.json](/D:/Git/xllm/build/real_provider_probe_report.json)
+- 文本报告: [real_provider_probe_report.txt](./build/real_provider_probe_report.txt)
+- JSON 报告: [real_provider_probe_report.json](./build/real_provider_probe_report.json)
 - case 日志: `build/real_provider_probe_logs/*.log`
 - case summary: `build/real_provider_probe_logs/*.summary.json`
 
@@ -417,12 +428,12 @@ runner 会：
 
 当前仓库已提供一组 Azure OpenAI 专用示例，位于：
 
-- [azure_openai_stateless.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_stateless.c)
-- [azure_openai_session.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_session.c)
-- [azure_openai_stream.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_stream.c)
-- [azure_openai_json_schema.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_json_schema.c)
-- [azure_openai_tool_loop.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_tool_loop.c)
-- [azure_openai_multimodal.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_multimodal.c)
+- [azure_openai_stateless.c](./examples/openai/azure_openai/azure_openai_stateless.c)
+- [azure_openai_session.c](./examples/openai/azure_openai/azure_openai_session.c)
+- [azure_openai_stream.c](./examples/openai/azure_openai/azure_openai_stream.c)
+- [azure_openai_json_schema.c](./examples/openai/azure_openai/azure_openai_json_schema.c)
+- [azure_openai_tool_loop.c](./examples/openai/azure_openai/azure_openai_tool_loop.c)
+- [azure_openai_multimodal.c](./examples/openai/azure_openai/azure_openai_multimodal.c)
 
 已验证通过的真实能力：
 
@@ -457,8 +468,8 @@ runner 会：
 
 基于原生 adapter，已补充验证：
 
-- [glm_multimodal.c](/D:/Git/xllm/examples/glm/glm_multimodal.c)
-- [kimi_multimodal.c](/D:/Git/xllm/examples/kimi/kimi_multimodal.c)
+- [glm_multimodal.c](./examples/glm/glm_multimodal.c)
+- [kimi_multimodal.c](./examples/kimi/kimi_multimodal.c)
 
 并为两条示例增加了便于排障的环境变量：
 

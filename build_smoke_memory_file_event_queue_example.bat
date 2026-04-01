@@ -1,5 +1,7 @@
 @echo off
 setlocal
+cd /d "%~dp0"
+
 
 if not exist build mkdir build
 
@@ -9,9 +11,9 @@ gcc -std=c11 -Wall -Wextra -I. -Ilib -Ilib\sqlite -Ilib\onnxruntime -DXRT_IMPLEM
     -o build\smoke_memory_file_event_queue.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
 
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 build\smoke_memory_file_event_queue.exe
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 echo smoke_memory_file_event_queue ok

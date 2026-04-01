@@ -1,4 +1,4 @@
-#define GLM_API_KEY  "2703e2473ed444a68a299c37c2b82a76.59q1GYbLLew2TXMm"
+#define GLM_API_KEY getenv("GLM_API_KEY")
 #define GLM_BASE_URL "https://open.bigmodel.cn/api/paas/v4"
 #define GLM_MODEL    "glm-5-turbo"
 
@@ -6,6 +6,7 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <windows.h>
 
 static bool demo_on_event(const xllm_event *pEvent, void *pUserData)

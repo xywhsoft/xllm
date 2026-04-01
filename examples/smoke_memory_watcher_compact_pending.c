@@ -35,10 +35,10 @@ int main(void)
     xllm_memory_watcher_bridge_options tBridgeOptions;
     xllm_memory_watcher_pump_options tPumpOptions;
     xllm_memory_watcher_worker_options tWorkerOptions;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_watcher_compact_pending_tmp";
-    const char *sAlphaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_compact_pending_tmp\\alpha.c";
-    const char *sBetaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_compact_pending_tmp\\beta.c";
-    const char *sTempPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_compact_pending_tmp\\temp.c";
+    const char *sRootDir = "build\\smoke_memory_watcher_compact_pending_tmp";
+    const char *sAlphaPath = "build\\smoke_memory_watcher_compact_pending_tmp\\alpha.c";
+    const char *sBetaPath = "build\\smoke_memory_watcher_compact_pending_tmp\\beta.c";
+    const char *sTempPath = "build\\smoke_memory_watcher_compact_pending_tmp\\temp.c";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));

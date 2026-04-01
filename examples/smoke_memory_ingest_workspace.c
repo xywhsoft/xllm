@@ -51,12 +51,12 @@ int main(void)
     xllm_memory_record_list_result tRecords;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_tmp";
-    const char *sSrcDir = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_tmp\\src";
-    const char *sDocsDir = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_tmp\\docs";
-    const char *sReadmePath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_tmp\\README.md";
-    const char *sSourcePath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_tmp\\src\\main.c";
-    const char *sLargePath = "D:\\Git\\xllm\\build\\smoke_memory_ingest_workspace_tmp\\docs\\large.md";
+    const char *sRootDir = "build\\smoke_memory_ingest_workspace_tmp";
+    const char *sSrcDir = "build\\smoke_memory_ingest_workspace_tmp\\src";
+    const char *sDocsDir = "build\\smoke_memory_ingest_workspace_tmp\\docs";
+    const char *sReadmePath = "build\\smoke_memory_ingest_workspace_tmp\\README.md";
+    const char *sSourcePath = "build\\smoke_memory_ingest_workspace_tmp\\src\\main.c";
+    const char *sLargePath = "build\\smoke_memory_ingest_workspace_tmp\\docs\\large.md";
     size_t i;
     int iStatus;
 

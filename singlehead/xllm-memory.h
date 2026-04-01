@@ -7,7 +7,7 @@
  */
 
 
-/* ===== begin: D:/Git/xllm/xllm-memory.h ===== */
+/* ===== begin: D:/git/xllm/xllm-memory.h ===== */
 
 #ifndef XLLM_MEMORY_H
 #define XLLM_MEMORY_H
@@ -18,7 +18,7 @@
 #endif
 
 
-/* ===== begin: D:/Git/xllm/xllm.h ===== */
+/* ===== begin: D:/git/xllm/xllm.h ===== */
 
 #ifndef XLLM_H
 #define XLLM_H
@@ -1022,13 +1022,13 @@ XLLM_API void xllm_error_free(xllm_error *pError);
 
 #if defined(XLLM_IMPLEMENTATION)
 
-/* ===== begin: D:/Git/xllm/src/xllm_core_all.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_core_all.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_base/xllm_base.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_base/xllm_base.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_base/xllm_base.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_base/xllm_base.h ===== */
 
 #ifndef XLLM_BASE_INTERNAL_H
 #define XLLM_BASE_INTERNAL_H
@@ -1042,7 +1042,7 @@ XLLM_API void xllm_error_free(xllm_error *pError);
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_base/xllm_base.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_base/xllm_base.h ===== */
 
 #ifndef XLLM_ARRAY_COUNT
 #define XLLM_ARRAY_COUNT(arr) (sizeof(arr) / sizeof((arr)[0]))
@@ -1098,10 +1098,18 @@ struct xllm_session_state {
     char *sProfileId;
     char *sSystemPrompt;
     char *sSessionSummary;
+    char *sSummarizerProfileId;
     xllm_message *pHistory;
     size_t iHistoryCount;
     uint32 uCommittedTurns;
     uint32 uSummaryTurns;
+    bool bEnableAutoCompact;
+    double fCompactTriggerRatio;
+    uint32 uCompactTriggerTurns;
+    uint32 uReserveOutputTokens;
+    uint32 uKeepRecentTurns;
+    bool bKeepActiveToolChain;
+    xllm_compact_strategy eCompactStrategy;
     xvalue tVendorExtra;
 };
 
@@ -2211,12 +2219,12 @@ XLLM_API bool xllm_cancel_token_is_cancelled(const xllm_cancel_token *pToken)
     return bCancelled;
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_base/xllm_base.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_base/xllm_base.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_runtime/xllm_runtime.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_runtime/xllm_runtime.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_runtime/xllm_runtime.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_runtime/xllm_runtime.h ===== */
 
 #ifndef XLLM_RUNTIME_INTERNAL_H
 #define XLLM_RUNTIME_INTERNAL_H
@@ -2231,7 +2239,7 @@ XLLM_API bool xllm_cancel_token_is_cancelled(const xllm_cancel_token *pToken)
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_runtime/xllm_runtime.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_runtime/xllm_runtime.h ===== */
 
 static void *xllm__default_malloc(void *pCtx, size_t iSize)
 {
@@ -3136,12 +3144,12 @@ XLLM_API xfuture *xllm_chat_async_co(
 #endif
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_runtime/xllm_runtime.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_runtime/xllm_runtime.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_request/xllm_request.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_request/xllm_request.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_request/xllm_request.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_request/xllm_request.h ===== */
 
 #ifndef XLLM_REQUEST_INTERNAL_H
 #define XLLM_REQUEST_INTERNAL_H
@@ -3156,7 +3164,7 @@ XLLM_API xfuture *xllm_chat_async_co(
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_request/xllm_request.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_request/xllm_request.h ===== */
 
 #include <stdio.h>
 
@@ -4772,12 +4780,12 @@ XLLM_API int xllm_turn_add_tool(xllm_turn *pTurn, const xllm_tool_def *pTool)
     return XRT_NET_OK;
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_request/xllm_request.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_request/xllm_request.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_response/xllm_response.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_response/xllm_response.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_response/xllm_response.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_response/xllm_response.h ===== */
 
 #ifndef XLLM_RESPONSE_INTERNAL_H
 #define XLLM_RESPONSE_INTERNAL_H
@@ -4791,7 +4799,7 @@ XLLM_API int xllm_turn_add_tool(xllm_turn *pTurn, const xllm_tool_def *pTool)
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_response/xllm_response.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_response/xllm_response.h ===== */
 
 static void xllm__output_item_free(xllm_output_item *pOutput)
 {
@@ -5015,15 +5023,15 @@ XLLM_API void xllm_response_free(xllm_response *pResponse)
     xrtFree(pResponse);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_response/xllm_response.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_response/xllm_response.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
-
-
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
+
+
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
 
 #ifndef XLLM_ADAPTER_INTERNAL_H
 #define XLLM_ADAPTER_INTERNAL_H
@@ -5037,7 +5045,7 @@ XLLM_API void xllm_response_free(xllm_response *pResponse)
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11823,11 +11831,11 @@ XLLM_API int xllm_register_openai_compat_adapter(xllm_runtime *pRuntime)
 }
 
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -13258,11 +13266,11 @@ XLLM_API int xllm_register_glm_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -14784,11 +14792,11 @@ XLLM_API int xllm_register_minimax_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -16434,11 +16442,11 @@ XLLM_API int xllm_register_kimi_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_gemini.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_gemini.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19036,11 +19044,11 @@ XLLM_API int xllm_register_vertex_gemini_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_gemini.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_gemini.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_qwen.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_qwen.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -20823,11 +20831,11 @@ XLLM_API int xllm_register_qwen_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_qwen.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_qwen.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_doubao.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_doubao.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -22234,9 +22242,9 @@ XLLM_API int xllm_register_doubao_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_doubao.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_doubao.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
 
 static const char *xllm__anthropic_component_name(void)
 {
@@ -25522,9 +25530,9 @@ XLLM_API int xllm_register_anthropic_native_adapter(xllm_runtime *pRuntime)
 }
 
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
 
 static const char *xllm__ollama_component_name(void)
 {
@@ -27639,16 +27647,16 @@ XLLM_API int xllm_register_ollama_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
 
-/* ===== end: D:/Git/xllm/src/xllm_core_all.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_core_all.c ===== */
 #endif
 
 #endif
 
-/* ===== end: D:/Git/xllm/xllm.h ===== */
+/* ===== end: D:/git/xllm/xllm.h ===== */
 
 #ifdef XLLM__MEMORY_BRIDGED_IMPLEMENTATION
 #undef XLLM_IMPLEMENTATION
@@ -27659,11 +27667,47 @@ XLLM_API int xllm_register_ollama_native_adapter(xllm_runtime *pRuntime)
 extern "C" {
 #endif
 
+#define XLLM_MEMORY_SCHEME_MODE_ONNX_E5 1
+#define XLLM_MEMORY_SCHEME_MODE_BUILTIN_SPARSE 2
+#define XLLM_MEMORY_SCHEME_MODE_CUSTOM 3
+#define XLLM_MEMORY_SCHEME_MODE_ALL 4
+
+#ifndef XLLM_MEMORY_SCHEME_MODE
+#define XLLM_MEMORY_SCHEME_MODE XLLM_MEMORY_SCHEME_MODE_ALL
+#endif
+
+#if XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_ONNX_E5
+#define XLLM__MEMORY_HAS_SCHEME_ONNX_E5 1
+#define XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE 0
+#define XLLM__MEMORY_HAS_SCHEME_CUSTOM 0
+#elif XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_BUILTIN_SPARSE
+#define XLLM__MEMORY_HAS_SCHEME_ONNX_E5 0
+#define XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE 1
+#define XLLM__MEMORY_HAS_SCHEME_CUSTOM 0
+#elif XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_CUSTOM
+#define XLLM__MEMORY_HAS_SCHEME_ONNX_E5 0
+#define XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE 0
+#define XLLM__MEMORY_HAS_SCHEME_CUSTOM 1
+#elif XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_ALL
+#define XLLM__MEMORY_HAS_SCHEME_ONNX_E5 1
+#define XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE 1
+#define XLLM__MEMORY_HAS_SCHEME_CUSTOM 1
+#else
+#error "XLLM_MEMORY_SCHEME_MODE must be one of XLLM_MEMORY_SCHEME_MODE_ONNX_E5, XLLM_MEMORY_SCHEME_MODE_BUILTIN_SPARSE, XLLM_MEMORY_SCHEME_MODE_CUSTOM, or XLLM_MEMORY_SCHEME_MODE_ALL"
+#endif
+
 typedef struct xllm_memory xllm_memory;
 typedef struct xllm_memory_file_event_queue xllm_memory_file_event_queue;
 typedef struct xllm_memory_watcher_bridge xllm_memory_watcher_bridge;
 typedef struct xllm_memory_watcher_pump xllm_memory_watcher_pump;
 typedef struct xllm_memory_watcher_worker xllm_memory_watcher_worker;
+
+typedef enum {
+    XLLM_MEMORY_SCHEME_AUTO = 0,
+    XLLM_MEMORY_SCHEME_BUILTIN_SPARSE,
+    XLLM_MEMORY_SCHEME_ONNX_E5,
+    XLLM_MEMORY_SCHEME_CUSTOM
+} xllm_memory_scheme;
 
 typedef enum {
     XLLM_MEMORY_SCOPE_ANY = 0,
@@ -27749,6 +27793,8 @@ typedef struct {
     const char *sSqliteVectorExtensionPath;
     bool bLoadSqliteVectorExtension;
     xllm_memory_embedder tEmbedder;
+    xllm_memory_scheme eScheme;
+    const char *sMemoryProfileId;
     bool bEnableHybridSearch;
     xllm_opt_f64 tLexicalWeight;
     xllm_opt_f64 tVectorWeight;
@@ -28625,6 +28671,8 @@ XLLM_API int xllm_memory_apply_search_to_request(
     xllm_error *pError
 );
 
+XLLM_API xllm_memory_scheme xllm_memory_get_scheme(const xllm_memory *pMemory);
+XLLM_API const char *xllm_memory_get_profile_id(const xllm_memory *pMemory);
 XLLM_API size_t xllm_memory_record_count(const xllm_memory *pMemory, xllm_memory_scope eScope);
 XLLM_API size_t xllm_memory_chunk_count(const xllm_memory *pMemory, xllm_memory_scope eScope);
 
@@ -28638,7 +28686,7 @@ XLLM_API void xllm_memory_chunk_list_result_reset(xllm_memory_chunk_list_result 
 
 #if defined(XLLM_IMPLEMENTATION) || defined(XLLM_MEMORY_IMPLEMENTATION)
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/xllm_memory.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/xllm_memory.c ===== */
 
 #include <ctype.h>
 #include <math.h>
@@ -28651,7 +28699,7 @@ XLLM_API void xllm_memory_chunk_list_result_reset(xllm_memory_chunk_list_result 
 #include <sqlite3.h>
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/xllm_memory.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/xllm_memory.h ===== */
 
 #ifndef XLLM_MEMORY_INTERNAL_H
 #define XLLM_MEMORY_INTERNAL_H
@@ -28665,9 +28713,9 @@ XLLM_API void xllm_memory_chunk_list_result_reset(xllm_memory_chunk_list_result 
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/xllm_memory.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/xllm_memory.h ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_chunk/xllm_chunk.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_chunk/xllm_chunk.h ===== */
 
 #ifndef XLLM_CHUNK_INTERNAL_H
 #define XLLM_CHUNK_INTERNAL_H
@@ -28693,9 +28741,9 @@ static void xllm__chunk_entries_free(
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_chunk/xllm_chunk.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_chunk/xllm_chunk.h ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed.h ===== */
 
 #ifndef XLLM_EMBED_INTERNAL_H
 #define XLLM_EMBED_INTERNAL_H
@@ -28721,9 +28769,10 @@ static double xllm__memory_embedding_cosine_score(
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed.h ===== */
+#if XLLM__MEMORY_HAS_SCHEME_ONNX_E5
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_builtin.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_builtin.h ===== */
 
 #ifndef XLLM_EMBED_BUILTIN_INTERNAL_H
 #define XLLM_EMBED_BUILTIN_INTERNAL_H
@@ -28750,7 +28799,8 @@ static int xllm__memory_make_builtin_embedder(
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_builtin.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_builtin.h ===== */
+#endif
 
 typedef struct {
     char *sChunkId;
@@ -28765,6 +28815,12 @@ typedef struct {
     int64 iRowId;
     double fScore;
 } xllm__memory_vector_candidate;
+
+typedef struct {
+    xllm_memory_scheme eScheme;
+    const char *sResolvedProfileId;
+    bool bAutoCreateBuiltinEmbedder;
+} xllm__memory_scheme_selection;
 
 typedef struct {
     xllm_memory *pMemory;
@@ -28797,7 +28853,9 @@ typedef struct {
 struct xllm_memory {
     xllm_runtime *pRuntime;
     xmutex pMutex;
+    xllm_memory_scheme eScheme;
     char *sNamespace;
+    char *sMemoryProfileId;
     char *sSqlitePath;
     char *sSqliteVectorExtensionPath;
     char *sVectorTableName;
@@ -28885,6 +28943,173 @@ static const char *XLLM__MEMORY_METADATA_KEY_BASENAME = "basename";
 static const char *XLLM__MEMORY_METADATA_KEY_EXTENSION = "extension";
 static const char *XLLM__MEMORY_METADATA_KEY_BYTES = "bytes";
 static const char *XLLM__MEMORY_METADATA_KEY_MTIME_UNIX = "mtime_unix";
+
+static bool xllm__memory_embedder_is_configured(const xllm_memory_embedder *pEmbedder)
+{
+    return pEmbedder && pEmbedder->pfnEmbedText != NULL;
+}
+
+static const char *xllm__memory_default_profile_id(xllm_memory_scheme eScheme)
+{
+    switch ( eScheme ) {
+        case XLLM_MEMORY_SCHEME_BUILTIN_SPARSE:
+            return "builtin_sparse.v1";
+        case XLLM_MEMORY_SCHEME_ONNX_E5:
+            return "onnx_e5.v1";
+        case XLLM_MEMORY_SCHEME_CUSTOM:
+            return "custom.v1";
+        case XLLM_MEMORY_SCHEME_AUTO:
+        default:
+            return NULL;
+    }
+}
+
+static bool xllm__memory_scheme_is_available(xllm_memory_scheme eScheme)
+{
+    switch ( eScheme ) {
+        case XLLM_MEMORY_SCHEME_BUILTIN_SPARSE:
+            return XLLM__MEMORY_HAS_SCHEME_BUILTIN_SPARSE != 0;
+        case XLLM_MEMORY_SCHEME_ONNX_E5:
+            return XLLM__MEMORY_HAS_SCHEME_ONNX_E5 != 0;
+        case XLLM_MEMORY_SCHEME_CUSTOM:
+            return XLLM__MEMORY_HAS_SCHEME_CUSTOM != 0;
+        case XLLM_MEMORY_SCHEME_AUTO:
+        default:
+            return false;
+    }
+}
+
+static bool xllm__memory_try_scheme_from_profile_id(
+    const char *sProfileId,
+    xllm_memory_scheme *peScheme
+)
+{
+    if ( !sProfileId || !sProfileId[0] || !peScheme ) {
+        return false;
+    }
+
+    if ( strcmp(sProfileId, "builtin_sparse") == 0 ||
+         strcmp(sProfileId, "builtin_sparse.v1") == 0 ) {
+        *peScheme = XLLM_MEMORY_SCHEME_BUILTIN_SPARSE;
+        return true;
+    }
+    if ( strcmp(sProfileId, "onnx_e5") == 0 ||
+         strcmp(sProfileId, "onnx_e5.v1") == 0 ||
+         strcmp(sProfileId, "multilingual-e5-small") == 0 ) {
+        *peScheme = XLLM_MEMORY_SCHEME_ONNX_E5;
+        return true;
+    }
+    if ( strcmp(sProfileId, "custom") == 0 ||
+         strcmp(sProfileId, "custom.v1") == 0 ) {
+        *peScheme = XLLM_MEMORY_SCHEME_CUSTOM;
+        return true;
+    }
+
+    return false;
+}
+
+static int xllm__memory_resolve_scheme(
+    const xllm_memory_options *pOptions,
+    xllm__memory_scheme_selection *pSelection,
+    xllm_error *pError
+)
+{
+    xllm_memory_scheme eRequested;
+    xllm_memory_scheme eResolved = XLLM_MEMORY_SCHEME_AUTO;
+    xllm_memory_scheme eProfileScheme = XLLM_MEMORY_SCHEME_AUTO;
+    bool bHasEmbedder;
+    bool bProfileRecognized;
+
+    if ( !pOptions || !pSelection ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory scheme resolution requires options and output");
+        return XRT_NET_ERROR;
+    }
+
+    memset(pSelection, 0, sizeof(*pSelection));
+    eRequested = pOptions->eScheme;
+    bHasEmbedder = xllm__memory_embedder_is_configured(&pOptions->tEmbedder);
+    bProfileRecognized = xllm__memory_try_scheme_from_profile_id(pOptions->sMemoryProfileId, &eProfileScheme);
+
+    if ( eRequested != XLLM_MEMORY_SCHEME_AUTO && !xllm__memory_scheme_is_available(eRequested) ) {
+        xllm__error_set(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "requested memory scheme is not compiled into this build"
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( eRequested != XLLM_MEMORY_SCHEME_AUTO ) {
+        eResolved = eRequested;
+    } else if ( bProfileRecognized ) {
+        eResolved = eProfileScheme;
+    }
+#if XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_ONNX_E5
+    else {
+        eResolved = XLLM_MEMORY_SCHEME_ONNX_E5;
+    }
+#elif XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_BUILTIN_SPARSE
+    else {
+        eResolved = XLLM_MEMORY_SCHEME_BUILTIN_SPARSE;
+    }
+#elif XLLM_MEMORY_SCHEME_MODE == XLLM_MEMORY_SCHEME_MODE_CUSTOM
+    else {
+        eResolved = XLLM_MEMORY_SCHEME_CUSTOM;
+    }
+#else
+    else if ( bHasEmbedder ) {
+        eResolved = XLLM_MEMORY_SCHEME_CUSTOM;
+    } else {
+        eResolved = XLLM_MEMORY_SCHEME_BUILTIN_SPARSE;
+    }
+#endif
+
+    if ( !xllm__memory_scheme_is_available(eResolved) ) {
+        xllm__error_set(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "resolved memory scheme is not available in this build"
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( bProfileRecognized && eResolved != eProfileScheme ) {
+        xllm__error_set(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "memory profile does not match the selected memory scheme"
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( pOptions->sMemoryProfileId && pOptions->sMemoryProfileId[0] &&
+         !bProfileRecognized && eResolved != XLLM_MEMORY_SCHEME_CUSTOM ) {
+        xllm__error_set(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "unknown memory profile id for the selected memory scheme"
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( eResolved == XLLM_MEMORY_SCHEME_BUILTIN_SPARSE && bHasEmbedder ) {
+        xllm__error_set(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "builtin_sparse does not accept an explicit embedder"
+        );
+        return XRT_NET_ERROR;
+    }
+
+    pSelection->eScheme = eResolved;
+    pSelection->sResolvedProfileId =
+        (pOptions->sMemoryProfileId && pOptions->sMemoryProfileId[0])
+            ? pOptions->sMemoryProfileId
+            : xllm__memory_default_profile_id(eResolved);
+    pSelection->bAutoCreateBuiltinEmbedder =
+        (eResolved == XLLM_MEMORY_SCHEME_ONNX_E5) && !bHasEmbedder;
+    return XRT_NET_OK;
+}
 
 static const char *xllm__memory_scope_name(xllm_memory_scope eScope)
 {
@@ -32317,7 +32542,7 @@ static int xllm__memory_chunk_info_clone(
 }
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/xllm_memory_sqlite.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/xllm_memory_sqlite.c ===== */
 
 #include <sqlite3.h>
 
@@ -33194,9 +33419,9 @@ cleanup:
     return iRc == SQLITE_DONE ? SQLITE_OK : iRc;
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/xllm_memory_sqlite.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/xllm_memory_sqlite.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_chunk/xllm_chunk.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_chunk/xllm_chunk.c ===== */
 
 static size_t xllm__chunk_find_preferred_break(const char *sText, size_t iStart, size_t iSoftEnd)
 {
@@ -33353,9 +33578,9 @@ static int xllm__chunk_text(
     return *piChunkCount > 0u ? XRT_NET_OK : XRT_NET_ERROR;
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_chunk/xllm_chunk.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_chunk/xllm_chunk.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed.c ===== */
 
 static void xllm__memory_embedding_reset_with_embedder(
     const xllm_memory_embedder *pEmbedder,
@@ -33447,9 +33672,10 @@ static double xllm__memory_embedding_cosine_score(
     return (fCosine + 1.0) * 0.5;
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed.c ===== */
+#if XLLM__MEMORY_HAS_SCHEME_ONNX_E5
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.c ===== */
 
 #include <float.h>
 #include <math.h>
@@ -33458,7 +33684,147 @@ static double xllm__memory_embedding_cosine_score(
 #include <string.h>
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_c_api.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_onnxruntime_compat.h ===== */
+
+#ifndef XLLM_EMBED_ONNXRUNTIME_COMPAT_H
+#define XLLM_EMBED_ONNXRUNTIME_COMPAT_H
+
+/* Avoid SAL macro redefinition warnings when xrt/windows headers are already in scope. */
+#if defined(_WIN32)
+#if defined(_In_)
+#pragma push_macro("_In_")
+#undef _In_
+#define XLLM__ORT_RESTORE_IN 1
+#endif
+#if defined(_In_z_)
+#pragma push_macro("_In_z_")
+#undef _In_z_
+#define XLLM__ORT_RESTORE_IN_Z 1
+#endif
+#if defined(_In_opt_)
+#pragma push_macro("_In_opt_")
+#undef _In_opt_
+#define XLLM__ORT_RESTORE_IN_OPT 1
+#endif
+#if defined(_In_opt_z_)
+#pragma push_macro("_In_opt_z_")
+#undef _In_opt_z_
+#define XLLM__ORT_RESTORE_IN_OPT_Z 1
+#endif
+#if defined(_Out_)
+#pragma push_macro("_Out_")
+#undef _Out_
+#define XLLM__ORT_RESTORE_OUT 1
+#endif
+#if defined(_Out_opt_)
+#pragma push_macro("_Out_opt_")
+#undef _Out_opt_
+#define XLLM__ORT_RESTORE_OUT_OPT 1
+#endif
+#if defined(_Outptr_)
+#pragma push_macro("_Outptr_")
+#undef _Outptr_
+#define XLLM__ORT_RESTORE_OUTPTR 1
+#endif
+#if defined(_Outptr_opt_)
+#pragma push_macro("_Outptr_opt_")
+#undef _Outptr_opt_
+#define XLLM__ORT_RESTORE_OUTPTR_OPT 1
+#endif
+#if defined(_Inout_)
+#pragma push_macro("_Inout_")
+#undef _Inout_
+#define XLLM__ORT_RESTORE_INOUT 1
+#endif
+#if defined(_Inout_opt_)
+#pragma push_macro("_Inout_opt_")
+#undef _Inout_opt_
+#define XLLM__ORT_RESTORE_INOUT_OPT 1
+#endif
+#if defined(_Frees_ptr_opt_)
+#pragma push_macro("_Frees_ptr_opt_")
+#undef _Frees_ptr_opt_
+#define XLLM__ORT_RESTORE_FREES_PTR_OPT 1
+#endif
+#if defined(_Ret_maybenull_)
+#pragma push_macro("_Ret_maybenull_")
+#undef _Ret_maybenull_
+#define XLLM__ORT_RESTORE_RET_MAYBENULL 1
+#endif
+#if defined(_Ret_notnull_)
+#pragma push_macro("_Ret_notnull_")
+#undef _Ret_notnull_
+#define XLLM__ORT_RESTORE_RET_NOTNULL 1
+#endif
+#if defined(_Check_return_)
+#pragma push_macro("_Check_return_")
+#undef _Check_return_
+#define XLLM__ORT_RESTORE_CHECK_RETURN 1
+#endif
+#if defined(_Outptr_result_maybenull_)
+#pragma push_macro("_Outptr_result_maybenull_")
+#undef _Outptr_result_maybenull_
+#define XLLM__ORT_RESTORE_OUTPTR_RESULT_MAYBENULL 1
+#endif
+#if defined(_Outptr_result_maybenull_z_)
+#pragma push_macro("_Outptr_result_maybenull_z_")
+#undef _Outptr_result_maybenull_z_
+#define XLLM__ORT_RESTORE_OUTPTR_RESULT_MAYBENULL_Z 1
+#endif
+#if defined(_In_reads_)
+#pragma push_macro("_In_reads_")
+#undef _In_reads_
+#define XLLM__ORT_RESTORE_IN_READS 1
+#endif
+#if defined(_In_reads_opt_)
+#pragma push_macro("_In_reads_opt_")
+#undef _In_reads_opt_
+#define XLLM__ORT_RESTORE_IN_READS_OPT 1
+#endif
+#if defined(_Inout_updates_)
+#pragma push_macro("_Inout_updates_")
+#undef _Inout_updates_
+#define XLLM__ORT_RESTORE_INOUT_UPDATES 1
+#endif
+#if defined(_Out_writes_)
+#pragma push_macro("_Out_writes_")
+#undef _Out_writes_
+#define XLLM__ORT_RESTORE_OUT_WRITES 1
+#endif
+#if defined(_Out_writes_opt_)
+#pragma push_macro("_Out_writes_opt_")
+#undef _Out_writes_opt_
+#define XLLM__ORT_RESTORE_OUT_WRITES_OPT 1
+#endif
+#if defined(_Inout_updates_all_)
+#pragma push_macro("_Inout_updates_all_")
+#undef _Inout_updates_all_
+#define XLLM__ORT_RESTORE_INOUT_UPDATES_ALL 1
+#endif
+#if defined(_Out_writes_bytes_all_)
+#pragma push_macro("_Out_writes_bytes_all_")
+#undef _Out_writes_bytes_all_
+#define XLLM__ORT_RESTORE_OUT_WRITES_BYTES_ALL 1
+#endif
+#if defined(_Out_writes_all_)
+#pragma push_macro("_Out_writes_all_")
+#undef _Out_writes_all_
+#define XLLM__ORT_RESTORE_OUT_WRITES_ALL 1
+#endif
+#if defined(_Success_)
+#pragma push_macro("_Success_")
+#undef _Success_
+#define XLLM__ORT_RESTORE_SUCCESS 1
+#endif
+#if defined(_Outptr_result_buffer_maybenull_)
+#pragma push_macro("_Outptr_result_buffer_maybenull_")
+#undef _Outptr_result_buffer_maybenull_
+#define XLLM__ORT_RESTORE_OUTPTR_RESULT_BUFFER_MAYBENULL 1
+#endif
+#endif
+
+
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_c_api.h ===== */
 
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
@@ -41749,7 +42115,7 @@ ORT_API_STATUS(OrtSessionOptionsAppendExecutionProvider_Tensorrt, _In_ OrtSessio
 /// @}
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_ep_c_api.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_ep_c_api.h ===== */
 
 // Copyright (c) Microsoft Corporation. All rights reserved.
 // Licensed under the MIT License.
@@ -41758,7 +42124,7 @@ ORT_API_STATUS(OrtSessionOptionsAppendExecutionProvider_Tensorrt, _In_ OrtSessio
 
 #if defined(__DOXYGEN__)
 // When running a Doxygen build, include onnxruntime_c_api.h. Doxygen expects header files to be self-contained.
-/* duplicate include skipped: D:/Git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_c_api.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_c_api.h */
 #else
 // In normal usage, do not include onnxruntime_c_api.h. This file is explicitly included in onnxruntime_c_api.h.
 #endif
@@ -43864,11 +44230,122 @@ struct OrtEpFactory {
 }
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_ep_c_api.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_ep_c_api.h ===== */
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_c_api.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/../../lib/onnxruntime/onnxruntime_c_api.h ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.h ===== */
+#if defined(_WIN32)
+#if defined(XLLM__ORT_RESTORE_OUTPTR_RESULT_BUFFER_MAYBENULL)
+#pragma pop_macro("_Outptr_result_buffer_maybenull_")
+#undef XLLM__ORT_RESTORE_OUTPTR_RESULT_BUFFER_MAYBENULL
+#endif
+#if defined(XLLM__ORT_RESTORE_SUCCESS)
+#pragma pop_macro("_Success_")
+#undef XLLM__ORT_RESTORE_SUCCESS
+#endif
+#if defined(XLLM__ORT_RESTORE_OUT_WRITES_ALL)
+#pragma pop_macro("_Out_writes_all_")
+#undef XLLM__ORT_RESTORE_OUT_WRITES_ALL
+#endif
+#if defined(XLLM__ORT_RESTORE_OUT_WRITES_BYTES_ALL)
+#pragma pop_macro("_Out_writes_bytes_all_")
+#undef XLLM__ORT_RESTORE_OUT_WRITES_BYTES_ALL
+#endif
+#if defined(XLLM__ORT_RESTORE_INOUT_UPDATES_ALL)
+#pragma pop_macro("_Inout_updates_all_")
+#undef XLLM__ORT_RESTORE_INOUT_UPDATES_ALL
+#endif
+#if defined(XLLM__ORT_RESTORE_OUT_WRITES_OPT)
+#pragma pop_macro("_Out_writes_opt_")
+#undef XLLM__ORT_RESTORE_OUT_WRITES_OPT
+#endif
+#if defined(XLLM__ORT_RESTORE_OUT_WRITES)
+#pragma pop_macro("_Out_writes_")
+#undef XLLM__ORT_RESTORE_OUT_WRITES
+#endif
+#if defined(XLLM__ORT_RESTORE_INOUT_UPDATES)
+#pragma pop_macro("_Inout_updates_")
+#undef XLLM__ORT_RESTORE_INOUT_UPDATES
+#endif
+#if defined(XLLM__ORT_RESTORE_IN_READS_OPT)
+#pragma pop_macro("_In_reads_opt_")
+#undef XLLM__ORT_RESTORE_IN_READS_OPT
+#endif
+#if defined(XLLM__ORT_RESTORE_IN_READS)
+#pragma pop_macro("_In_reads_")
+#undef XLLM__ORT_RESTORE_IN_READS
+#endif
+#if defined(XLLM__ORT_RESTORE_OUTPTR_RESULT_MAYBENULL_Z)
+#pragma pop_macro("_Outptr_result_maybenull_z_")
+#undef XLLM__ORT_RESTORE_OUTPTR_RESULT_MAYBENULL_Z
+#endif
+#if defined(XLLM__ORT_RESTORE_OUTPTR_RESULT_MAYBENULL)
+#pragma pop_macro("_Outptr_result_maybenull_")
+#undef XLLM__ORT_RESTORE_OUTPTR_RESULT_MAYBENULL
+#endif
+#if defined(XLLM__ORT_RESTORE_CHECK_RETURN)
+#pragma pop_macro("_Check_return_")
+#undef XLLM__ORT_RESTORE_CHECK_RETURN
+#endif
+#if defined(XLLM__ORT_RESTORE_RET_NOTNULL)
+#pragma pop_macro("_Ret_notnull_")
+#undef XLLM__ORT_RESTORE_RET_NOTNULL
+#endif
+#if defined(XLLM__ORT_RESTORE_RET_MAYBENULL)
+#pragma pop_macro("_Ret_maybenull_")
+#undef XLLM__ORT_RESTORE_RET_MAYBENULL
+#endif
+#if defined(XLLM__ORT_RESTORE_FREES_PTR_OPT)
+#pragma pop_macro("_Frees_ptr_opt_")
+#undef XLLM__ORT_RESTORE_FREES_PTR_OPT
+#endif
+#if defined(XLLM__ORT_RESTORE_INOUT_OPT)
+#pragma pop_macro("_Inout_opt_")
+#undef XLLM__ORT_RESTORE_INOUT_OPT
+#endif
+#if defined(XLLM__ORT_RESTORE_INOUT)
+#pragma pop_macro("_Inout_")
+#undef XLLM__ORT_RESTORE_INOUT
+#endif
+#if defined(XLLM__ORT_RESTORE_OUTPTR_OPT)
+#pragma pop_macro("_Outptr_opt_")
+#undef XLLM__ORT_RESTORE_OUTPTR_OPT
+#endif
+#if defined(XLLM__ORT_RESTORE_OUTPTR)
+#pragma pop_macro("_Outptr_")
+#undef XLLM__ORT_RESTORE_OUTPTR
+#endif
+#if defined(XLLM__ORT_RESTORE_OUT_OPT)
+#pragma pop_macro("_Out_opt_")
+#undef XLLM__ORT_RESTORE_OUT_OPT
+#endif
+#if defined(XLLM__ORT_RESTORE_OUT)
+#pragma pop_macro("_Out_")
+#undef XLLM__ORT_RESTORE_OUT
+#endif
+#if defined(XLLM__ORT_RESTORE_IN_OPT_Z)
+#pragma pop_macro("_In_opt_z_")
+#undef XLLM__ORT_RESTORE_IN_OPT_Z
+#endif
+#if defined(XLLM__ORT_RESTORE_IN_OPT)
+#pragma pop_macro("_In_opt_")
+#undef XLLM__ORT_RESTORE_IN_OPT
+#endif
+#if defined(XLLM__ORT_RESTORE_IN_Z)
+#pragma pop_macro("_In_z_")
+#undef XLLM__ORT_RESTORE_IN_Z
+#endif
+#if defined(XLLM__ORT_RESTORE_IN)
+#pragma pop_macro("_In_")
+#undef XLLM__ORT_RESTORE_IN
+#endif
+#endif
+
+#endif
+
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_onnxruntime_compat.h ===== */
+
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.h ===== */
 
 #ifndef XLLM_EMBED_E5_ONNX_INTERNAL_H
 #define XLLM_EMBED_E5_ONNX_INTERNAL_H
@@ -43898,7 +44375,7 @@ static int xllm__memory_builtin_e5_embed_text(
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.h ===== */
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -45271,9 +45748,9 @@ cleanup:
     return iStatus;
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_builtin.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_builtin.c ===== */
 
 #include <stdio.h>
 
@@ -45281,7 +45758,7 @@ cleanup:
 #define XLLM__MEMORY_E5_MODEL_ENV "XLLM_MEMORY_E5_MODEL_PATH"
 #define XLLM__MEMORY_E5_TOKENIZER_ENV "XLLM_MEMORY_E5_TOKENIZER_PATH"
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_e5_onnx.h */
 
 typedef struct {
     const char *sModelId;
@@ -45429,6 +45906,7 @@ static char *xllm__memory_builtin_resolve_default_runtime(void)
         "..\\..\\..\\..\\"
     };
     static const char *const sSuffixes[] = {
+        "dev\\minionnx\\build\\onnxruntime.dll",
         "lib\\onnxruntime\\onnxruntime.dll",
         "build\\onnxruntime_nupkg\\runtimes\\win-x64\\native\\onnxruntime.dll"
     };
@@ -45498,6 +45976,7 @@ static char *xllm__memory_builtin_resolve_default_model_dir(void)
         "..\\..\\..\\..\\"
     };
     static const char *const sSuffixes[] = {
+        "dev\\minionnx\\build\\multilingual-e5-small",
         "dev\\embedbench\\build\\real_onnx\\model_cache\\WiseIntelligence__multilingual-e5-small-Optimum-ONNX-Quantized-AVX2"
     };
 
@@ -45607,7 +46086,7 @@ static void xllm__memory_builtin_embedder_options_init(
     }
 
     memset(pOptions, 0, sizeof(*pOptions));
-    pOptions->eKind = XLLM_MEMORY_BUILTIN_EMBEDDER_HASH;
+    pOptions->eKind = XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX;
     pOptions->bAutoDiscoverAssets = true;
     pOptions->uHashDimensions = 16u;
 }
@@ -45875,7 +46354,81 @@ static int xllm__memory_make_builtin_embedder(
     }
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_builtin.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/../xllm_embed/xllm_embed_builtin.c ===== */
+#else
+static void xllm__memory_builtin_embedder_options_init(
+    xllm_memory_builtin_embedder_options *pOptions
+)
+{
+    if ( !pOptions ) {
+        return;
+    }
+
+    memset(pOptions, 0, sizeof(*pOptions));
+    pOptions->eKind = XLLM_MEMORY_BUILTIN_EMBEDDER_NONE;
+    pOptions->bAutoDiscoverAssets = true;
+    pOptions->uHashDimensions = 16u;
+}
+
+static void xllm__memory_builtin_embedder_probe_reset(
+    xllm_memory_builtin_embedder_probe *pProbe
+)
+{
+    if ( !pProbe ) {
+        return;
+    }
+
+    xllm__free_cstr(&pProbe->sResolvedRuntimeDllPath);
+    xllm__free_cstr(&pProbe->sResolvedModelPath);
+    xllm__free_cstr(&pProbe->sResolvedTokenizerPath);
+    xllm__free_cstr(&pProbe->sMessage);
+    xllm__xvalue_release(&pProbe->tVendorExtra);
+    memset(pProbe, 0, sizeof(*pProbe));
+}
+
+static int xllm__memory_probe_builtin_embedder(
+    const xllm_memory_builtin_embedder_options *pOptions,
+    xllm_memory_builtin_embedder_probe *pProbe,
+    xllm_error *pError
+)
+{
+    xllm_memory_builtin_embedder_options tDefaultOptions;
+    const xllm_memory_builtin_embedder_options *pUseOptions = pOptions;
+
+    if ( !pProbe ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "builtin embedder probe output is required");
+        return XRT_NET_ERROR;
+    }
+
+    if ( !pUseOptions ) {
+        xllm__memory_builtin_embedder_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+
+    xllm__memory_builtin_embedder_probe_reset(pProbe);
+    pProbe->eKind = pUseOptions->eKind;
+    pProbe->tVendorExtra = pUseOptions->tVendorExtra;
+    xllm__xvalue_addref(pProbe->tVendorExtra);
+    pProbe->sMessage = xllm__dup_cstr("builtin embedders are unavailable in this build");
+    xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "builtin embedders are unavailable in this build");
+    return XRT_NET_ERROR;
+}
+
+static int xllm__memory_make_builtin_embedder(
+    const xllm_memory_builtin_embedder_options *pOptions,
+    xllm_memory_embedder *pEmbedder,
+    xllm_error *pError
+)
+{
+    (void)pOptions;
+
+    if ( pEmbedder ) {
+        xllm_memory_embedder_reset(pEmbedder);
+    }
+    xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "builtin embedders are unavailable in this build");
+    return XRT_NET_ERROR;
+}
+#endif
 
 XLLM_API void xllm_memory_embedder_init(xllm_memory_embedder *pEmbedder)
 {
@@ -45929,6 +46482,7 @@ XLLM_API void xllm_memory_options_init(xllm_memory_options *pOptions)
     }
 
     memset(pOptions, 0, sizeof(*pOptions));
+    pOptions->eScheme = XLLM_MEMORY_SCHEME_AUTO;
     pOptions->bEnableHybridSearch = true;
     pOptions->tLexicalWeight.bSet = true;
     pOptions->tLexicalWeight.fValue = 1.0;
@@ -46230,6 +46784,10 @@ XLLM_API int xllm_memory_create(
     xllm_memory_options tDefaultOptions;
     const xllm_memory_options *pUseOptions = pOptions;
     xllm_memory *pMemory;
+    xllm__memory_scheme_selection tScheme;
+    xllm_memory_embedder tResolvedEmbedder;
+    bool bHasResolvedEmbedder = false;
+    bool bResolvedEmbedderOwned = false;
 
     if ( !pRuntime || !ppMemory ) {
         return XRT_NET_ERROR;
@@ -46239,17 +46797,46 @@ XLLM_API int xllm_memory_create(
         xllm_memory_options_init(&tDefaultOptions);
         pUseOptions = &tDefaultOptions;
     }
+    memset(&tScheme, 0, sizeof(tScheme));
+    xllm_memory_embedder_init(&tResolvedEmbedder);
+    if ( xllm__memory_resolve_scheme(pUseOptions, &tScheme, NULL) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( tScheme.bAutoCreateBuiltinEmbedder ) {
+#if XLLM__MEMORY_HAS_SCHEME_ONNX_E5
+        xllm_memory_builtin_embedder_options tBuiltinOptions;
+
+        xllm_memory_builtin_embedder_options_init(&tBuiltinOptions);
+        tBuiltinOptions.eKind = XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX;
+        if ( xllm__memory_make_builtin_embedder(&tBuiltinOptions, &tResolvedEmbedder, NULL) != XRT_NET_OK ) {
+            xllm_memory_embedder_reset(&tResolvedEmbedder);
+            return XRT_NET_ERROR;
+        }
+        bHasResolvedEmbedder = true;
+        bResolvedEmbedderOwned = true;
+#else
+        return XRT_NET_ERROR;
+#endif
+    } else if ( xllm__memory_embedder_is_configured(&pUseOptions->tEmbedder) ) {
+        tResolvedEmbedder = pUseOptions->tEmbedder;
+        bHasResolvedEmbedder = true;
+    }
 
     pMemory = (xllm_memory *)xrtCalloc(1u, sizeof(*pMemory));
     if ( !pMemory ) {
+        if ( bResolvedEmbedderOwned ) {
+            xllm_memory_embedder_reset(&tResolvedEmbedder);
+        }
         return XRT_NET_ERROR;
     }
 
     pMemory->pRuntime = pRuntime;
+    pMemory->eScheme = tScheme.eScheme;
     pMemory->uDefaultChunkChars = pUseOptions->uDefaultChunkChars > 0u ? pUseOptions->uDefaultChunkChars : 800u;
     pMemory->uDefaultChunkOverlapChars = pUseOptions->uDefaultChunkOverlapChars;
     pMemory->uDefaultMaxHits = pUseOptions->uDefaultMaxHits > 0u ? pUseOptions->uDefaultMaxHits : 5u;
     pMemory->sNamespace = xllm__dup_cstr(pUseOptions->sNamespace);
+    pMemory->sMemoryProfileId = xllm__dup_cstr(tScheme.sResolvedProfileId);
     pMemory->sSqlitePath = xllm__dup_cstr(pUseOptions->sSqlitePath);
     pMemory->sSqliteVectorExtensionPath = xllm__dup_cstr(pUseOptions->sSqliteVectorExtensionPath);
     pMemory->sVectorTableName = xllm__memory_make_vector_table_name(pUseOptions->sNamespace);
@@ -46257,11 +46844,19 @@ XLLM_API int xllm_memory_create(
     pMemory->bEnableHybridSearch = pUseOptions->bEnableHybridSearch;
     pMemory->fLexicalWeight = pUseOptions->tLexicalWeight.bSet ? pUseOptions->tLexicalWeight.fValue : 1.0;
     pMemory->fVectorWeight = pUseOptions->tVectorWeight.bSet ? pUseOptions->tVectorWeight.fValue : 1.0;
-    pMemory->tEmbedder = pUseOptions->tEmbedder;
-    if ( pUseOptions->tEmbedder.pfnCloneCtx && pUseOptions->tEmbedder.pCtx ) {
+    if ( pMemory->eScheme == XLLM_MEMORY_SCHEME_BUILTIN_SPARSE ) {
+        pMemory->bLoadSqliteVectorExtension = false;
+        pMemory->bEnableHybridSearch = false;
+        pMemory->fVectorWeight = 0.0;
+    }
+    if ( bHasResolvedEmbedder ) {
+        pMemory->tEmbedder = tResolvedEmbedder;
+    }
+    if ( bHasResolvedEmbedder && !bResolvedEmbedderOwned &&
+         tResolvedEmbedder.pfnCloneCtx && tResolvedEmbedder.pCtx ) {
         void *pClonedCtx = NULL;
-        if ( pUseOptions->tEmbedder.pfnCloneCtx(
-                pUseOptions->tEmbedder.pCtx,
+        if ( tResolvedEmbedder.pfnCloneCtx(
+                tResolvedEmbedder.pCtx,
                 &pClonedCtx,
                 NULL
              ) != XRT_NET_OK ) {
@@ -46271,9 +46866,11 @@ XLLM_API int xllm_memory_create(
         pMemory->tEmbedder.pCtx = pClonedCtx;
         pMemory->bOwnsEmbedderCtx = true;
     } else {
-        pMemory->bOwnsEmbedderCtx = false;
+        pMemory->bOwnsEmbedderCtx = bResolvedEmbedderOwned;
     }
-    xllm__xvalue_addref(pMemory->tEmbedder.tVendorExtra);
+    if ( bHasResolvedEmbedder && !bResolvedEmbedderOwned ) {
+        xllm__xvalue_addref(pMemory->tEmbedder.tVendorExtra);
+    }
     pMemory->tVendorExtra = pUseOptions->tVendorExtra;
     xllm__xvalue_addref(pMemory->tVendorExtra);
     pMemory->pMutex = xrtMutexCreate();
@@ -46305,6 +46902,7 @@ XLLM_API void xllm_memory_destroy(xllm_memory *pMemory)
         xrtFree(pMemory->pRecords);
     }
     xllm__free_cstr(&pMemory->sNamespace);
+    xllm__free_cstr(&pMemory->sMemoryProfileId);
     xllm__free_cstr(&pMemory->sSqlitePath);
     xllm__free_cstr(&pMemory->sSqliteVectorExtensionPath);
     xllm__free_cstr(&pMemory->sVectorTableName);
@@ -49565,6 +50163,22 @@ XLLM_API int xllm_memory_list_chunks(
     return XRT_NET_OK;
 }
 
+XLLM_API xllm_memory_scheme xllm_memory_get_scheme(const xllm_memory *pMemory)
+{
+    if ( !pMemory ) {
+        return XLLM_MEMORY_SCHEME_AUTO;
+    }
+    return pMemory->eScheme;
+}
+
+XLLM_API const char *xllm_memory_get_profile_id(const xllm_memory *pMemory)
+{
+    if ( !pMemory ) {
+        return NULL;
+    }
+    return pMemory->sMemoryProfileId;
+}
+
 XLLM_API size_t xllm_memory_record_count(const xllm_memory *pMemory, xllm_memory_scope eScope)
 {
     size_t i;
@@ -49657,9 +50271,9 @@ XLLM_API void xllm_memory_chunk_list_result_reset(xllm_memory_chunk_list_result 
     memset(pResult, 0, sizeof(*pResult));
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_memory/xllm_memory.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_memory/xllm_memory.c ===== */
 #endif
 
 #endif
 
-/* ===== end: D:/Git/xllm/xllm-memory.h ===== */
+/* ===== end: D:/git/xllm/xllm-memory.h ===== */

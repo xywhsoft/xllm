@@ -7,7 +7,7 @@
  */
 
 
-/* ===== begin: D:/Git/xllm/xllm.h ===== */
+/* ===== begin: D:/git/xllm/xllm.h ===== */
 
 #ifndef XLLM_H
 #define XLLM_H
@@ -1011,13 +1011,13 @@ XLLM_API void xllm_error_free(xllm_error *pError);
 
 #if defined(XLLM_IMPLEMENTATION)
 
-/* ===== begin: D:/Git/xllm/src/xllm_core_all.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_core_all.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_base/xllm_base.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_base/xllm_base.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_base/xllm_base.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_base/xllm_base.h ===== */
 
 #ifndef XLLM_BASE_INTERNAL_H
 #define XLLM_BASE_INTERNAL_H
@@ -1031,7 +1031,7 @@ XLLM_API void xllm_error_free(xllm_error *pError);
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_base/xllm_base.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_base/xllm_base.h ===== */
 
 #ifndef XLLM_ARRAY_COUNT
 #define XLLM_ARRAY_COUNT(arr) (sizeof(arr) / sizeof((arr)[0]))
@@ -1087,10 +1087,18 @@ struct xllm_session_state {
     char *sProfileId;
     char *sSystemPrompt;
     char *sSessionSummary;
+    char *sSummarizerProfileId;
     xllm_message *pHistory;
     size_t iHistoryCount;
     uint32 uCommittedTurns;
     uint32 uSummaryTurns;
+    bool bEnableAutoCompact;
+    double fCompactTriggerRatio;
+    uint32 uCompactTriggerTurns;
+    uint32 uReserveOutputTokens;
+    uint32 uKeepRecentTurns;
+    bool bKeepActiveToolChain;
+    xllm_compact_strategy eCompactStrategy;
     xvalue tVendorExtra;
 };
 
@@ -2200,12 +2208,12 @@ XLLM_API bool xllm_cancel_token_is_cancelled(const xllm_cancel_token *pToken)
     return bCancelled;
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_base/xllm_base.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_base/xllm_base.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_runtime/xllm_runtime.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_runtime/xllm_runtime.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_runtime/xllm_runtime.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_runtime/xllm_runtime.h ===== */
 
 #ifndef XLLM_RUNTIME_INTERNAL_H
 #define XLLM_RUNTIME_INTERNAL_H
@@ -2220,7 +2228,7 @@ XLLM_API bool xllm_cancel_token_is_cancelled(const xllm_cancel_token *pToken)
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_runtime/xllm_runtime.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_runtime/xllm_runtime.h ===== */
 
 static void *xllm__default_malloc(void *pCtx, size_t iSize)
 {
@@ -3125,12 +3133,12 @@ XLLM_API xfuture *xllm_chat_async_co(
 #endif
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_runtime/xllm_runtime.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_runtime/xllm_runtime.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_request/xllm_request.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_request/xllm_request.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_request/xllm_request.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_request/xllm_request.h ===== */
 
 #ifndef XLLM_REQUEST_INTERNAL_H
 #define XLLM_REQUEST_INTERNAL_H
@@ -3145,7 +3153,7 @@ XLLM_API xfuture *xllm_chat_async_co(
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_request/xllm_request.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_request/xllm_request.h ===== */
 
 #include <stdio.h>
 
@@ -4761,12 +4769,12 @@ XLLM_API int xllm_turn_add_tool(xllm_turn *pTurn, const xllm_tool_def *pTool)
     return XRT_NET_OK;
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_request/xllm_request.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_request/xllm_request.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_response/xllm_response.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_response/xllm_response.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_response/xllm_response.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_response/xllm_response.h ===== */
 
 #ifndef XLLM_RESPONSE_INTERNAL_H
 #define XLLM_RESPONSE_INTERNAL_H
@@ -4780,7 +4788,7 @@ XLLM_API int xllm_turn_add_tool(xllm_turn *pTurn, const xllm_tool_def *pTool)
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_response/xllm_response.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_response/xllm_response.h ===== */
 
 static void xllm__output_item_free(xllm_output_item *pOutput)
 {
@@ -5004,15 +5012,15 @@ XLLM_API void xllm_response_free(xllm_response *pResponse)
     xrtFree(pResponse);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_response/xllm_response.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_response/xllm_response.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
-
-
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
 
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
+
+
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
 
 #ifndef XLLM_ADAPTER_INTERNAL_H
 #define XLLM_ADAPTER_INTERNAL_H
@@ -5026,7 +5034,7 @@ XLLM_API void xllm_response_free(xllm_response *pResponse)
 
 #endif
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter.h ===== */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11812,11 +11820,11 @@ XLLM_API int xllm_register_openai_compat_adapter(xllm_runtime *pRuntime)
 }
 
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_openai.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -13247,11 +13255,11 @@ XLLM_API int xllm_register_glm_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_glm.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -14773,11 +14781,11 @@ XLLM_API int xllm_register_minimax_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_minimax.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -16423,11 +16431,11 @@ XLLM_API int xllm_register_kimi_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_kimi.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_gemini.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_gemini.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19025,11 +19033,11 @@ XLLM_API int xllm_register_vertex_gemini_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_gemini.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_gemini.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_qwen.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_qwen.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -20812,11 +20820,11 @@ XLLM_API int xllm_register_qwen_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_qwen.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_qwen.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_doubao.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_doubao.c ===== */
 
-/* duplicate include skipped: D:/Git/xllm/src/xllm_adapter/xllm_adapter.h */
+/* duplicate include skipped: D:/git/xllm/src/xllm_adapter/xllm_adapter.h */
 
 #include <string.h>
 
@@ -22223,9 +22231,9 @@ XLLM_API int xllm_register_doubao_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_doubao.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_doubao.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
 
 static const char *xllm__anthropic_component_name(void)
 {
@@ -25511,9 +25519,9 @@ XLLM_API int xllm_register_anthropic_native_adapter(xllm_runtime *pRuntime)
 }
 
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_anthropic.c ===== */
 
-/* ===== begin: D:/Git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
+/* ===== begin: D:/git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
 
 static const char *xllm__ollama_component_name(void)
 {
@@ -27628,13 +27636,13 @@ XLLM_API int xllm_register_ollama_native_adapter(xllm_runtime *pRuntime)
     return xllm_register_adapter(pRuntime, &tAdapter);
 }
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter_ollama.c ===== */
 
-/* ===== end: D:/Git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_adapter/xllm_adapter.c ===== */
 
-/* ===== end: D:/Git/xllm/src/xllm_core_all.c ===== */
+/* ===== end: D:/git/xllm/src/xllm_core_all.c ===== */
 #endif
 
 #endif
 
-/* ===== end: D:/Git/xllm/xllm.h ===== */
+/* ===== end: D:/git/xllm/xllm.h ===== */

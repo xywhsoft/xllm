@@ -6,7 +6,7 @@ gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     examples\smoke_real_provider_probe_azure_openai_file_inline_bytes.c ^
     -o build\smoke_real_provider_probe_azure_openai_file_inline_bytes.exe ^
     -lws2_32 -liphlpapi -lshell32
-if errorlevel 1 exit /b %errorlevel%
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 build\smoke_real_provider_probe_azure_openai_file_inline_bytes.exe
 exit /b %errorlevel%

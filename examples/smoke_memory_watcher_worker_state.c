@@ -99,8 +99,8 @@ int main(void)
     xllm_memory_watcher_worker_state tState;
     xllm_memory_change_set tChanges;
     xllm_error tError;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_state_tmp";
-    const char *sAlphaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_state_tmp\\alpha.c";
+    const char *sRootDir = "build\\smoke_memory_watcher_worker_state_tmp";
+    const char *sAlphaPath = "build\\smoke_memory_watcher_worker_state_tmp\\alpha.c";
     bool bFlushed = false;
     int iStatus;
 

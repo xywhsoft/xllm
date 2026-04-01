@@ -1,6 +1,6 @@
 # xllm 旧设计收尾清单
 
-本文档用于在切换到基于 [MEMORY_DESIGN.md](/D:/Git/xllm/MEMORY_DESIGN.md) 的下一轮整体设计前，
+本文档用于在切换到基于 [MEMORY_DESIGN.md](./MEMORY_DESIGN.md) 的下一轮整体设计前，
 快速确认当前这轮“旧设计”开发的完成状态、已接受限制，以及后续仅保留的验证工作。
 
 ## 1. 当前状态
@@ -8,7 +8,7 @@
 当前 `xllm` 旧设计主线已经具备以下能力：
 
 - 三层入口可用：`xllm_runtime`、高层 `xllm`、`xllm_session`
-- 单头文件分发可生成：[singlehead/xllm.h](/D:/Git/xllm/singlehead/xllm.h)
+- 单头文件分发可生成：[singlehead/xllm.h](./singlehead/xllm.h)
 - 三个 adapter 主线已打通：
   - `openai_compat`
   - `anthropic_native`
@@ -21,16 +21,34 @@
 旧设计这一轮的本地回归，统一以这两个入口为准：
 
 - 本地 smoke matrix：
-  - [run_smoke_matrix.ps1](/D:/Git/xllm/run_smoke_matrix.ps1)
-  - [run_smoke_matrix.bat](/D:/Git/xllm/run_smoke_matrix.bat)
+  - [run_smoke_matrix.ps1](./run_smoke_matrix.ps1)
+  - [run_smoke_matrix.bat](./run_smoke_matrix.bat)
 - 真实联调 matrix：
-  - [run_real_provider_probe_matrix.ps1](/D:/Git/xllm/run_real_provider_probe_matrix.ps1)
-  - [run_real_provider_probe_matrix.bat](/D:/Git/xllm/run_real_provider_probe_matrix.bat)
+  - [run_real_provider_probe_matrix.ps1](./run_real_provider_probe_matrix.ps1)
+  - [run_real_provider_probe_matrix.bat](./run_real_provider_probe_matrix.bat)
 
 当前本地 smoke matrix 已全量通过，报告默认输出到：
 
-- [smoke_matrix_report.json](/D:/Git/xllm/build/smoke_runs/smoke_matrix_report.json)
-- [smoke_matrix_report.txt](/D:/Git/xllm/build/smoke_runs/smoke_matrix_report.txt)
+- [smoke_matrix_report.json](./build/smoke_runs/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs/smoke_matrix_report.txt)
+
+本轮最新一次 fresh 全量 `120` case 报告输出到：
+
+- [smoke_matrix_report.json](./build/smoke_runs_fresh_120/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_fresh_120/smoke_matrix_report.txt)
+
+`run_smoke_matrix.ps1` / `run_smoke_matrix.bat` 现在也支持这些可选参数，方便长矩阵分段或恢复执行：
+
+- `-OutputDir`
+- `-Filter`
+- `-StartAt`
+- `-ListCases`
+
+示例：
+
+```powershell
+.\run_smoke_matrix.ps1 -OutputDir .\build\smoke_runs_tail -StartAt probe_qwen_tool_alias_envs
+```
 
 当前 matrix 已覆盖并通过这些 probe alias-env 入口：
 
@@ -63,6 +81,93 @@
 - `examples/qwen/build.bat`
 - `examples/doubao/build.bat`
 - `examples/gemini/build.bat`
+
+当前 `memory` 还额外提供了宿主侧 bridge helper，便于在不让 `session` 反向依赖 `memory` 的前提下，把检索结果直接附着到高层请求对象：
+
+- [xllm-memory.h](./xllm-memory.h)
+ - `xllm_memory_apply_search_to_request`
+ - `xllm_memory_apply_search_to_turn`
+ - `xllm_memory_search_and_apply_to_request`
+ - `xllm_memory_search_and_apply_to_turn`
+ - `xllm_memory_context_options` 支持总字符预算，可让检索注入的 context block 按整体内容大小裁切
+ - `xllm_memory_context_options` 支持按 `record_id` 去重，可避免同一记录的多个 chunk 命中重复注入
+- 对话记忆宿主侧 ingest helper：
+- `xllm_memory_ingest_turn_response`
+- 支持 `conversation_id` / `turn_id` / `stable identity`，用于幂等更新同一回合对话记忆
+- 支持 `priority` / `expires_at_unix` metadata
+- 支持 `xllm_memory_remove_expired` 清理已过期 conversation memory
+- `xllm_memory_search_options` / `xllm_memory_list_options` 支持 `conversation_id` / `turn_id` 专用过滤
+- 支持 `xllm_memory_remove_by_conversation`，可按 `conversation_id` 或 `conversation_id + turn_id` 清理 conversation memory
+- `xllm_memory_search_options` 新增 `priority` 权重，可让 conversation memory 的 `priority` 参与检索排序
+- `turn_response` ingest 会自动写入 `created_at_unix` / `updated_at_unix` metadata，并支持 recency-aware search
+- `xllm_memory_list_options` 新增 `updated_at desc` 排序，可按最近更新时间枚举 conversation memory
+- 支持 `xllm_memory_trim_conversation`，可按 `conversation_id` 保留最近 N 条 conversation memory，并可选叠加总字符数 / 总 chunk 数预算，以及优先保留高优先级记录
+- `xllm_memory_search_options` 新增 `skip expired` 过滤，可在不做物理清理时直接屏蔽过期记忆
+- `xllm_memory_list_options` 新增 `skip expired` 过滤，可让 record/chunk 枚举结果与检索面保持一致
+
+对应本地回归用例：
+
+- `memory_search_apply_turn`
+- `memory_search_apply_budget`
+- `memory_search_apply_distinct`
+- `memory_ingest_turn_response`
+- `memory_ingest_turn_response_stable`
+- `memory_conversation_filters`
+- `memory_remove_by_conversation`
+- `memory_remove_expired`
+- `memory_priority_search`
+- `memory_recency_search`
+- `memory_list_recency_sort`
+- `memory_trim_conversation`
+- `memory_trim_conversation_priority`
+- `memory_trim_conversation_budget`
+- `memory_search_skip_expired`
+- `memory_list_skip_expired`
+
+本轮新增 `turn/response -> memory ingest` 和 chunking 修正后，已额外完成一轮 `memory_*` 子集回归，报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_memory_regression_turn_response_retry/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_memory_regression_turn_response_retry/smoke_matrix_report.txt)
+
+本轮最新一次 `turn_response` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_turn_response_stable/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_turn_response_stable/smoke_matrix_report.txt)
+
+本轮最新一次 `turn_response + expiry` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_turn_response_expiry/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_turn_response_expiry/smoke_matrix_report.txt)
+
+本轮最新一次 `turn_response + priority + expiry + search/list skip expired` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_turn_response_priority_expiry_list/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_turn_response_priority_expiry_list/smoke_matrix_report.txt)
+
+本轮最新一次 `turn_response + conversation lifecycle + recency` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_turn_response_recency_lifecycle/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_turn_response_recency_lifecycle/smoke_matrix_report.txt)
+
+本轮最新一次 `turn_response + conversation lifecycle + recency + list sort` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_turn_response_recency_listsort_lifecycle/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_turn_response_recency_listsort_lifecycle/smoke_matrix_report.txt)
+
+本轮最新一次 `turn_response + conversation lifecycle + recency + list sort + trim` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_turn_response_recency_trim_lifecycle/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_turn_response_recency_trim_lifecycle/smoke_matrix_report.txt)
+
+本轮最新一次 `turn_response + conversation lifecycle + priority + recency + list sort + trim` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_turn_response_priority_recency_trim_lifecycle/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_turn_response_priority_recency_trim_lifecycle/smoke_matrix_report.txt)
+
+本轮最新一次 `turn_response + conversation lifecycle + priority + recency + list sort + trim + budget` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_turn_response_priority_recency_trim_budget_lifecycle/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_turn_response_priority_recency_trim_budget_lifecycle/smoke_matrix_report.txt)
 
 ## 3. 已完成的旧设计范围
 
@@ -124,16 +229,16 @@
 以下项目不再作为旧设计阶段的继续开发目标，直接作为“已知限制”保留到下一轮设计：
 
 - Anthropic 结构化输出当前仍为 `best-effort`
-  - [xllm_adapter.c](/D:/Git/xllm/src/xllm_adapter/xllm_adapter.c#L8065)
+  - [xllm_adapter.c](./src/xllm_adapter/xllm_adapter.c#L8065)
 - Anthropic 文档输入当前主力只支持 PDF
-  - [xllm_adapter.c](/D:/Git/xllm/src/xllm_adapter/xllm_adapter.c#L7232)
-  - [xllm_adapter.c](/D:/Git/xllm/src/xllm_adapter/xllm_adapter.c#L7270)
+  - [xllm_adapter.c](./src/xllm_adapter/xllm_adapter.c#L7232)
+  - [xllm_adapter.c](./src/xllm_adapter/xllm_adapter.c#L7270)
 - Ollama 图片 `provider_file_id` 不支持，这是当前 REST chat API 限制
-  - [xllm_adapter.c](/D:/Git/xllm/src/xllm_adapter/xllm_adapter.c#L10276)
+  - [xllm_adapter.c](./src/xllm_adapter/xllm_adapter.c#L10276)
 - Ollama 仅支持 `tool_choice=auto/none`
-  - [xllm_adapter.c](/D:/Git/xllm/src/xllm_adapter/xllm_adapter.c#L10616)
+  - [xllm_adapter.c](./src/xllm_adapter/xllm_adapter.c#L10616)
 - Ollama 结构化输出当前仍为 `best-effort`
-  - [xllm_adapter.c](/D:/Git/xllm/src/xllm_adapter/xllm_adapter.c#L10719)
+  - [xllm_adapter.c](./src/xllm_adapter/xllm_adapter.c#L10719)
 - 更广义模态（如音频、视频）不纳入本轮收尾
 
 ## 5. 尚未完成但保留到收尾后的工作
@@ -154,12 +259,12 @@
 
 基于 `openai_compat` adapter，已使用真实 Azure OpenAI 环境完成一轮基础联调，测试入口位于：
 
-- [azure_openai_stateless.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_stateless.c)
-- [azure_openai_session.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_session.c)
-- [azure_openai_stream.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_stream.c)
-- [azure_openai_json_schema.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_json_schema.c)
-- [azure_openai_tool_loop.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_tool_loop.c)
-- [azure_openai_multimodal.c](/D:/Git/xllm/examples/openai/azure_openai/azure_openai_multimodal.c)
+- [azure_openai_stateless.c](./examples/openai/azure_openai/azure_openai_stateless.c)
+- [azure_openai_session.c](./examples/openai/azure_openai/azure_openai_session.c)
+- [azure_openai_stream.c](./examples/openai/azure_openai/azure_openai_stream.c)
+- [azure_openai_json_schema.c](./examples/openai/azure_openai/azure_openai_json_schema.c)
+- [azure_openai_tool_loop.c](./examples/openai/azure_openai/azure_openai_tool_loop.c)
+- [azure_openai_multimodal.c](./examples/openai/azure_openai/azure_openai_multimodal.c)
 
 当前已确认可用的能力：
 
@@ -193,8 +298,8 @@
 
 基于原生 adapter，已对 GLM / Kimi 做了一轮真实多模态补充联调，测试入口位于：
 
-- [glm_multimodal.c](/D:/Git/xllm/examples/glm/glm_multimodal.c)
-- [kimi_multimodal.c](/D:/Git/xllm/examples/kimi/kimi_multimodal.c)
+- [glm_multimodal.c](./examples/glm/glm_multimodal.c)
+- [kimi_multimodal.c](./examples/kimi/kimi_multimodal.c)
 
 已确认可用的真实能力：
 
@@ -235,7 +340,7 @@
 - 本地 smoke matrix 通过
 - OpenAI 真实联调至少完成一轮基础验证
 - 当前已接受限制已明确记录
-- 新一轮设计以 [MEMORY_DESIGN.md](/D:/Git/xllm/MEMORY_DESIGN.md) 为主线重新展开
+- 新一轮设计以 [MEMORY_DESIGN.md](./MEMORY_DESIGN.md) 为主线重新展开
 
 ## 9. Unsupported Capability Baselines
 

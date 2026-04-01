@@ -1,16 +1,18 @@
 @echo off
 setlocal
+cd /d "%~dp0"
+
 
 if not exist build mkdir build
 
 gcc -std=c11 -Wall -Wextra -I. -Ilib ^
     -DXRT_IMPLEMENTATION -DXLLM_IMPLEMENTATION ^
-    D:\Git\xllm\examples\smoke_real_provider_probe_openai_tool_alias_envs.c ^
-    -o D:\Git\xllm\build\smoke_real_provider_probe_openai_tool_alias_envs.exe ^
+    examples\smoke_real_provider_probe_openai_tool_alias_envs.c ^
+    -o build\smoke_real_provider_probe_openai_tool_alias_envs.exe ^
     -lws2_32 -liphlpapi -lshell32 -lcrypt32
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
-D:\Git\xllm\build\smoke_real_provider_probe_openai_tool_alias_envs.exe
-if errorlevel 1 exit /b 1
+build\smoke_real_provider_probe_openai_tool_alias_envs.exe
+if not "%errorlevel%"=="0" exit /b %errorlevel%
 
 exit /b 0

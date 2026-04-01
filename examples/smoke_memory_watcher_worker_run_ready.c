@@ -72,10 +72,10 @@ int main(void)
     xllm_memory *pMemory = NULL;
     xllm_memory_watcher_worker *pWorker = NULL;
     smoke_batch_stats tStats;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_ready_tmp";
-    const char *sAlphaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_ready_tmp\\alpha.c";
-    const char *sBetaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_ready_tmp\\beta.c";
-    const char *sGammaPath = "D:\\Git\\xllm\\build\\smoke_memory_watcher_worker_run_ready_tmp\\gamma.c";
+    const char *sRootDir = "build\\smoke_memory_watcher_worker_run_ready_tmp";
+    const char *sAlphaPath = "build\\smoke_memory_watcher_worker_run_ready_tmp\\alpha.c";
+    const char *sBetaPath = "build\\smoke_memory_watcher_worker_run_ready_tmp\\beta.c";
+    const char *sGammaPath = "build\\smoke_memory_watcher_worker_run_ready_tmp\\gamma.c";
     bool bFlushed = false;
     int iStatus;
 

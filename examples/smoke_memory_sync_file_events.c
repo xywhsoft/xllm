@@ -66,10 +66,10 @@ int main(void)
     xllm_memory_change_set tChanges;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_sync_file_events_tmp";
-    const char *sAlphaPath = "D:\\Git\\xllm\\build\\smoke_memory_sync_file_events_tmp\\alpha.c";
-    const char *sBetaPath = "D:\\Git\\xllm\\build\\smoke_memory_sync_file_events_tmp\\beta.c";
-    const char *sGammaPath = "D:\\Git\\xllm\\build\\smoke_memory_sync_file_events_tmp\\gamma.c";
+    const char *sRootDir = "build\\smoke_memory_sync_file_events_tmp";
+    const char *sAlphaPath = "build\\smoke_memory_sync_file_events_tmp\\alpha.c";
+    const char *sBetaPath = "build\\smoke_memory_sync_file_events_tmp\\beta.c";
+    const char *sGammaPath = "build\\smoke_memory_sync_file_events_tmp\\gamma.c";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));

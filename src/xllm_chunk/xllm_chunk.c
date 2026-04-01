@@ -96,9 +96,13 @@ static int xllm__chunk_text(
         if ( iSoftEnd > iTextLength ) {
             iSoftEnd = iTextLength;
         }
-        iEnd = xllm__chunk_find_preferred_break(sText, iStart, iSoftEnd);
-        if ( iEnd <= iStart ) {
-            iEnd = iSoftEnd;
+        if ( iSoftEnd >= iTextLength ) {
+            iEnd = iTextLength;
+        } else {
+            iEnd = xllm__chunk_find_preferred_break(sText, iStart, iSoftEnd);
+            if ( iEnd <= iStart ) {
+                iEnd = iSoftEnd;
+            }
         }
 
         while ( iStart < iEnd && ((unsigned char)sText[iStart]) <= 0x20u ) {

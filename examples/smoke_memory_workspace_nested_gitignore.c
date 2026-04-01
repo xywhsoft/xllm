@@ -74,10 +74,10 @@ int main(void)
     xllm_memory_list_options tListOptions;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
-    const char *sRootDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp";
-    const char *sSrcDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\src";
-    const char *sVendorDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\vendor";
-    const char *sPrivateDir = "D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\docs\\private";
+    const char *sRootDir = "build\\smoke_memory_workspace_nested_gitignore_tmp";
+    const char *sSrcDir = "build\\smoke_memory_workspace_nested_gitignore_tmp\\src";
+    const char *sVendorDir = "build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\vendor";
+    const char *sPrivateDir = "build\\smoke_memory_workspace_nested_gitignore_tmp\\docs\\private";
     int iStatus;
 
     memset(&tRuntimeOptions, 0, sizeof(tRuntimeOptions));
@@ -97,25 +97,25 @@ int main(void)
         return 1;
     }
 
-    if ( write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\.gitignore",
+    if ( write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\.gitignore",
                          "*.auto.c\n!src/keep.auto.c\ndocs/private/\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\.xllmignore",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\.xllmignore",
                          "README.md\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\README.md",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\README.md",
                          "# ignored readme\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\main.c",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\main.c",
                          "int main(void) { return 0; }\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\generated.auto.c",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\generated.auto.c",
                          "/* ignored by root .gitignore */\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\keep.auto.c",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\keep.auto.c",
                          "/* unignored by root .gitignore */\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\docs\\private\\secret.md",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\docs\\private\\secret.md",
                          "private docs should stay ignored\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\vendor\\.gitignore",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\vendor\\.gitignore",
                          "temp.txt\n!keep.txt\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\vendor\\temp.txt",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\vendor\\temp.txt",
                          "ignored by nested .gitignore\n") != 0 ||
-         write_text_file("D:\\Git\\xllm\\build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\vendor\\keep.txt",
+         write_text_file("build\\smoke_memory_workspace_nested_gitignore_tmp\\src\\vendor\\keep.txt",
                          "unignored by nested .gitignore\n") != 0 ) {
         fprintf(stderr, "failed to write workspace files\n");
         return 2;

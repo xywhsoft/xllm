@@ -8,8 +8,8 @@
 
 比较口径：
 
-- 使用同一份训练/生成语料：[benchmark_corpus.txt](D:\git\xllm\dev\embedbench\benchmark_corpus.txt)
-- 使用同一组文本对：[benchmark_cases.tsv](D:\git\xllm\dev\embedbench\benchmark_cases.tsv)
+- 使用同一份训练/生成语料：[benchmark_corpus.txt](./benchmark_corpus.txt)
+- 使用同一组文本对：[benchmark_cases.tsv](./benchmark_cases.tsv)
 - 输出同一批指标：
   - 向量维度
   - 模型体积
@@ -35,8 +35,8 @@ run_benchmarks.bat --warmup 50 --iterations 500
 
 产物：
 
-- [build/results.json](D:\git\xllm\dev\embedbench\build\results.json)
-- [build/results.md](D:\git\xllm\dev\embedbench\build\results.md)
+- [build/results.json](./build/results.json)
+- [build/results.md](./build/results.md)
 
 说明：
 
@@ -47,13 +47,13 @@ run_benchmarks.bat --warmup 50 --iterations 500
 
 除了 toy benchmark，这里还提供一条“真实数据 + 真实 ONNX embedding 模型”的评测链路：
 
-- 模型配置：[real_models.json](D:\git\xllm\dev\embedbench\real_models.json)
-- 数据集配置：[real_datasets.json](D:\git\xllm\dev\embedbench\real_datasets.json)
-- 运行脚本：[run_real_onnx_bench.py](D:\git\xllm\dev\embedbench\run_real_onnx_bench.py)
-- Windows 包装脚本：[run_real_onnx_bench.bat](D:\git\xllm\dev\embedbench\run_real_onnx_bench.bat)
-- 设计说明：[REAL_ONNX_BENCHMARK_PLAN.md](D:\git\xllm\dev\embedbench\REAL_ONNX_BENCHMARK_PLAN.md)
-- 当前结论摘要：[REAL_ONNX_RESULTS_SUMMARY.md](D:\git\xllm\dev\embedbench\REAL_ONNX_RESULTS_SUMMARY.md)
-- MiniLM 分支报告：[MINILM_FAMILY_REPORT.md](D:\git\xllm\dev\embedbench\MINILM_FAMILY_REPORT.md)
+- 模型配置：[real_models.json](./real_models.json)
+- 数据集配置：[real_datasets.json](./real_datasets.json)
+- 运行脚本：[run_real_onnx_bench.py](./run_real_onnx_bench.py)
+- Windows 包装脚本：[run_real_onnx_bench.bat](./run_real_onnx_bench.bat)
+- 设计说明：[REAL_ONNX_BENCHMARK_PLAN.md](./REAL_ONNX_BENCHMARK_PLAN.md)
+- 当前结论摘要：[REAL_ONNX_RESULTS_SUMMARY.md](./REAL_ONNX_RESULTS_SUMMARY.md)
+- MiniLM 分支报告：[MINILM_FAMILY_REPORT.md](./MINILM_FAMILY_REPORT.md)
 
 默认候选模型：
 
@@ -90,8 +90,8 @@ run_real_onnx_bench.bat --run-name ide_en_medium --models bge-small-en-v1.5 mult
 
 产物：
 
-- [build/real_onnx/results_real_onnx.json](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx.json)
-- [build/real_onnx/results_real_onnx.md](D:\git\xllm\dev\embedbench\build\real_onnx\results_real_onnx.md)
+- [build/real_onnx/results_real_onnx.json](./build/real_onnx/results_real_onnx.json)
+- [build/real_onnx/results_real_onnx.md](./build/real_onnx/results_real_onnx.md)
 
 说明：
 

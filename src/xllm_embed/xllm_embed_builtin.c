@@ -152,6 +152,7 @@ static char *xllm__memory_builtin_resolve_default_runtime(void)
         "..\\..\\..\\..\\"
     };
     static const char *const sSuffixes[] = {
+        "dev\\minionnx\\build\\onnxruntime.dll",
         "lib\\onnxruntime\\onnxruntime.dll",
         "build\\onnxruntime_nupkg\\runtimes\\win-x64\\native\\onnxruntime.dll"
     };
@@ -221,6 +222,7 @@ static char *xllm__memory_builtin_resolve_default_model_dir(void)
         "..\\..\\..\\..\\"
     };
     static const char *const sSuffixes[] = {
+        "dev\\minionnx\\build\\multilingual-e5-small",
         "dev\\embedbench\\build\\real_onnx\\model_cache\\WiseIntelligence__multilingual-e5-small-Optimum-ONNX-Quantized-AVX2"
     };
 
@@ -330,7 +332,7 @@ static void xllm__memory_builtin_embedder_options_init(
     }
 
     memset(pOptions, 0, sizeof(*pOptions));
-    pOptions->eKind = XLLM_MEMORY_BUILTIN_EMBEDDER_HASH;
+    pOptions->eKind = XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX;
     pOptions->bAutoDiscoverAssets = true;
     pOptions->uHashDimensions = 16u;
 }
