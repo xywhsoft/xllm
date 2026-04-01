@@ -395,12 +395,29 @@ typedef struct {
     int32 iPriority;
     bool bPinned;
     bool bDistinctByRecord;
+    xllm_opt_f64 tMinScore;
     const char *sLabel;
     uint32 uMaxHits;
     uint32 uMaxCharsPerHit;
     uint32 uMaxTotalChars;
     xvalue tVendorExtra;
 } xllm_memory_context_options;
+
+typedef enum {
+    XLLM_MEMORY_TURN_QUERY_LAST_USER_TEXT = 0,
+    XLLM_MEMORY_TURN_QUERY_ALL_USER_TEXT,
+    XLLM_MEMORY_TURN_QUERY_VISIBLE_TEXT
+} xllm_memory_turn_query_mode;
+
+typedef struct {
+    xllm_memory_search_options tSearchOptions;
+    xllm_memory_context_options tContextOptions;
+    xllm_memory_turn_query_mode eQueryMode;
+    bool bIncludeSystemPrompt;
+    bool bIncludeContextBlocks;
+    uint32 uMaxQueryChars;
+    xvalue tVendorExtra;
+} xllm_memory_turn_search_apply_options;
 
 typedef struct {
     xllm_memory_scope eScope;
@@ -637,6 +654,7 @@ XLLM_API void xllm_memory_change_set_reset(xllm_memory_change_set *pResult);
 XLLM_API void xllm_memory_search_options_init(xllm_memory_search_options *pOptions);
 XLLM_API void xllm_memory_list_options_init(xllm_memory_list_options *pOptions);
 XLLM_API void xllm_memory_context_options_init(xllm_memory_context_options *pOptions);
+XLLM_API void xllm_memory_turn_search_apply_options_init(xllm_memory_turn_search_apply_options *pOptions);
 
 XLLM_API int xllm_memory_create(
     xllm_runtime *pRuntime,
@@ -1130,8 +1148,27 @@ XLLM_API int xllm_memory_search_and_apply_to_turn(
     xllm_error *pError
 );
 
+XLLM_API int xllm_memory_search_and_apply_from_turn_to_request(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_request *pRequest,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_search_and_apply_from_turn_to_turn(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_turn *pTurn,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+);
+
 #define xllm_memory_apply_search_to_turn_request xllm_memory_apply_search_to_turn
 #define xllm_memory_search_and_apply_to_turn_request xllm_memory_search_and_apply_to_turn
+#define xllm_memory_search_and_apply_from_turn_request_to_request xllm_memory_search_and_apply_from_turn_to_request
+#define xllm_memory_search_and_apply_from_turn_request_to_turn xllm_memory_search_and_apply_from_turn_to_turn
+#define xllm_memory_search_and_apply_from_turn_request_to_turn_request xllm_memory_search_and_apply_from_turn_to_turn
 
 XLLM_API xllm_memory_scheme xllm_memory_get_scheme(const xllm_memory *pMemory);
 XLLM_API const char *xllm_memory_get_profile_id(const xllm_memory *pMemory);

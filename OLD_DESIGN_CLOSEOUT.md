@@ -32,10 +32,10 @@
 - [smoke_matrix_report.json](./build/smoke_runs/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](./build/smoke_runs/smoke_matrix_report.txt)
 
-本轮最新一次 fresh 全量 `120` case 报告输出到：
+本轮最新一次 fresh 全量 `135` case 报告输出到：
 
-- [smoke_matrix_report.json](./build/smoke_runs_fresh_120/smoke_matrix_report.json)
-- [smoke_matrix_report.txt](./build/smoke_runs_fresh_120/smoke_matrix_report.txt)
+- [smoke_matrix_report.json](./build/smoke_runs_fresh_135/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_fresh_135/smoke_matrix_report.txt)
 
 `run_smoke_matrix.ps1` / `run_smoke_matrix.bat` 现在也支持这些可选参数，方便长矩阵分段或恢复执行：
 
@@ -89,8 +89,12 @@
  - `xllm_memory_apply_search_to_turn`
  - `xllm_memory_search_and_apply_to_request`
  - `xllm_memory_search_and_apply_to_turn`
+ - `xllm_memory_search_and_apply_from_turn_to_request`
+ - `xllm_memory_search_and_apply_from_turn_to_turn`
+ - `xllm_memory_turn_search_apply_options` 支持从 `turn_request` 自动提取检索 query，默认使用最新 user 文本，也可切到 all-user / visible-text 模式
  - `xllm_memory_context_options` 支持总字符预算，可让检索注入的 context block 按整体内容大小裁切
  - `xllm_memory_context_options` 支持按 `record_id` 去重，可避免同一记录的多个 chunk 命中重复注入
+ - `xllm_memory_context_options` 支持 `min_score` 二次筛选，可在已有 search result 上按分数阈值裁切注入内容
 - 对话记忆宿主侧 ingest helper：
 - `xllm_memory_ingest_turn_response`
 - 支持 `conversation_id` / `turn_id` / `stable identity`，用于幂等更新同一回合对话记忆
@@ -108,8 +112,10 @@
 对应本地回归用例：
 
 - `memory_search_apply_turn`
+- `memory_search_apply_from_turn`
 - `memory_search_apply_budget`
 - `memory_search_apply_distinct`
+- `memory_search_apply_min_score`
 - `memory_ingest_turn_response`
 - `memory_ingest_turn_response_stable`
 - `memory_conversation_filters`
@@ -168,6 +174,11 @@
 
 - [smoke_matrix_report.json](./build/smoke_runs_turn_response_priority_recency_trim_budget_lifecycle/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](./build/smoke_runs_turn_response_priority_recency_trim_budget_lifecycle/smoke_matrix_report.txt)
+
+本轮最新一次 `search/apply + turn-derived bridge` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_search_apply_turn_bridge/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_search_apply_turn_bridge/smoke_matrix_report.txt)
 
 ## 3. 已完成的旧设计范围
 

@@ -662,6 +662,78 @@ static int xllm__memory_append_message_line(
     return xllm__memory_text_builder_append_cstr(pBuilder, "\n");
 }
 
+static int xllm__memory_append_message_query_text(
+    xllm__memory_text_builder *pBuilder,
+    const xllm_message *pMessage
+)
+{
+    size_t i;
+    bool bHasContent = false;
+
+    if ( !pBuilder || !pMessage ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->eRole == XLLM_ROLE_TOOL ) {
+        if ( pMessage->sToolName && pMessage->sToolName[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "tool=") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pMessage->sToolName) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            bHasContent = true;
+        }
+        if ( pMessage->sToolCallId && pMessage->sToolCallId[0] ) {
+            if ( bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, " ") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "call_id=") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pMessage->sToolCallId) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            bHasContent = true;
+        }
+    }
+
+    for ( i = 0u; i < pMessage->iToolCallCount; ++i ) {
+        const xllm_tool_call *pToolCall = &pMessage->pToolCalls[i];
+
+        if ( bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, " | ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__memory_text_builder_append_cstr(pBuilder, "tool_call ") != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(
+                 pBuilder,
+                 (pToolCall->sToolName && pToolCall->sToolName[0]) ? pToolCall->sToolName : pToolCall->sToolId
+             ) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( pToolCall->sArgumentsJson && pToolCall->sArgumentsJson[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "(") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pToolCall->sArgumentsJson) != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, ")") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+        bHasContent = true;
+    }
+
+    for ( i = 0u; i < pMessage->iPartCount; ++i ) {
+        if ( bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, " | ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__memory_append_part_text(pBuilder, &pMessage->pParts[i]) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        bHasContent = true;
+    }
+
+    if ( !bHasContent ) {
+        return xllm__memory_text_builder_append_cstr(pBuilder, "(empty)");
+    }
+
+    return XRT_NET_OK;
+}
+
 static int xllm__memory_append_context_blocks(
     xllm__memory_text_builder *pBuilder,
     const xllm_turn *pTurn
@@ -1115,6 +1187,167 @@ fail:
     }
     xllm__memory_text_builder_reset(&tBuilder);
     return NULL;
+}
+
+static int xllm__memory_dup_query_text(
+    const char *sText,
+    size_t iTextLength,
+    uint32 uMaxQueryChars,
+    char **psQuery,
+    xllm_error *pError
+)
+{
+    size_t iStart = 0u;
+    size_t iEnd = iTextLength;
+    char *sQuery;
+
+    if ( !sText || !psQuery ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory turn search/apply requires query text");
+        return XRT_NET_ERROR;
+    }
+
+    *psQuery = NULL;
+    if ( uMaxQueryChars > 0u && iTextLength > (size_t)uMaxQueryChars ) {
+        iStart = iTextLength - (size_t)uMaxQueryChars;
+    }
+    while ( iStart < iEnd && isspace((unsigned char)sText[iStart]) ) {
+        ++iStart;
+    }
+    while ( iEnd > iStart && isspace((unsigned char)sText[iEnd - 1u]) ) {
+        --iEnd;
+    }
+    if ( iEnd <= iStart ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory turn search/apply produced empty query");
+        return XRT_NET_ERROR;
+    }
+
+    sQuery = (char *)xrtCalloc((iEnd - iStart) + 1u, sizeof(char));
+    if ( !sQuery ) {
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate memory turn search query");
+        return XRT_NET_ERROR;
+    }
+    memcpy(sQuery, sText + iStart, iEnd - iStart);
+    sQuery[iEnd - iStart] = '\0';
+    *psQuery = sQuery;
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_build_search_query_from_turn(
+    const xllm_turn *pTurn,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    char **psQuery,
+    xllm_error *pError
+)
+{
+    xllm_memory_turn_search_apply_options tDefaultOptions;
+    const xllm_memory_turn_search_apply_options *pUseOptions = pOptions;
+    xllm__memory_text_builder tBuilder;
+    bool bAppended = false;
+    size_t i;
+    int iStatus = XRT_NET_ERROR;
+
+    if ( !pTurn || !psQuery ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory turn search/apply requires source turn");
+        return XRT_NET_ERROR;
+    }
+
+    *psQuery = NULL;
+    if ( !pUseOptions ) {
+        xllm_memory_turn_search_apply_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+
+    if ( pUseOptions->tSearchOptions.sQuery && pUseOptions->tSearchOptions.sQuery[0] ) {
+        return xllm__memory_dup_query_text(
+            pUseOptions->tSearchOptions.sQuery,
+            strlen(pUseOptions->tSearchOptions.sQuery),
+            pUseOptions->uMaxQueryChars,
+            psQuery,
+            pError
+        );
+    }
+
+    xllm__memory_text_builder_init(&tBuilder);
+
+    if ( pUseOptions->bIncludeSystemPrompt &&
+         pTurn->sSystemPrompt &&
+         pTurn->sSystemPrompt[0] ) {
+        if ( xllm__memory_text_builder_append_cstr(&tBuilder, "system: ") != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(&tBuilder, pTurn->sSystemPrompt) != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(&tBuilder, "\n") != XRT_NET_OK ) {
+            goto oom;
+        }
+        bAppended = true;
+    }
+
+    if ( pUseOptions->bIncludeContextBlocks && pTurn->iContextBlockCount > 0u ) {
+        if ( xllm__memory_append_context_blocks(&tBuilder, pTurn) != XRT_NET_OK ) {
+            goto oom;
+        }
+        bAppended = true;
+    }
+
+    switch ( pUseOptions->eQueryMode ) {
+        case XLLM_MEMORY_TURN_QUERY_ALL_USER_TEXT:
+            for ( i = 0u; i < pTurn->iMessageCount; ++i ) {
+                if ( pTurn->pMessages[i].eRole != XLLM_ROLE_USER ) {
+                    continue;
+                }
+                if ( bAppended && xllm__memory_text_builder_append_cstr(&tBuilder, "\n") != XRT_NET_OK ) {
+                    goto oom;
+                }
+                if ( xllm__memory_append_message_query_text(&tBuilder, &pTurn->pMessages[i]) != XRT_NET_OK ) {
+                    goto oom;
+                }
+                bAppended = true;
+            }
+            break;
+        case XLLM_MEMORY_TURN_QUERY_VISIBLE_TEXT:
+            for ( i = 0u; i < pTurn->iMessageCount; ++i ) {
+                if ( xllm__memory_append_message_line(&tBuilder, &pTurn->pMessages[i]) != XRT_NET_OK ) {
+                    goto oom;
+                }
+                bAppended = true;
+            }
+            break;
+        case XLLM_MEMORY_TURN_QUERY_LAST_USER_TEXT:
+        default:
+            for ( i = pTurn->iMessageCount; i > 0u; --i ) {
+                if ( pTurn->pMessages[i - 1u].eRole != XLLM_ROLE_USER ) {
+                    continue;
+                }
+                if ( bAppended && xllm__memory_text_builder_append_cstr(&tBuilder, "\n") != XRT_NET_OK ) {
+                    goto oom;
+                }
+                if ( xllm__memory_append_message_query_text(&tBuilder, &pTurn->pMessages[i - 1u]) != XRT_NET_OK ) {
+                    goto oom;
+                }
+                bAppended = true;
+                break;
+            }
+            break;
+    }
+
+    if ( !bAppended || tBuilder.iLength == 0u ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory turn search/apply produced empty query");
+        goto cleanup;
+    }
+
+    iStatus = xllm__memory_dup_query_text(
+        tBuilder.sText,
+        tBuilder.iLength,
+        pUseOptions->uMaxQueryChars,
+        psQuery,
+        pError
+    );
+    goto cleanup;
+
+oom:
+    xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to build memory turn search query");
+
+cleanup:
+    xllm__memory_text_builder_reset(&tBuilder);
+    return iStatus;
 }
 
 static void xllm__memory_chunk_free(xllm__memory_chunk_entry *pChunk)
@@ -5145,6 +5378,21 @@ XLLM_API void xllm_memory_context_options_init(xllm_memory_context_options *pOpt
     pOptions->bDistinctByRecord = false;
 }
 
+XLLM_API void xllm_memory_turn_search_apply_options_init(xllm_memory_turn_search_apply_options *pOptions)
+{
+    if ( !pOptions ) {
+        return;
+    }
+
+    memset(pOptions, 0, sizeof(*pOptions));
+    xllm_memory_search_options_init(&pOptions->tSearchOptions);
+    xllm_memory_context_options_init(&pOptions->tContextOptions);
+    pOptions->eQueryMode = XLLM_MEMORY_TURN_QUERY_LAST_USER_TEXT;
+    pOptions->bIncludeSystemPrompt = false;
+    pOptions->bIncludeContextBlocks = false;
+    pOptions->uMaxQueryChars = 0u;
+}
+
 XLLM_API int xllm_memory_create(
     xllm_runtime *pRuntime,
     const xllm_memory_options *pOptions,
@@ -8919,6 +9167,9 @@ XLLM_API int xllm_memory_apply_search_to_request(
     if ( iStatus != XRT_NET_OK ) {
         return iStatus;
     }
+    if ( tBlock.iMessageCount == 0u || !tBlock.pMessages ) {
+        return XRT_NET_OK;
+    }
 
     iStatus = xllm__memory_append_context_block(
         &pRequest->pContextBlocks,
@@ -8993,6 +9244,9 @@ static int xllm__memory_make_context_block_from_search_result(
 
         if ( iSelectedHitCount >= iMaxHitCount ) {
             break;
+        }
+        if ( pUseOptions->tMinScore.bSet && pResult->pHits[i].fScore < pUseOptions->tMinScore.fValue ) {
+            continue;
         }
         if ( pUseOptions->bDistinctByRecord ) {
             for ( j = 0u; j < iSelectedHitCount; ++j ) {
@@ -9184,6 +9438,9 @@ XLLM_API int xllm_memory_apply_search_to_turn(
     if ( iStatus != XRT_NET_OK ) {
         return iStatus;
     }
+    if ( tBlock.iMessageCount == 0u || !tBlock.pMessages ) {
+        return XRT_NET_OK;
+    }
 
     iStatus = xllm__memory_append_context_block(
         &pTurn->pContextBlocks,
@@ -9241,6 +9498,108 @@ XLLM_API int xllm_memory_search_and_apply_to_turn(
     iStatus = xllm_memory_apply_search_to_turn(pTurn, &tSearchResult, pContextOptions, pError);
     xllm_memory_search_result_reset(&tSearchResult);
     return iStatus;
+}
+
+static int xllm__memory_search_and_apply_from_turn(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_request *pRequest,
+    xllm_turn *pTurn,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+)
+{
+    xllm_memory_turn_search_apply_options tDefaultOptions;
+    const xllm_memory_turn_search_apply_options *pUseOptions = pOptions;
+    xllm_memory_search_options tSearchOptions;
+    xllm_memory_search_result tSearchResult;
+    char *sDerivedQuery = NULL;
+    int iStatus;
+
+    if ( !pMemory || !pSourceTurn || (!pRequest && !pTurn) ) {
+        xllm__error_set(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "memory turn search/apply requires memory, source turn, and apply target"
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( !pUseOptions ) {
+        xllm_memory_turn_search_apply_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+
+    memset(&tSearchResult, 0, sizeof(tSearchResult));
+    tSearchOptions = pUseOptions->tSearchOptions;
+    if ( !tSearchOptions.sQuery || !tSearchOptions.sQuery[0] ) {
+        iStatus = xllm__memory_build_search_query_from_turn(pSourceTurn, pUseOptions, &sDerivedQuery, pError);
+        if ( iStatus != XRT_NET_OK ) {
+            return iStatus;
+        }
+        tSearchOptions.sQuery = sDerivedQuery;
+    }
+
+    iStatus = xllm_memory_search(pMemory, &tSearchOptions, &tSearchResult, pError);
+    if ( iStatus == XRT_NET_OK ) {
+        if ( pRequest ) {
+            iStatus = xllm_memory_apply_search_to_request(
+                pRequest,
+                &tSearchResult,
+                &pUseOptions->tContextOptions,
+                pError
+            );
+        } else {
+            iStatus = xllm_memory_apply_search_to_turn(
+                pTurn,
+                &tSearchResult,
+                &pUseOptions->tContextOptions,
+                pError
+            );
+        }
+    }
+
+    xllm_memory_search_result_reset(&tSearchResult);
+    if ( sDerivedQuery ) {
+        xrtFree(sDerivedQuery);
+    }
+    return iStatus;
+}
+
+XLLM_API int xllm_memory_search_and_apply_from_turn_to_request(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_request *pRequest,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+)
+{
+    return xllm__memory_search_and_apply_from_turn(
+        pMemory,
+        pSourceTurn,
+        pRequest,
+        NULL,
+        pOptions,
+        pError
+    );
+}
+
+XLLM_API int xllm_memory_search_and_apply_from_turn_to_turn(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_turn *pTurn,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+)
+{
+    return xllm__memory_search_and_apply_from_turn(
+        pMemory,
+        pSourceTurn,
+        NULL,
+        pTurn,
+        pOptions,
+        pError
+    );
 }
 
 XLLM_API int xllm_memory_list_records(
