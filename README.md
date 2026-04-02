@@ -49,7 +49,7 @@ powershell -ExecutionPolicy Bypass -File .\run_smoke_matrix.ps1 -Filter "memory_
 Run the current search/apply subset:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\run_smoke_matrix.ps1 -Filter "memory_search_apply_turn,memory_search_apply_budget,memory_search_apply_distinct"
+powershell -ExecutionPolicy Bypass -File .\run_smoke_matrix.ps1 -Filter "memory_search_apply_turn,memory_search_apply_from_turn,memory_chat_bridge,memory_search_apply_budget,memory_search_apply_distinct,memory_search_apply_min_score"
 ```
 
 Artifacts are written under `build\smoke_runs*` unless `-OutputDir` is specified.
@@ -59,6 +59,7 @@ Artifacts are written under `build\smoke_runs*` unless `-OutputDir` is specified
 - `xllm.h` / `xllm.c`: core runtime and adapters
 - `xllm-session.h` / `xllm-session.c`: session layer
 - `xllm-memory.h` / `xllm-memory.c`: memory layer
+- `xllm-memory-bridge.h`: optional host-side memory/session bridge layer
 - `src/`: internal implementation modules
 - `examples/`: examples and smoke sources
 - `run_smoke_matrix.ps1`: local smoke orchestrator
@@ -71,7 +72,7 @@ The workflow intentionally runs local smoke subsets only, not real-provider prob
 
 ## Status Notes
 
-- Latest full fresh smoke report currently checked in: `build\smoke_runs_fresh_135`
+- Latest full fresh smoke report currently checked in: `build\smoke_runs_fresh_138`
 - Newer memory and search/apply capabilities have additional focused subset reports under `build\smoke_runs_*`
 - Design closeout and accepted adapter limitations are documented in `OLD_DESIGN_CLOSEOUT.md`
 - Memory roadmap is documented in `MEMORY_DESIGN.md`

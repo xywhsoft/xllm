@@ -32,10 +32,10 @@
 - [smoke_matrix_report.json](./build/smoke_runs/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](./build/smoke_runs/smoke_matrix_report.txt)
 
-本轮最新一次 fresh 全量 `135` case 报告输出到：
+本轮最新一次 fresh 全量 `138` case 报告输出到：
 
-- [smoke_matrix_report.json](./build/smoke_runs_fresh_135/smoke_matrix_report.json)
-- [smoke_matrix_report.txt](./build/smoke_runs_fresh_135/smoke_matrix_report.txt)
+- [smoke_matrix_report.json](./build/smoke_runs_fresh_138/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_fresh_138/smoke_matrix_report.txt)
 
 `run_smoke_matrix.ps1` / `run_smoke_matrix.bat` 现在也支持这些可选参数，方便长矩阵分段或恢复执行：
 
@@ -95,6 +95,11 @@
  - `xllm_memory_context_options` 支持总字符预算，可让检索注入的 context block 按整体内容大小裁切
  - `xllm_memory_context_options` 支持按 `record_id` 去重，可避免同一记录的多个 chunk 命中重复注入
  - `xllm_memory_context_options` 支持 `min_score` 二次筛选，可在已有 search result 上按分数阈值裁切注入内容
+- [xllm-memory-bridge.h](./xllm-memory-bridge.h)
+ - `xllm_memory_bridge_send_ex`
+ - `xllm_memory_bridge_session_chat_ex`
+ - `xllm_memory_chat_bridge_options` 支持一条调用里串起 pre-search context 注入、同步 chat，以及可选 post-chat `ingest_turn_response`
+ - bridge helper 内部会 clone `turn` 再增强，避免污染宿主传入的原始 `turn_request`
 - 对话记忆宿主侧 ingest helper：
 - `xllm_memory_ingest_turn_response`
 - 支持 `conversation_id` / `turn_id` / `stable identity`，用于幂等更新同一回合对话记忆
@@ -113,6 +118,7 @@
 
 - `memory_search_apply_turn`
 - `memory_search_apply_from_turn`
+- `memory_chat_bridge`
 - `memory_search_apply_budget`
 - `memory_search_apply_distinct`
 - `memory_search_apply_min_score`
@@ -179,6 +185,11 @@
 
 - [smoke_matrix_report.json](./build/smoke_runs_search_apply_turn_bridge/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](./build/smoke_runs_search_apply_turn_bridge/smoke_matrix_report.txt)
+
+本轮最新一次 `memory bridge pipeline` 专项回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_memory_bridge_pipeline/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_memory_bridge_pipeline/smoke_matrix_report.txt)
 
 ## 3. 已完成的旧设计范围
 

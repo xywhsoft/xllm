@@ -88,6 +88,7 @@ $cases = @(
     @{ Name = "memory_builtin_e5"; Group = "examples"; Script = "build_smoke_memory_builtin_e5_example.bat" },
     @{ Name = "memory_search_apply_turn"; Group = "examples"; Script = "build_smoke_memory_search_apply_turn_example.bat" },
     @{ Name = "memory_search_apply_from_turn"; Group = "examples"; Script = "build_smoke_memory_search_apply_from_turn_example.bat" },
+    @{ Name = "memory_chat_bridge"; Group = "examples"; Script = "build_smoke_memory_chat_bridge_example.bat" },
     @{ Name = "memory_search_apply_budget"; Group = "examples"; Script = "build_smoke_memory_search_apply_budget_example.bat" },
     @{ Name = "memory_search_apply_distinct"; Group = "examples"; Script = "build_smoke_memory_search_apply_distinct_example.bat" },
     @{ Name = "memory_search_apply_min_score"; Group = "examples"; Script = "build_smoke_memory_search_apply_min_score_example.bat" },
