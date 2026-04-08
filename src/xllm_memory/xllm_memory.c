@@ -865,6 +865,104 @@ static int xllm__memory_append_response_outputs(
     return XRT_NET_OK;
 }
 
+static bool xllm__memory_table_set_owned_text(
+    xvalue tTable,
+    const char *sKey,
+    const char *sValue
+)
+{
+    str sCopy;
+    xvalue tText;
+
+    if ( !tTable || xvoType(tTable) != XVO_DT_TABLE || !sKey ) {
+        return false;
+    }
+
+    if ( !sValue || !sValue[0] ) {
+        return xvoTableSetText(tTable, (str)sKey, 0u, (str)"", 0u, FALSE);
+    }
+
+    sCopy = xrtCopyStr((str)sValue, 0u);
+    if ( !sCopy ) {
+        return false;
+    }
+
+    tText = xvoCreateText((ptr)sCopy, (uint32)strlen((const char *)sCopy), TRUE);
+    if ( !tText ) {
+        xrtFree(sCopy);
+        return false;
+    }
+
+    if ( !xvoTableSetValue(tTable, (str)sKey, 0u, tText, TRUE) ) {
+        xvoUnref(tText);
+        return false;
+    }
+
+    return true;
+}
+
+typedef struct {
+    xvalue tDestTable;
+    bool bFailed;
+} xllm__memory_shared_table_copy_state;
+
+static bool xllm__memory_shared_table_copy_proc(
+    Dict_Key *pKey,
+    xvalue *ppVal,
+    xllm__memory_shared_table_copy_state *pState
+)
+{
+    xvalue tCopy;
+
+    if ( !pKey || !ppVal || !pState || pState->bFailed ) {
+        return FALSE;
+    }
+
+    tCopy = xvoDeepCopy(ppVal[0]);
+    if ( !tCopy && ppVal[0] ) {
+        tCopy = xvoCopy(ppVal[0]);
+    }
+    if ( ppVal[0] && !tCopy ) {
+        pState->bFailed = true;
+        return FALSE;
+    }
+
+    if ( !xvoTableSetValue(pState->tDestTable, pKey->Key, pKey->KeyLen, tCopy, TRUE) ) {
+        if ( tCopy ) {
+            xvoUnref(tCopy);
+        }
+        pState->bFailed = true;
+    }
+
+    return FALSE;
+}
+
+static xvalue xllm__memory_create_shared_table_copy(xvalue tSourceTable)
+{
+    xvalue tDestTable;
+    xllm__memory_shared_table_copy_state tState;
+
+    /* turn-response metadata can be created on worker threads and read later on the caller thread */
+    tDestTable = xvoCreateTableEx(XRT_OBJMODE_SHARED);
+    if ( !tDestTable ) {
+        return 0;
+    }
+
+    if ( !tSourceTable || xvoType(tSourceTable) != XVO_DT_TABLE ) {
+        return tDestTable;
+    }
+
+    memset(&tState, 0, sizeof(tState));
+    tState.tDestTable = tDestTable;
+    xrtDictWalk(tSourceTable->vTable, (ptr)xllm__memory_shared_table_copy_proc, &tState);
+    if ( tState.bFailed ) {
+        xvoUnref(tDestTable);
+        return 0;
+    }
+
+    return tDestTable;
+}
+
 static xvalue xllm__memory_make_turn_response_metadata(
     xvalue tUserMetadata,
     const xllm_memory_ingest_turn_response_options *pOptions,
@@ -889,31 +987,21 @@ static xvalue xllm__memory_make_turn_response_metadata(
         uResponseToolCallCount = (uint32)xllm_response_get_tool_call_count(pOptions->pResponse);
     }
 
-    if ( tUserMetadata && xvoType(tUserMetadata) == XVO_DT_TABLE ) {
-        tMetadata = xvoCopy(tUserMetadata);
-    } else {
-        tMetadata = xvoCreateTable();
-    }
+    tMetadata = xllm__memory_create_shared_table_copy(tUserMetadata);
     if ( !tMetadata ) {
         return 0;
     }
 
     if ( !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_CONVERSATION_KIND, 0u, (str)"turn_response", 0u, FALSE) ||
-         !xvoTableSetText(
+         !xllm__memory_table_set_owned_text(
              tMetadata,
-             (str)XLLM__MEMORY_METADATA_KEY_CONVERSATION_ID,
-             0u,
-             (str)((pOptions && pOptions->sConversationId) ? pOptions->sConversationId : ""),
-             0u,
-             FALSE
+             XLLM__MEMORY_METADATA_KEY_CONVERSATION_ID,
+             (pOptions && pOptions->sConversationId) ? pOptions->sConversationId : ""
          ) ||
-         !xvoTableSetText(
+         !xllm__memory_table_set_owned_text(
              tMetadata,
-             (str)XLLM__MEMORY_METADATA_KEY_TURN_ID,
-             0u,
-             (str)((pOptions && pOptions->sTurnId) ? pOptions->sTurnId : ""),
-             0u,
-             FALSE
+             XLLM__MEMORY_METADATA_KEY_TURN_ID,
+             (pOptions && pOptions->sTurnId) ? pOptions->sTurnId : ""
          ) ||
          !xvoTableSetInt(
              tMetadata,
@@ -1385,6 +1473,22 @@ static void xllm__memory_record_free(xllm__memory_record_entry *pRecord)
         xrtFree(pRecord->pChunks);
     }
     memset(pRecord, 0, sizeof(*pRecord));
+}
+
+static xvalue xllm__memory_clone_public_metadata(xvalue tMetadata)
+{
+    xvalue tCopy;
+
+    if ( !tMetadata ) {
+        return 0;
+    }
+
+    tCopy = xvoDeepCopy(tMetadata);
+    if ( tCopy ) {
+        return tCopy;
+    }
+
+    return xvoCopy(tMetadata);
 }
 
 static int xllm__memory_append_record_info_clone(
@@ -3305,11 +3409,7 @@ static xvalue xllm__memory_make_file_metadata(
     const char *sBasename;
     const char *sExtension;
 
-    if ( tUserMetadata && xvoType(tUserMetadata) == XVO_DT_TABLE ) {
-        tMetadata = xvoCopy(tUserMetadata);
-    } else {
-        tMetadata = xvoCreateTable();
-    }
+    tMetadata = xllm__memory_create_shared_table_copy(tUserMetadata);
     if ( !tMetadata ) {
         return 0;
     }
@@ -3318,10 +3418,10 @@ static xvalue xllm__memory_make_file_metadata(
     sBasename = xllm__memory_path_basename_ptr(sPath);
     sExtension = xllm__memory_path_extension_ptr(sPath);
 
-    if ( !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_PATH, 0u, (str)sPath, 0u, FALSE) ||
-         !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_RELATIVE_PATH, 0u, (str)(sRelativePath ? sRelativePath : ""), 0u, FALSE) ||
-         !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_BASENAME, 0u, (str)(sBasename ? sBasename : ""), 0u, FALSE) ||
-         !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_EXTENSION, 0u, (str)(sExtension ? sExtension : ""), 0u, FALSE) ||
+    if ( !xllm__memory_table_set_owned_text(tMetadata, XLLM__MEMORY_METADATA_KEY_PATH, sPath) ||
+         !xllm__memory_table_set_owned_text(tMetadata, XLLM__MEMORY_METADATA_KEY_RELATIVE_PATH, sRelativePath ? sRelativePath : "") ||
+         !xllm__memory_table_set_owned_text(tMetadata, XLLM__MEMORY_METADATA_KEY_BASENAME, sBasename ? sBasename : "") ||
+         !xllm__memory_table_set_owned_text(tMetadata, XLLM__MEMORY_METADATA_KEY_EXTENSION, sExtension ? sExtension : "") ||
          !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_BYTES, 0u, (int64)uFileSize) ||
          !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_MTIME_UNIX, 0u, iMtimeUnix) ) {
         if ( sRelativePath ) {
@@ -4040,10 +4140,13 @@ static int xllm__memory_hit_clone_from_chunk(
     pHit->sSourceUri = xllm__dup_cstr(pRecord->sSourceUri);
     pHit->fScore = fScore;
     pHit->uChunkIndex = pChunk->uChunkIndex;
-    pHit->tMetadata = pRecord->tMetadata;
     pHit->tVendorExtra = pRecord->tVendorExtra;
-    xllm__xvalue_addref(pHit->tMetadata);
+    pHit->tMetadata = xllm__memory_clone_public_metadata(pRecord->tMetadata);
     xllm__xvalue_addref(pHit->tVendorExtra);
+    if ( pRecord->tMetadata && !pHit->tMetadata ) {
+        xllm__memory_hit_reset(pHit);
+        return XRT_NET_ERROR;
+    }
 
     iLen = pChunk->sText ? strlen(pChunk->sText) : 0u;
     if ( uMaxCharsPerHit > 0u && iLen > (size_t)uMaxCharsPerHit ) {
@@ -4270,13 +4373,13 @@ static int xllm__memory_record_info_clone(
     pInfo->sSourceUri = xllm__dup_cstr(pRecord->sSourceUri);
     pInfo->iTextLength = pRecord->sText ? strlen(pRecord->sText) : 0u;
     pInfo->uChunkCount = (uint32)pRecord->iChunkCount;
-    pInfo->tMetadata = pRecord->tMetadata;
     pInfo->tVendorExtra = pRecord->tVendorExtra;
-    xllm__xvalue_addref(pInfo->tMetadata);
+    pInfo->tMetadata = xllm__memory_clone_public_metadata(pRecord->tMetadata);
     xllm__xvalue_addref(pInfo->tVendorExtra);
     if ( (pRecord->sRecordId && !pInfo->sRecordId) ||
          (pRecord->sTitle && !pInfo->sTitle) ||
-         (pRecord->sSourceUri && !pInfo->sSourceUri) ) {
+         (pRecord->sSourceUri && !pInfo->sSourceUri) ||
+         (pRecord->tMetadata && !pInfo->tMetadata) ) {
         xllm__memory_record_info_reset(pInfo);
         return XRT_NET_ERROR;
     }
@@ -4394,13 +4497,13 @@ static int xllm__memory_record_info_copy_public(
     pDest->sRecordId = xllm__dup_cstr(pSrc->sRecordId);
     pDest->sTitle = xllm__dup_cstr(pSrc->sTitle);
     pDest->sSourceUri = xllm__dup_cstr(pSrc->sSourceUri);
-    pDest->tMetadata = pSrc->tMetadata;
     pDest->tVendorExtra = pSrc->tVendorExtra;
-    xllm__xvalue_addref(pDest->tMetadata);
+    pDest->tMetadata = xllm__memory_clone_public_metadata(pSrc->tMetadata);
     xllm__xvalue_addref(pDest->tVendorExtra);
     if ( (pSrc->sRecordId && !pDest->sRecordId) ||
          (pSrc->sTitle && !pDest->sTitle) ||
-         (pSrc->sSourceUri && !pDest->sSourceUri) ) {
+         (pSrc->sSourceUri && !pDest->sSourceUri) ||
+         (pSrc->tMetadata && !pDest->tMetadata) ) {
         xllm__memory_record_info_reset(pDest);
         return XRT_NET_ERROR;
     }
@@ -4881,9 +4984,8 @@ static int xllm__memory_chunk_info_clone(
     pInfo->sSourceUri = xllm__dup_cstr(pRecord->sSourceUri);
     pInfo->uChunkIndex = pChunk->uChunkIndex;
     pInfo->uEmbeddingDim = pChunk->uEmbeddingDim;
-    pInfo->tMetadata = pRecord->tMetadata;
     pInfo->tVendorExtra = pRecord->tVendorExtra;
-    xllm__xvalue_addref(pInfo->tMetadata);
+    pInfo->tMetadata = xllm__memory_clone_public_metadata(pRecord->tMetadata);
     xllm__xvalue_addref(pInfo->tVendorExtra);
 
     iLength = pChunk->sText ? strlen(pChunk->sText) : 0u;
@@ -4902,7 +5004,8 @@ static int xllm__memory_chunk_info_clone(
     if ( (pRecord->sRecordId && !pInfo->sRecordId) ||
          (pChunk->sChunkId && !pInfo->sChunkId) ||
          (pRecord->sTitle && !pInfo->sTitle) ||
-         (pRecord->sSourceUri && !pInfo->sSourceUri) ) {
+         (pRecord->sSourceUri && !pInfo->sSourceUri) ||
+         (pRecord->tMetadata && !pInfo->tMetadata) ) {
         xllm__memory_chunk_info_reset(pInfo);
         return XRT_NET_ERROR;
     }

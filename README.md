@@ -52,6 +52,12 @@ Run the current search/apply subset:
 powershell -ExecutionPolicy Bypass -File .\run_smoke_matrix.ps1 -Filter "memory_search_apply_turn,memory_search_apply_from_turn,memory_chat_bridge,memory_search_apply_budget,memory_search_apply_distinct,memory_search_apply_min_score"
 ```
 
+Run the current worker/watcher/threaded-memory subset:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_smoke_matrix.ps1 -Filter "memory_ingest_workspace,memory_ingest_workspace_ignore_patterns,memory_workspace_gitignore,memory_workspace_nested_gitignore,memory_sync_file,memory_sync_file_threaded,memory_sync_files,memory_sync_file_events,memory_file_event_queue,memory_watcher_compact_pending,memory_watcher_bridge,memory_watcher_pump,memory_watcher_worker_state,memory_watcher_worker,memory_watcher_worker_run_ready,memory_watcher_worker_run_loop,memory_sync_workspace,memory_change_set,memory_workspace_incremental,memory_chat_bridge"
+```
+
 Artifacts are written under `build\smoke_runs*` unless `-OutputDir` is specified.
 
 ## Repo Layout
@@ -72,7 +78,10 @@ The workflow intentionally runs local smoke subsets only, not real-provider prob
 
 ## Status Notes
 
-- Latest full fresh smoke report currently checked in: `build\smoke_runs_fresh_138`
+- Latest full fresh smoke report currently checked in: `build\smoke_runs_fresh_139`
+- Latest worker/watcher/threaded memory report: `build\smoke_runs_memory_worker_watcher_broad`
+- Latest conversation/search/apply memory report: `build\smoke_runs_memory_conversation_search_broad`
+- Latest remaining memory-tail report: `build\smoke_runs_memory_tail_cases`
 - Newer memory and search/apply capabilities have additional focused subset reports under `build\smoke_runs_*`
 - Design closeout and accepted adapter limitations are documented in `OLD_DESIGN_CLOSEOUT.md`
 - Memory roadmap is documented in `MEMORY_DESIGN.md`

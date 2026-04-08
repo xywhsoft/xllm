@@ -66,6 +66,7 @@ $cases = @(
     @{ Name = "memory_workspace_gitignore"; Group = "examples"; Script = "build_smoke_memory_workspace_gitignore_example.bat" },
     @{ Name = "memory_workspace_nested_gitignore"; Group = "examples"; Script = "build_smoke_memory_workspace_nested_gitignore_example.bat" },
     @{ Name = "memory_sync_file"; Group = "examples"; Script = "build_smoke_memory_sync_file_example.bat" },
+    @{ Name = "memory_sync_file_threaded"; Group = "examples"; Script = "build_smoke_memory_sync_file_threaded_example.bat" },
     @{ Name = "memory_sync_files"; Group = "examples"; Script = "build_smoke_memory_sync_files_example.bat" },
     @{ Name = "memory_sync_file_events"; Group = "examples"; Script = "build_smoke_memory_sync_file_events_example.bat" },
     @{ Name = "memory_file_event_queue"; Group = "examples"; Script = "build_smoke_memory_file_event_queue_example.bat" },

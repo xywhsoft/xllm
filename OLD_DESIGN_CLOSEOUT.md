@@ -32,10 +32,10 @@
 - [smoke_matrix_report.json](./build/smoke_runs/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](./build/smoke_runs/smoke_matrix_report.txt)
 
-本轮最新一次 fresh 全量 `138` case 报告输出到：
+本轮最新一次 fresh 全量 `139` case 报告输出到：
 
-- [smoke_matrix_report.json](./build/smoke_runs_fresh_138/smoke_matrix_report.json)
-- [smoke_matrix_report.txt](./build/smoke_runs_fresh_138/smoke_matrix_report.txt)
+- [smoke_matrix_report.json](./build/smoke_runs_fresh_139/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_fresh_139/smoke_matrix_report.txt)
 
 `run_smoke_matrix.ps1` / `run_smoke_matrix.bat` 现在也支持这些可选参数，方便长矩阵分段或恢复执行：
 
@@ -122,6 +122,7 @@
 - `memory_search_apply_budget`
 - `memory_search_apply_distinct`
 - `memory_search_apply_min_score`
+- `memory_sync_file_threaded`
 - `memory_ingest_turn_response`
 - `memory_ingest_turn_response_stable`
 - `memory_conversation_filters`
@@ -135,6 +136,57 @@
 - `memory_trim_conversation_budget`
 - `memory_search_skip_expired`
 - `memory_list_skip_expired`
+
+本轮还额外补了两组更宽的 `memory` 基线回归，用于覆盖 threaded file-sync / watcher worker / async bridge 以及 conversation/search/apply 全链路：
+
+- `memory_ingest_workspace`
+- `memory_ingest_workspace_ignore_patterns`
+- `memory_workspace_gitignore`
+- `memory_workspace_nested_gitignore`
+- `memory_sync_file`
+- `memory_sync_file_threaded`
+- `memory_sync_files`
+- `memory_sync_file_events`
+- `memory_file_event_queue`
+- `memory_watcher_compact_pending`
+- `memory_watcher_bridge`
+- `memory_watcher_pump`
+- `memory_watcher_worker_state`
+- `memory_watcher_worker`
+- `memory_watcher_worker_run_ready`
+- `memory_watcher_worker_run_loop`
+- `memory_sync_workspace`
+- `memory_change_set`
+- `memory_workspace_incremental`
+- `memory_chat_bridge`
+- `memory_list_filters`
+- `memory_exact_source_uri`
+- `memory_remove_by_source_uri`
+- `memory_remove_by_conversation`
+- `memory_metadata_filters`
+- `memory_builtin_e5`
+- `memory_search_apply_turn`
+- `memory_search_apply_from_turn`
+- `memory_search_apply_budget`
+- `memory_search_apply_distinct`
+- `memory_search_apply_min_score`
+- `memory_ingest_turn_response`
+- `memory_ingest_turn_response_stable`
+- `memory_conversation_filters`
+- `memory_remove_expired`
+- `memory_priority_search`
+- `memory_recency_search`
+- `memory_list_recency_sort`
+- `memory_trim_conversation`
+- `memory_trim_conversation_priority`
+- `memory_trim_conversation_budget`
+- `memory_search_skip_expired`
+- `memory_list_skip_expired`
+- `memory_scheme_mode`
+- `memory_scheme_mode_custom`
+- `memory_examples_build`
+- `memory_ingest_directory`
+- `memory_workspace_defaults`
 
 本轮新增 `turn/response -> memory ingest` 和 chunking 修正后，已额外完成一轮 `memory_*` 子集回归，报告位于：
 
@@ -180,6 +232,21 @@
 
 - [smoke_matrix_report.json](./build/smoke_runs_turn_response_priority_recency_trim_budget_lifecycle/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](./build/smoke_runs_turn_response_priority_recency_trim_budget_lifecycle/smoke_matrix_report.txt)
+
+本轮最新一次 `memory worker/watcher/threaded` 宽回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_memory_worker_watcher_broad/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_memory_worker_watcher_broad/smoke_matrix_report.txt)
+
+本轮最新一次 `memory conversation/search/apply` 宽回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_memory_conversation_search_broad/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_memory_conversation_search_broad/smoke_matrix_report.txt)
+
+本轮最新一次 `memory tail cases` 回归报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_memory_tail_cases/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_memory_tail_cases/smoke_matrix_report.txt)
 
 本轮最新一次 `search/apply + turn-derived bridge` 专项回归报告位于：
 

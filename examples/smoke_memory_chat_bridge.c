@@ -4,6 +4,26 @@
 
 #include "xllm-memory-bridge.h"
 
+static volatile uint32 g_demo_chat_gate_enabled = 0u;
+static volatile uint32 g_demo_chat_gate_open = 0u;
+
+static void demo_chat_gate_set(bool bEnabled, bool bOpen)
+{
+    __xrtAtomicStoreU32(&g_demo_chat_gate_open, bOpen ? 1u : 0u);
+    __xrtAtomicStoreU32(&g_demo_chat_gate_enabled, bEnabled ? 1u : 0u);
+}
+
+static void demo_chat_gate_wait_if_needed(void)
+{
+    if ( __xrtAtomicLoadU32(&g_demo_chat_gate_enabled) == 0u ) {
+        return;
+    }
+
+    while ( __xrtAtomicLoadU32(&g_demo_chat_gate_open) == 0u ) {
+        xrtSleep(1u);
+    }
+}
+
 static char *demo_dupstr(const char *sText)
 {
     size_t iLen;
@@ -161,6 +181,8 @@ static int32 demo_bridge_chat(
         return XRT_NET_ERROR;
     }
 
+    demo_chat_gate_wait_if_needed();
+
     sLastUser = demo_last_user_text(pRequest);
     if ( !sLastUser ) {
         sLastUser = "(none)";
@@ -229,6 +251,7 @@ int main(void)
     xllm_session_options tSessionOptions;
     xllm *pLlm = NULL;
     xllm_session *pSession = NULL;
+    xllm_session *pAsyncSession = NULL;
     xllm_memory_options tMemoryOptions;
     xllm_memory_builtin_embedder_options tEmbedderOptions;
     xllm_memory_ingest_directory_options tIngestOptions;
@@ -239,11 +262,21 @@ int main(void)
     xllm_turn tStatelessTurn;
     xllm_turn tSessionTurn1;
     xllm_turn tSessionTurn2;
+    xllm_turn tAsyncStatelessTurn;
+    xllm_turn tAsyncSessionTurn1;
+    xllm_turn tAsyncSessionTurn2;
     xllm_response *pResponse = NULL;
+    xfuture *pFuture = NULL;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
     const xllm_memory_record_info *pRecord;
     const char *sText;
+    char sAsyncConversationId1[32];
+    char sAsyncConversationId2[32];
+    char sAsyncTurnId1[16];
+    char sAsyncTurnId2[16];
+    int iFoundAsyncTurn1 = 0;
+    int iFoundAsyncTurn2 = 0;
     const char *sRootDir = "build\\smoke_memory_chat_bridge_tmp";
     const char *sCitrusDocPath = "build\\smoke_memory_chat_bridge_tmp\\citrus.txt";
     const char *sBerryDocPath = "build\\smoke_memory_chat_bridge_tmp\\berry.txt";
@@ -265,7 +298,11 @@ int main(void)
     xllm_turn_init(&tStatelessTurn);
     xllm_turn_init(&tSessionTurn1);
     xllm_turn_init(&tSessionTurn2);
+    xllm_turn_init(&tAsyncStatelessTurn);
+    xllm_turn_init(&tAsyncSessionTurn1);
+    xllm_turn_init(&tAsyncSessionTurn2);
     xllm_error_init(&tError);
+    demo_chat_gate_set(false, false);
 
     if ( !xrtDirCreateAll((str)sRootDir) ) {
         fprintf(stderr, "failed to create temp root directory\n");
@@ -474,21 +511,215 @@ int main(void)
          require_true((int)xvoTableGetInt(pRecord->tMetadata, (str)"stable_identity", 0u) == 1, "bridge stable_identity metadata mismatch") != 0 ) {
         goto cleanup;
     }
+    xllm_memory_record_list_result_reset(&tListResult);
+    memset(&tListResult, 0, sizeof(tListResult));
+
+    tSessionOptions.sProfileId = "mock-memory-bridge";
+    if ( xllm_session_create(pRuntime, &tSessionOptions, &pAsyncSession) != XRT_NET_OK || !pAsyncSession ) {
+        fprintf(stderr, "async session create failed\n");
+        goto cleanup;
+    }
+
+    if ( xllm_turn_add_user_text(&tAsyncStatelessTurn, "Need citrus bridge context before async stateless chat.") != XRT_NET_OK ) {
+        fprintf(stderr, "failed to build async stateless turn\n");
+        goto cleanup;
+    }
+
+    xllm_memory_chat_bridge_options_init(&tBridgeOptions);
+    tBridgeOptions.tSearch.tSearchOptions.eScope = XLLM_MEMORY_SCOPE_KNOWLEDGE;
+    tBridgeOptions.tSearch.tSearchOptions.uMaxHits = 1u;
+    tBridgeOptions.tSearch.tContextOptions.sLabel = "Async bridge context:";
+    tBridgeOptions.tSearch.tContextOptions.uMaxHits = 1u;
+    pFuture = xllm_memory_bridge_send_async_thread(
+        pMemory,
+        pLlm,
+        &tAsyncStatelessTurn,
+        NULL,
+        &tBridgeOptions
+    );
+    if ( !pFuture ) {
+        fprintf(stderr, "memory bridge async send future create failed\n");
+        goto cleanup;
+    }
+    pResponse = (xllm_response *)xFutureWaitValue(pFuture);
+    if ( xFutureStatus(pFuture) != XRT_NET_OK || !pResponse ) {
+        fprintf(stderr, "memory bridge async send failed: %d\n", (int)xFutureStatus(pFuture));
+        goto cleanup;
+    }
+    sText = xllm_response_get_text(pResponse);
+    if ( require_true(sText != NULL, "async stateless bridge response text missing") != 0 ||
+         require_true(strstr(sText, "context=yes") != NULL, "async stateless bridge should inject retrieved context") != 0 ||
+         require_true(strstr(sText, "users=1") != NULL, "async stateless bridge should preserve the single current user turn") != 0 ||
+         require_true(tAsyncStatelessTurn.iContextBlockCount == 0u, "async stateless source turn should not be mutated") != 0 ) {
+        goto cleanup;
+    }
+    xFutureRelease(pFuture);
+    pFuture = NULL;
+    xllm_response_free(pResponse);
+    pResponse = NULL;
+
+    if ( xllm_turn_add_user_text(&tAsyncSessionTurn1, "Need citrus bridge context before async session chat.") != XRT_NET_OK ) {
+        fprintf(stderr, "failed to build first async session turn\n");
+        goto cleanup;
+    }
+
+    strcpy(sAsyncConversationId1, "bridge-async-conv");
+    strcpy(sAsyncTurnId1, "turn-001");
+    xllm_memory_chat_bridge_options_init(&tBridgeOptions);
+    tBridgeOptions.tSearch.tSearchOptions.eScope = XLLM_MEMORY_SCOPE_KNOWLEDGE;
+    tBridgeOptions.tSearch.tSearchOptions.uMaxHits = 1u;
+    tBridgeOptions.tSearch.tContextOptions.sLabel = "Async session bridge context:";
+    tBridgeOptions.tSearch.tContextOptions.uMaxHits = 1u;
+    tBridgeOptions.bIngestAfterChat = true;
+    tBridgeOptions.tIngest.sConversationId = sAsyncConversationId1;
+    tBridgeOptions.tIngest.sTurnId = sAsyncTurnId1;
+    tBridgeOptions.tIngest.bUseStableIdentity = true;
+    demo_chat_gate_set(true, false);
+    pFuture = xllm_memory_bridge_session_chat_async_thread(
+        pMemory,
+        pAsyncSession,
+        &tAsyncSessionTurn1,
+        NULL,
+        &tBridgeOptions
+    );
+    if ( !pFuture ) {
+        fprintf(stderr, "memory bridge async session first future create failed\n");
+        goto cleanup;
+    }
+    strcpy(sAsyncConversationId1, "mutated-conv-1");
+    strcpy(sAsyncTurnId1, "mut-turn-1");
+    demo_chat_gate_set(true, true);
+    pResponse = (xllm_response *)xFutureWaitValue(pFuture);
+    if ( xFutureStatus(pFuture) != XRT_NET_OK || !pResponse ) {
+        fprintf(stderr, "memory bridge async session first chat failed: %d\n", (int)xFutureStatus(pFuture));
+        goto cleanup;
+    }
+    sText = xllm_response_get_text(pResponse);
+    if ( require_true(sText != NULL, "first async session bridge response text missing") != 0 ||
+         require_true(strstr(sText, "context=yes") != NULL, "first async session bridge should inject retrieved context") != 0 ||
+         require_true(strstr(sText, "users=1") != NULL, "first async session bridge user count mismatch") != 0 ||
+         require_true(tAsyncSessionTurn1.iContextBlockCount == 0u, "first async session source turn should not be mutated") != 0 ) {
+        goto cleanup;
+    }
+    xFutureRelease(pFuture);
+    pFuture = NULL;
+    xllm_response_free(pResponse);
+    pResponse = NULL;
+    demo_chat_gate_set(false, false);
+
+    if ( xllm_turn_add_user_text(&tAsyncSessionTurn2, "Second async follow-up after memory bridge with citrus context.") != XRT_NET_OK ) {
+        fprintf(stderr, "failed to build second async session turn\n");
+        goto cleanup;
+    }
+
+    strcpy(sAsyncConversationId2, "bridge-async-conv");
+    strcpy(sAsyncTurnId2, "turn-002");
+    xllm_memory_chat_bridge_options_init(&tBridgeOptions);
+    tBridgeOptions.tSearch.tSearchOptions.eScope = XLLM_MEMORY_SCOPE_KNOWLEDGE;
+    tBridgeOptions.tSearch.tSearchOptions.uMaxHits = 1u;
+    tBridgeOptions.tSearch.tContextOptions.sLabel = "Async session bridge context:";
+    tBridgeOptions.tSearch.tContextOptions.uMaxHits = 1u;
+    tBridgeOptions.bIngestAfterChat = true;
+    tBridgeOptions.tIngest.sConversationId = sAsyncConversationId2;
+    tBridgeOptions.tIngest.sTurnId = sAsyncTurnId2;
+    tBridgeOptions.tIngest.bUseStableIdentity = true;
+    demo_chat_gate_set(true, false);
+    pFuture = xllm_memory_bridge_session_chat_async_thread(
+        pMemory,
+        pAsyncSession,
+        &tAsyncSessionTurn2,
+        NULL,
+        &tBridgeOptions
+    );
+    if ( !pFuture ) {
+        fprintf(stderr, "memory bridge async session second future create failed\n");
+        goto cleanup;
+    }
+    strcpy(sAsyncConversationId2, "mutated-conv-2");
+    strcpy(sAsyncTurnId2, "mut-turn-2");
+    demo_chat_gate_set(true, true);
+    pResponse = (xllm_response *)xFutureWaitValue(pFuture);
+    if ( xFutureStatus(pFuture) != XRT_NET_OK || !pResponse ) {
+        fprintf(stderr, "memory bridge async session second chat failed: %d\n", (int)xFutureStatus(pFuture));
+        goto cleanup;
+    }
+    sText = xllm_response_get_text(pResponse);
+    if ( require_true(sText != NULL, "second async session bridge response text missing") != 0 ||
+         require_true(strstr(sText, "context=yes") != NULL, "second async session bridge should inject retrieved context") != 0 ||
+         require_true(strstr(sText, "users=2") != NULL, "second async session bridge should preserve session history") != 0 ||
+         require_true(tAsyncSessionTurn2.iContextBlockCount == 0u, "second async session source turn should not be mutated") != 0 ) {
+        goto cleanup;
+    }
+    xFutureRelease(pFuture);
+    pFuture = NULL;
+    xllm_response_free(pResponse);
+    pResponse = NULL;
+    demo_chat_gate_set(false, false);
+
+    xllm_memory_list_options_init(&tListOptions);
+    tListOptions.eScope = XLLM_MEMORY_SCOPE_MEMORY;
+    tListOptions.sConversationId = "bridge-async-conv";
+    tListOptions.uMaxItems = 8u;
+    iStatus = xllm_memory_list_records(pMemory, &tListOptions, &tListResult, &tError);
+    if ( iStatus != XRT_NET_OK ) {
+        fprintf(stderr, "memory list async records failed: %s\n", tError.sMessage ? tError.sMessage : "(null)");
+        goto cleanup;
+    }
+    if ( require_true(tListResult.iRecordCount == 2u, "expected two ingested async conversation memory records") != 0 ) {
+        goto cleanup;
+    }
+    for ( iStatus = 0; (size_t)iStatus < tListResult.iRecordCount; ++iStatus ) {
+        const xllm_memory_record_info *pAsyncRecord = &tListResult.pRecords[iStatus];
+        const char *sConversationId = NULL;
+        const char *sTurnId = NULL;
+
+        if ( require_true(pAsyncRecord->tMetadata && xvoType(pAsyncRecord->tMetadata) == XVO_DT_TABLE, "async bridge metadata missing") != 0 ) {
+            goto cleanup;
+        }
+
+        sConversationId = (const char *)xvoTableGetText(pAsyncRecord->tMetadata, (str)"conversation_id", 0u);
+        sTurnId = (const char *)xvoTableGetText(pAsyncRecord->tMetadata, (str)"turn_id", 0u);
+        if ( require_true(sConversationId && strcmp(sConversationId, "bridge-async-conv") == 0, "async bridge conversation_id metadata mismatch") != 0 ||
+             require_true((int)xvoTableGetInt(pAsyncRecord->tMetadata, (str)"stable_identity", 0u) == 1, "async bridge stable_identity metadata mismatch") != 0 ) {
+            goto cleanup;
+        }
+
+        if ( sTurnId && strcmp(sTurnId, "turn-001") == 0 ) {
+            iFoundAsyncTurn1 = 1;
+        } else if ( sTurnId && strcmp(sTurnId, "turn-002") == 0 ) {
+            iFoundAsyncTurn2 = 1;
+        }
+    }
+    if ( require_true(iFoundAsyncTurn1, "async bridge should preserve original first turn_id after caller mutation") != 0 ||
+         require_true(iFoundAsyncTurn2, "async bridge should preserve original second turn_id after caller mutation") != 0 ) {
+        goto cleanup;
+    }
 
     printf("smoke_memory_chat_bridge ok\n");
     iRc = 0;
 
 cleanup:
+    demo_chat_gate_set(false, true);
     xllm_memory_record_list_result_reset(&tListResult);
+    if ( pFuture ) {
+        (void)xFutureWait(pFuture);
+        xFutureRelease(pFuture);
+    }
     if ( pResponse ) {
         xllm_response_free(pResponse);
     }
+    xllm_turn_reset(&tAsyncSessionTurn2);
+    xllm_turn_reset(&tAsyncSessionTurn1);
+    xllm_turn_reset(&tAsyncStatelessTurn);
     xllm_turn_reset(&tSessionTurn2);
     xllm_turn_reset(&tSessionTurn1);
     xllm_turn_reset(&tStatelessTurn);
     xllm_memory_ingest_directory_result_reset(&tIngestResult);
     if ( pMemory ) {
         xllm_memory_destroy(pMemory);
+    }
+    if ( pAsyncSession ) {
+        xllm_session_destroy(pAsyncSession);
     }
     if ( pSession ) {
         xllm_session_destroy(pSession);
