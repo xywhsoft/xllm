@@ -207,6 +207,7 @@ static int xllm__memory_ingest_turn_response_options_clone(
 
     memset(pOut, 0, sizeof(*pOut));
     pOut->eScope = pIn->eScope;
+    pOut->eExtractionPolicy = pIn->eExtractionPolicy;
     pOut->bReplaceExisting = pIn->bReplaceExisting;
     pOut->bUseStableIdentity = pIn->bUseStableIdentity;
     pOut->iPriority = pIn->iPriority;

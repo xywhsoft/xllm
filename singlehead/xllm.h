@@ -1817,6 +1817,11 @@ static int xllm__turn_clone(xllm_turn *pOut, const xllm_turn *pIn)
 
     return XRT_NET_OK;
 }
+
+XLLM_API int xllm_turn_clone(xllm_turn *pOut, const xllm_turn *pIn)
+{
+    return xllm__turn_clone(pOut, pIn);
+}
 #endif
 
 static void xllm__tool_exec_result_release(xllm_tool_exec_result *pResult)

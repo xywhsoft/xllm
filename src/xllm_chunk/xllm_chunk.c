@@ -129,6 +129,8 @@ static int xllm__chunk_text(
         memcpy(tChunk.sText, sText + iStart, iLen);
         tChunk.sText[iLen] = '\0';
         tChunk.uChunkIndex = uChunkIndex++;
+        tChunk.iStartByte = iStart;
+        tChunk.iEndByte = iEnd;
 
         if ( xllm__append_buffer(
                 (void **)ppChunks,

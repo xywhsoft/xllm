@@ -1,0 +1,140 @@
+name: Windows Smoke
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  smoke-core-adapters:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 GCC
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Add GCC to PATH
+        shell: pwsh
+        run: |
+          "C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Show GCC Version
+        shell: pwsh
+        run: gcc --version
+
+      - name: Verify Release Version Metadata
+        shell: pwsh
+        run: cmd /c build.bat verify-version
+
+      - name: Compile Core Entry Points
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          gcc -c xllm.c -std=c11 -Wall -Wextra -I. -Ilib -Ilib\sqlite -Ilib\onnxruntime -o build\ci_verify_xllm.o
+          gcc -c xllm-session.c -std=c11 -Wall -Wextra -I. -Ilib -Ilib\sqlite -Ilib\onnxruntime -o build\ci_verify_xllm_session.o
+
+      - name: Run Core and Adapter Smoke Subset
+        shell: pwsh
+        run: >
+          cmd /c build.bat smoke
+          -OutputDir "build\smoke_runs_ci_core_adapters"
+          -Filter "public_error_ex,auto_tool_loop,session_summary,session_state_options,openai_basic,openai_stream_retry,anthropic_basic,anthropic_stream_tool_loop,ollama_basic,ollama_stream_tool_loop"
+
+      - name: Upload Core and Adapter Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-runs-ci-core-adapters
+          path: build\smoke_runs_ci_core_adapters
+
+  smoke-memory:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 GCC
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Add GCC to PATH
+        shell: pwsh
+        run: |
+          "C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Show GCC Version
+        shell: pwsh
+        run: gcc --version
+
+      - name: Compile Memory Entry Point
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          gcc -c xllm-memory.c -std=c11 -Wall -Wextra -I. -Ilib -Ilib\sqlite -Ilib\onnxruntime -o build\ci_verify_xllm_memory.o
+
+      - name: Build sqlite-vec DLL
+        shell: pwsh
+        run: cmd /c lib\sqlite-vec\build.bat
+
+      - name: Run Memory Smoke Subset
+        shell: pwsh
+        run: >
+          cmd /c build.bat smoke
+          -OutputDir "build\smoke_runs_ci_memory"
+          -Filter "memory_ingest_workspace,memory_sync_file_threaded,memory_sync_workspace,memory_workspace_incremental,sqlite_vec_probe,memory_builtin_e5,memory_search_apply_turn,memory_search_apply_from_turn,memory_chat_bridge,memory_search_apply_budget,memory_search_apply_distinct,memory_search_apply_min_score,memory_ingest_turn_response,memory_ingest_turn_response_stable,memory_conversation_filters,memory_remove_by_conversation,memory_remove_expired,memory_priority_search,memory_recency_search,memory_list_recency_sort,memory_trim_conversation,memory_trim_conversation_priority,memory_trim_conversation_budget,memory_search_skip_expired,memory_list_skip_expired,memory_scheme_mode,memory_scheme_mode_custom"
+
+      - name: Upload Memory Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-runs-ci-memory
+          path: build\smoke_runs_ci_memory
+
+  release-bundle:
+    if: github.event_name == 'workflow_dispatch'
+    needs:
+      - smoke-core-adapters
+      - smoke-memory
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSYS2 GCC
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Add GCC to PATH
+        shell: pwsh
+        run: |
+          "C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run Release Gate
+        shell: pwsh
+        run: >
+          cmd /c build.bat release-gate
+          -OutputDir "build\release_bundle_ci"
+
+      - name: Upload Release Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: xllm-release-bundle
+          path: build\release_bundle_ci

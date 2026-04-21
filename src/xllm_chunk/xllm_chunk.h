@@ -4,6 +4,8 @@
 typedef struct {
     char *sText;
     uint32 uChunkIndex;
+    size_t iStartByte;
+    size_t iEndByte;
 } xllm__chunk_entry;
 
 static int xllm__chunk_text(

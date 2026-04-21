@@ -507,6 +507,8 @@ int main(void)
     }
     pRecord = &tListResult.pRecords[0];
     if ( require_true(pRecord->tMetadata && xvoType(pRecord->tMetadata) == XVO_DT_TABLE, "bridge metadata missing") != 0 ||
+         require_true(strcmp((const char *)xvoTableGetText(pRecord->tMetadata, (str)"memory_type", 0u), "conversation.turn_response.v1") == 0, "bridge memory_type metadata mismatch") != 0 ||
+         require_true(strcmp((const char *)xvoTableGetText(pRecord->tMetadata, (str)"extraction_policy", 0u), "turn_response") == 0, "bridge extraction_policy metadata mismatch") != 0 ||
          require_true(strcmp((const char *)xvoTableGetText(pRecord->tMetadata, (str)"conversation_id", 0u), "bridge-conv") == 0, "bridge conversation_id metadata mismatch") != 0 ||
          require_true((int)xvoTableGetInt(pRecord->tMetadata, (str)"stable_identity", 0u) == 1, "bridge stable_identity metadata mismatch") != 0 ) {
         goto cleanup;

@@ -32,10 +32,32 @@
 - [smoke_matrix_report.json](./build/smoke_runs/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](./build/smoke_runs/smoke_matrix_report.txt)
 
-本轮最新一次 fresh 全量 `139` case 报告输出到：
+本轮最新一次 fresh 全量 `140` case 报告输出到：
 
-- [smoke_matrix_report.json](./build/smoke_runs_fresh_139/smoke_matrix_report.json)
-- [smoke_matrix_report.txt](./build/smoke_runs_fresh_139/smoke_matrix_report.txt)
+- [smoke_matrix_report.json](./build/smoke_runs_fresh_140/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_fresh_140/smoke_matrix_report.txt)
+
+当前也提供本地 Windows 发布打包入口：
+
+- [run_release_gate.ps1](./run_release_gate.ps1)
+- [run_release_gate.bat](./run_release_gate.bat)
+- [build_release_bundle.ps1](./build_release_bundle.ps1)
+- [build_release_bundle.bat](./build_release_bundle.bat)
+- 默认输出目录：`build/release_bundle/xllm-windows`
+- `run_release_gate.ps1` 会串起版本校验、bundle 构建、bundle 编译自检、两层 checksum 校验、metadata 校验、release artifact 校验和 zip 解压后自检
+- `run_release_gate.ps1` 会在输出根目录生成 `release_gate_report.json` / `release_gate_report.txt`，记录每个 gate 步骤状态和耗时
+- 使用 `-RunSmoke` 时，gate report 也会记录 smoke matrix 的 JSON/TXT 报告路径
+- 可选 `-VerifyCompile`，用于直接从 bundle 内重编 `xllm.c` / `xllm-session.c` / `xllm-memory.c`
+- 默认会自动打包最新本地 `smoke_runs_fresh_*` 和 `smoke_runs_memory_builtin_e5*` 报告，也可通过参数覆盖
+- bundle 内也会附带 `verify_release_bundle.ps1` / `verify_release_bundle.bat`，便于解压后再次自检
+- bundle 根目录还会生成 `BUNDLE_README.txt`，说明快速验证入口和当前附带的报告快照
+- release 输出根目录还会生成 `SHA256SUMS.txt`，覆盖 zip、manifest、release metadata、verify 脚本和 single-head 头文件
+- bundle 根目录还会生成 `BUNDLE_SHA256SUMS.txt`，并附带 `verify_release_checksums.ps1` / `.bat` 供输出根目录和 bundle 目录分别验真
+- 当前 release 版本由 [VERSION](./VERSION) 管理，发布说明位于 [RELEASE_NOTES.md](./RELEASE_NOTES.md)，bundle 会生成 `release_metadata.json`
+- [verify_release_version.ps1](./verify_release_version.ps1) 会校验 `VERSION`、`xllm.h` 版本宏、`xllm_version()` 和 `RELEASE_NOTES.md` 标题保持一致
+- [verify_release_metadata.ps1](./verify_release_metadata.ps1) 会校验 `release_metadata.json` 中声明的 bundle、zip、报告、checksum 和验证脚本路径均存在
+- checksum 和 metadata 校验会拒绝绝对路径以及通过 `..` 逃逸出 release artifact 根目录的路径
+- [verify_release_artifact.ps1](./verify_release_artifact.ps1) 会对已有 release 输出目录或解压后的 `xllm-windows` bundle 执行 checksum、metadata 和可选 bundle 编译校验，不重新打包
 
 `run_smoke_matrix.ps1` / `run_smoke_matrix.bat` 现在也支持这些可选参数，方便长矩阵分段或恢复执行：
 
@@ -99,9 +121,13 @@
  - `xllm_memory_bridge_send_ex`
  - `xllm_memory_bridge_session_chat_ex`
  - `xllm_memory_chat_bridge_options` 支持一条调用里串起 pre-search context 注入、同步 chat，以及可选 post-chat `ingest_turn_response`
+ - `xllm_memory_chat_bridge_options` 默认只开启 search-before-chat，不默认 post-chat 写入长期 memory
  - bridge helper 内部会 clone `turn` 再增强，避免污染宿主传入的原始 `turn_request`
 - 对话记忆宿主侧 ingest helper：
 - `xllm_memory_ingest_turn_response`
+- 支持 `xllm_memory_extraction_policy`；显式 `XLLM_MEMORY_EXTRACTION_POLICY_NONE` 会跳过长期写入
+- `turn_response` record 会写入 `memory_type=conversation.turn_response.v1` 和 `extraction_policy=turn_response` metadata，并保留 `conversation_kind=turn_response` 兼容字段
+- 支持 `xllm_memory_remove_by_metadata`，可按 metadata key/value 或 key-only 批量清理 typed memory
 - 支持 `conversation_id` / `turn_id` / `stable identity`，用于幂等更新同一回合对话记忆
 - 支持 `priority` / `expires_at_unix` metadata
 - 支持 `xllm_memory_remove_expired` 清理已过期 conversation memory
@@ -113,12 +139,20 @@
 - 支持 `xllm_memory_trim_conversation`，可按 `conversation_id` 保留最近 N 条 conversation memory，并可选叠加总字符数 / 总 chunk 数预算，以及优先保留高优先级记录
 - `xllm_memory_search_options` 新增 `skip expired` 过滤，可在不做物理清理时直接屏蔽过期记忆
 - `xllm_memory_list_options` 新增 `skip expired` 过滤，可让 record/chunk 枚举结果与检索面保持一致
+- 支持 `xllm_memory_get_diagnostics`，可查询 resolved scheme/profile、sqlite schema/profile metadata、vector/embedder 状态和 record/chunk 计数
+- record/chunk list API 暴露 concrete profile metadata，SQLite 持久化 record/chunk 的 memory/chunk/retrieval/embed/index profile 与 profile version
+- chunk list API 暴露 content hash、byte range 和 previous/next chunk id，SQLite 会持久化这些 chunk metadata
+- workspace/file ingest 与 sync 会写入 record content hash；启用 `bSkipUnchanged` 时，即使文件 mtime 变化，只要内容未变也会跳过重建
+- builtin sparse retrieval 会持久化 SQLite postings，并使用 BM25-like exact-token scoring、phrase boost、title/source/path metadata boost
+- builtin E5 embedder 会把 model/repo/runtime/model/tokenizer/prefix/pooling/normalize/token-limit/dimensions 等 asset identity 写入 diagnostics 与 SQLite meta
+- hybrid retrieval 使用 scaled RRF 融合 lexical/vector rank，并在 hit 上暴露 lexical/vector/RRF score、rank 和 concrete retrieval/embed/index profile
 
 对应本地回归用例：
 
 - `memory_search_apply_turn`
 - `memory_search_apply_from_turn`
 - `memory_chat_bridge`
+- `memory_extraction_policy`
 - `memory_search_apply_budget`
 - `memory_search_apply_distinct`
 - `memory_search_apply_min_score`
@@ -127,6 +161,7 @@
 - `memory_ingest_turn_response_stable`
 - `memory_conversation_filters`
 - `memory_remove_by_conversation`
+- `memory_remove_by_metadata`
 - `memory_remove_expired`
 - `memory_priority_search`
 - `memory_recency_search`
@@ -136,6 +171,12 @@
 - `memory_trim_conversation_budget`
 - `memory_search_skip_expired`
 - `memory_list_skip_expired`
+- `memory_diagnostics`
+- `memory_workspace_incremental`
+- `memory_sync_workspace`
+- `memory_builtin_sparse`
+- `memory_builtin_e5`
+- `memory_hybrid_rrf`
 
 本轮还额外补了两组更宽的 `memory` 基线回归，用于覆盖 threaded file-sync / watcher worker / async bridge 以及 conversation/search/apply 全链路：
 
@@ -182,8 +223,10 @@
 - `memory_trim_conversation_budget`
 - `memory_search_skip_expired`
 - `memory_list_skip_expired`
+- `memory_diagnostics`
 - `memory_scheme_mode`
 - `memory_scheme_mode_custom`
+- `sqlite_vec_probe`
 - `memory_examples_build`
 - `memory_ingest_directory`
 - `memory_workspace_defaults`
@@ -247,6 +290,28 @@
 
 - [smoke_matrix_report.json](./build/smoke_runs_memory_tail_cases/smoke_matrix_report.json)
 - [smoke_matrix_report.txt](./build/smoke_runs_memory_tail_cases/smoke_matrix_report.txt)
+
+当前 `memory_builtin_e5` 还额外确认了一个重要边界：仓库内存在 `onnxruntime.dll` 和 `multilingual-e5-small` 模型资产时，即使 `sqlite-vec.dll` 缺失，也会继续跑通 persisted E5 ingest / reload / cosine search 闭环；当 `sqlite-vec` 工件可用时，再自动启用 vec0 候选召回。
+
+当前仓库也已补上 `sqlite-vec` 的本地工件构建链：
+
+- [build.bat](./lib/sqlite-vec/build.bat)
+- [build_smoke_sqlite_vec_probe_example.bat](./build_smoke_sqlite_vec_probe_example.bat)
+- [build_smoke_memory_builtin_e5_example.bat](./build_smoke_memory_builtin_e5_example.bat) 会在缺少 `sqlite-vec.dll` 时自动尝试先构建
+
+本轮还额外确认了 vec0 加速路径使用的是当前 vendored `sqlite-vec` 版本实际接受的列级语法：
+
+- `vec0(embedding float[N] distance_metric=cosine)`
+
+对应本轮最新一次 `memory_builtin_e5` 专项报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_memory_builtin_e5_novec/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_memory_builtin_e5_novec/smoke_matrix_report.txt)
+
+对应本轮最新一次 `sqlite_vec_probe + memory_builtin_e5` 加速专项报告位于：
+
+- [smoke_matrix_report.json](./build/smoke_runs_memory_builtin_e5_vec/smoke_matrix_report.json)
+- [smoke_matrix_report.txt](./build/smoke_runs_memory_builtin_e5_vec/smoke_matrix_report.txt)
 
 本轮最新一次 `search/apply + turn-derived bridge` 专项回归报告位于：
 
@@ -429,7 +494,7 @@
 - 本地 smoke matrix 通过
 - OpenAI 真实联调至少完成一轮基础验证
 - 当前已接受限制已明确记录
-- 新一轮设计以 [MEMORY_DESIGN.md](./MEMORY_DESIGN.md) 为主线重新展开
+- 新一轮设计以 [MEMORY_DESIGN_V3.md](./MEMORY_DESIGN_V3.md) 为主线重新展开，[MEMORY_DESIGN.md](./MEMORY_DESIGN.md) 保留为 v2 背景
 
 ## 9. Unsupported Capability Baselines
 

@@ -66,6 +66,12 @@ typedef enum {
 } xllm_memory_scope;
 
 typedef enum {
+    XLLM_MEMORY_EXTRACTION_POLICY_DEFAULT = 0,
+    XLLM_MEMORY_EXTRACTION_POLICY_NONE,
+    XLLM_MEMORY_EXTRACTION_POLICY_TURN_RESPONSE
+} xllm_memory_extraction_policy;
+
+typedef enum {
     XLLM_MEMORY_EMBED_QUERY = 1,
     XLLM_MEMORY_EMBED_DOCUMENT
 } xllm_memory_embed_task;
@@ -169,6 +175,7 @@ typedef struct {
 
 typedef struct {
     xllm_memory_scope eScope;
+    xllm_memory_extraction_policy eExtractionPolicy;
     const xllm_turn *pTurn;
     const xllm_response *pResponse;
     const char *sConversationId;
@@ -197,6 +204,13 @@ typedef struct {
     int64 iNowUnix;
     xvalue tVendorExtra;
 } xllm_memory_remove_expired_options;
+
+typedef struct {
+    xllm_memory_scope eScope;
+    const char *sMetadataKey;
+    const char *sMetadataValue;
+    xvalue tVendorExtra;
+} xllm_memory_remove_by_metadata_options;
 
 typedef struct {
     xllm_memory_scope eScope;
@@ -427,7 +441,15 @@ typedef struct {
     const char *sSourceUri;
     const char *sText;
     double fScore;
+    double fLexicalScore;
+    double fVectorScore;
+    double fRrfScore;
     uint32 uChunkIndex;
+    uint32 uLexicalRank;
+    uint32 uVectorRank;
+    const char *sRetrievalProfileId;
+    const char *sEmbedProfileId;
+    const char *sIndexProfileId;
     xvalue tMetadata;
     xvalue tVendorExtra;
 } xllm_memory_hit;
@@ -437,8 +459,13 @@ typedef struct {
     const char *sRecordId;
     const char *sTitle;
     const char *sSourceUri;
+    const char *sMemoryProfileId;
+    const char *sRetrievalProfileId;
+    const char *sEmbedProfileId;
+    const char *sIndexProfileId;
     size_t iTextLength;
     uint32 uChunkCount;
+    uint32 uProfileVersion;
     xvalue tMetadata;
     xvalue tVendorExtra;
 } xllm_memory_record_info;
@@ -450,9 +477,20 @@ typedef struct {
     const char *sTitle;
     const char *sSourceUri;
     const char *sText;
+    const char *sMemoryProfileId;
+    const char *sChunkProfileId;
+    const char *sRetrievalProfileId;
+    const char *sEmbedProfileId;
+    const char *sIndexProfileId;
+    const char *sPreviousChunkId;
+    const char *sNextChunkId;
     size_t iTextLength;
+    size_t iStartByte;
+    size_t iEndByte;
+    uint64 uContentHash;
     uint32 uChunkIndex;
     uint32 uEmbeddingDim;
+    uint32 uProfileVersion;
     xvalue tMetadata;
     xvalue tVendorExtra;
 } xllm_memory_chunk_info;
@@ -609,6 +647,50 @@ typedef struct {
     xvalue tVendorExtra;
 } xllm_memory_chunk_list_result;
 
+typedef struct {
+    xllm_memory_scheme eScheme;
+    const char *sMemoryProfileId;
+    const char *sEmbedProfileId;
+    const char *sNamespace;
+    const char *sSqlitePath;
+    const char *sSqliteVectorExtensionPath;
+    xllm_memory_builtin_embedder_kind eBuiltinEmbedderKind;
+    const char *sEmbedderKind;
+    const char *sEmbedModelId;
+    const char *sEmbedRepoId;
+    const char *sEmbedRuntimeDllPath;
+    const char *sEmbedModelPath;
+    const char *sEmbedTokenizerPath;
+    const char *sEmbedQueryPrefix;
+    const char *sEmbedDocumentPrefix;
+    const char *sEmbedPoolingMode;
+    bool bSqliteOpen;
+    bool bSqliteVectorExtensionRequested;
+    bool bSqliteVectorExtensionLoaded;
+    bool bVectorTableReady;
+    bool bHybridSearchEnabled;
+    bool bEmbedderConfigured;
+    bool bOwnsEmbedderCtx;
+    bool bEmbedNormalize;
+    bool bStorageProfileMatch;
+    uint32 uVectorDim;
+    uint32 uEmbedDimensions;
+    uint32 uEmbedMaxInputTokens;
+    uint32 uSqliteSchemaVersion;
+    uint32 uDefaultChunkChars;
+    uint32 uDefaultChunkOverlapChars;
+    uint32 uDefaultMaxHits;
+    double fLexicalWeight;
+    double fVectorWeight;
+    const char *sStoredMemoryProfileId;
+    size_t iRecordCount;
+    size_t iMemoryRecordCount;
+    size_t iKnowledgeRecordCount;
+    size_t iChunkCount;
+    size_t iMemoryChunkCount;
+    size_t iKnowledgeChunkCount;
+} xllm_memory_diagnostics;
+
 XLLM_API void xllm_memory_embedder_init(xllm_memory_embedder *pEmbedder);
 XLLM_API void xllm_memory_embedder_reset(xllm_memory_embedder *pEmbedder);
 XLLM_API void xllm_memory_builtin_embedder_options_init(xllm_memory_builtin_embedder_options *pOptions);
@@ -628,6 +710,7 @@ XLLM_API void xllm_memory_options_init(xllm_memory_options *pOptions);
 XLLM_API void xllm_memory_ingest_options_init(xllm_memory_ingest_options *pOptions);
 XLLM_API void xllm_memory_ingest_turn_response_options_init(xllm_memory_ingest_turn_response_options *pOptions);
 XLLM_API void xllm_memory_remove_expired_options_init(xllm_memory_remove_expired_options *pOptions);
+XLLM_API void xllm_memory_remove_by_metadata_options_init(xllm_memory_remove_by_metadata_options *pOptions);
 XLLM_API void xllm_memory_trim_conversation_options_init(xllm_memory_trim_conversation_options *pOptions);
 XLLM_API void xllm_memory_ingest_file_options_init(xllm_memory_ingest_file_options *pOptions);
 XLLM_API void xllm_memory_ingest_directory_options_init(xllm_memory_ingest_directory_options *pOptions);
@@ -1083,6 +1166,13 @@ XLLM_API int xllm_memory_remove_by_conversation(
     xllm_error *pError
 );
 
+XLLM_API int xllm_memory_remove_by_metadata(
+    xllm_memory *pMemory,
+    const xllm_memory_remove_by_metadata_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+);
+
 XLLM_API int xllm_memory_trim_conversation(
     xllm_memory *pMemory,
     const xllm_memory_trim_conversation_options *pOptions,
@@ -1178,6 +1268,13 @@ XLLM_API size_t xllm_memory_chunk_count(const xllm_memory *pMemory, xllm_memory_
 XLLM_API void xllm_memory_search_result_reset(xllm_memory_search_result *pResult);
 XLLM_API void xllm_memory_record_list_result_reset(xllm_memory_record_list_result *pResult);
 XLLM_API void xllm_memory_chunk_list_result_reset(xllm_memory_chunk_list_result *pResult);
+XLLM_API void xllm_memory_diagnostics_init(xllm_memory_diagnostics *pDiagnostics);
+
+XLLM_API int xllm_memory_get_diagnostics(
+    const xllm_memory *pMemory,
+    xllm_memory_diagnostics *pDiagnostics,
+    xllm_error *pError
+);
 
 #ifdef __cplusplus
 }

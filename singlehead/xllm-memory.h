@@ -1828,6 +1828,11 @@ static int xllm__turn_clone(xllm_turn *pOut, const xllm_turn *pIn)
 
     return XRT_NET_OK;
 }
+
+XLLM_API int xllm_turn_clone(xllm_turn *pOut, const xllm_turn *pIn)
+{
+    return xllm__turn_clone(pOut, pIn);
+}
 #endif
 
 static void xllm__tool_exec_result_release(xllm_tool_exec_result *pResult)
@@ -27716,6 +27721,12 @@ typedef enum {
 } xllm_memory_scope;
 
 typedef enum {
+    XLLM_MEMORY_EXTRACTION_POLICY_DEFAULT = 0,
+    XLLM_MEMORY_EXTRACTION_POLICY_NONE,
+    XLLM_MEMORY_EXTRACTION_POLICY_TURN_RESPONSE
+} xllm_memory_extraction_policy;
+
+typedef enum {
     XLLM_MEMORY_EMBED_QUERY = 1,
     XLLM_MEMORY_EMBED_DOCUMENT
 } xllm_memory_embed_task;
@@ -27816,6 +27827,55 @@ typedef struct {
     xvalue tMetadata;
     xvalue tVendorExtra;
 } xllm_memory_ingest_options;
+
+typedef struct {
+    xllm_memory_scope eScope;
+    xllm_memory_extraction_policy eExtractionPolicy;
+    const xllm_turn *pTurn;
+    const xllm_response *pResponse;
+    const char *sConversationId;
+    const char *sTurnId;
+    const char *sRecordId;
+    const char *sTitle;
+    const char *sSourceUri;
+    bool bReplaceExisting;
+    bool bUseStableIdentity;
+    int32 iPriority;
+    int64 iExpiresAtUnix;
+    int64 iUpdatedAtUnix;
+    bool bIncludeSystemPrompt;
+    bool bIncludeContextBlocks;
+    bool bIncludeThinking;
+    uint32 uChunkChars;
+    uint32 uChunkOverlapChars;
+    xvalue tMetadata;
+    xvalue tVendorExtra;
+} xllm_memory_ingest_turn_response_options;
+
+typedef struct {
+    xllm_memory_scope eScope;
+    const char *sSourceUriPrefix;
+    const char *sMetadataKey;
+    int64 iNowUnix;
+    xvalue tVendorExtra;
+} xllm_memory_remove_expired_options;
+
+typedef struct {
+    xllm_memory_scope eScope;
+    const char *sMetadataKey;
+    const char *sMetadataValue;
+    xvalue tVendorExtra;
+} xllm_memory_remove_by_metadata_options;
+
+typedef struct {
+    xllm_memory_scope eScope;
+    const char *sConversationId;
+    uint32 uKeepLatestRecords;
+    uint64 uMaxTotalChars;
+    uint32 uMaxTotalChunks;
+    xllm_opt_bool tPreferPriorityDesc;
+    xvalue tVendorExtra;
+} xllm_memory_trim_conversation_options;
 
 typedef struct {
     xllm_memory_scope eScope;
@@ -27957,6 +28017,8 @@ typedef struct {
 typedef struct {
     xllm_memory_scope eScope;
     const char *sQuery;
+    const char *sConversationId;
+    const char *sTurnId;
     const char *sRecordId;
     const char *sSourceUri;
     const char *sRecordIdContains;
@@ -27967,12 +28029,18 @@ typedef struct {
     const char *sMetadataValue;
     uint32 uMaxHits;
     xllm_opt_f64 tMinScore;
+    xllm_opt_f64 tPriorityWeight;
+    xllm_opt_f64 tRecencyWeight;
+    bool bSkipExpired;
+    int64 iNowUnix;
     uint32 uMaxCharsPerHit;
     xvalue tVendorExtra;
 } xllm_memory_search_options;
 
 typedef struct {
     xllm_memory_scope eScope;
+    const char *sConversationId;
+    const char *sTurnId;
     const char *sRecordId;
     const char *sSourceUri;
     const char *sRecordIdContains;
@@ -27984,6 +28052,9 @@ typedef struct {
     const char *sMetadataValue;
     uint32 uOffset;
     uint32 uMaxItems;
+    xllm_opt_bool tSortByUpdatedAtDesc;
+    bool bSkipExpired;
+    int64 iNowUnix;
     uint32 uMaxCharsPerText;
     xvalue tVendorExtra;
 } xllm_memory_list_options;
@@ -27992,11 +28063,30 @@ typedef struct {
     xllm_context_block_kind eKindOverride;
     int32 iPriority;
     bool bPinned;
+    bool bDistinctByRecord;
+    xllm_opt_f64 tMinScore;
     const char *sLabel;
     uint32 uMaxHits;
     uint32 uMaxCharsPerHit;
+    uint32 uMaxTotalChars;
     xvalue tVendorExtra;
 } xllm_memory_context_options;
+
+typedef enum {
+    XLLM_MEMORY_TURN_QUERY_LAST_USER_TEXT = 0,
+    XLLM_MEMORY_TURN_QUERY_ALL_USER_TEXT,
+    XLLM_MEMORY_TURN_QUERY_VISIBLE_TEXT
+} xllm_memory_turn_query_mode;
+
+typedef struct {
+    xllm_memory_search_options tSearchOptions;
+    xllm_memory_context_options tContextOptions;
+    xllm_memory_turn_query_mode eQueryMode;
+    bool bIncludeSystemPrompt;
+    bool bIncludeContextBlocks;
+    uint32 uMaxQueryChars;
+    xvalue tVendorExtra;
+} xllm_memory_turn_search_apply_options;
 
 typedef struct {
     xllm_memory_scope eScope;
@@ -28006,7 +28096,15 @@ typedef struct {
     const char *sSourceUri;
     const char *sText;
     double fScore;
+    double fLexicalScore;
+    double fVectorScore;
+    double fRrfScore;
     uint32 uChunkIndex;
+    uint32 uLexicalRank;
+    uint32 uVectorRank;
+    const char *sRetrievalProfileId;
+    const char *sEmbedProfileId;
+    const char *sIndexProfileId;
     xvalue tMetadata;
     xvalue tVendorExtra;
 } xllm_memory_hit;
@@ -28016,8 +28114,13 @@ typedef struct {
     const char *sRecordId;
     const char *sTitle;
     const char *sSourceUri;
+    const char *sMemoryProfileId;
+    const char *sRetrievalProfileId;
+    const char *sEmbedProfileId;
+    const char *sIndexProfileId;
     size_t iTextLength;
     uint32 uChunkCount;
+    uint32 uProfileVersion;
     xvalue tMetadata;
     xvalue tVendorExtra;
 } xllm_memory_record_info;
@@ -28029,9 +28132,20 @@ typedef struct {
     const char *sTitle;
     const char *sSourceUri;
     const char *sText;
+    const char *sMemoryProfileId;
+    const char *sChunkProfileId;
+    const char *sRetrievalProfileId;
+    const char *sEmbedProfileId;
+    const char *sIndexProfileId;
+    const char *sPreviousChunkId;
+    const char *sNextChunkId;
     size_t iTextLength;
+    size_t iStartByte;
+    size_t iEndByte;
+    uint64 uContentHash;
     uint32 uChunkIndex;
     uint32 uEmbeddingDim;
+    uint32 uProfileVersion;
     xvalue tMetadata;
     xvalue tVendorExtra;
 } xllm_memory_chunk_info;
@@ -28188,6 +28302,50 @@ typedef struct {
     xvalue tVendorExtra;
 } xllm_memory_chunk_list_result;
 
+typedef struct {
+    xllm_memory_scheme eScheme;
+    const char *sMemoryProfileId;
+    const char *sEmbedProfileId;
+    const char *sNamespace;
+    const char *sSqlitePath;
+    const char *sSqliteVectorExtensionPath;
+    xllm_memory_builtin_embedder_kind eBuiltinEmbedderKind;
+    const char *sEmbedderKind;
+    const char *sEmbedModelId;
+    const char *sEmbedRepoId;
+    const char *sEmbedRuntimeDllPath;
+    const char *sEmbedModelPath;
+    const char *sEmbedTokenizerPath;
+    const char *sEmbedQueryPrefix;
+    const char *sEmbedDocumentPrefix;
+    const char *sEmbedPoolingMode;
+    bool bSqliteOpen;
+    bool bSqliteVectorExtensionRequested;
+    bool bSqliteVectorExtensionLoaded;
+    bool bVectorTableReady;
+    bool bHybridSearchEnabled;
+    bool bEmbedderConfigured;
+    bool bOwnsEmbedderCtx;
+    bool bEmbedNormalize;
+    bool bStorageProfileMatch;
+    uint32 uVectorDim;
+    uint32 uEmbedDimensions;
+    uint32 uEmbedMaxInputTokens;
+    uint32 uSqliteSchemaVersion;
+    uint32 uDefaultChunkChars;
+    uint32 uDefaultChunkOverlapChars;
+    uint32 uDefaultMaxHits;
+    double fLexicalWeight;
+    double fVectorWeight;
+    const char *sStoredMemoryProfileId;
+    size_t iRecordCount;
+    size_t iMemoryRecordCount;
+    size_t iKnowledgeRecordCount;
+    size_t iChunkCount;
+    size_t iMemoryChunkCount;
+    size_t iKnowledgeChunkCount;
+} xllm_memory_diagnostics;
+
 XLLM_API void xllm_memory_embedder_init(xllm_memory_embedder *pEmbedder);
 XLLM_API void xllm_memory_embedder_reset(xllm_memory_embedder *pEmbedder);
 XLLM_API void xllm_memory_builtin_embedder_options_init(xllm_memory_builtin_embedder_options *pOptions);
@@ -28205,6 +28363,10 @@ XLLM_API int xllm_memory_make_builtin_embedder(
 
 XLLM_API void xllm_memory_options_init(xllm_memory_options *pOptions);
 XLLM_API void xllm_memory_ingest_options_init(xllm_memory_ingest_options *pOptions);
+XLLM_API void xllm_memory_ingest_turn_response_options_init(xllm_memory_ingest_turn_response_options *pOptions);
+XLLM_API void xllm_memory_remove_expired_options_init(xllm_memory_remove_expired_options *pOptions);
+XLLM_API void xllm_memory_remove_by_metadata_options_init(xllm_memory_remove_by_metadata_options *pOptions);
+XLLM_API void xllm_memory_trim_conversation_options_init(xllm_memory_trim_conversation_options *pOptions);
 XLLM_API void xllm_memory_ingest_file_options_init(xllm_memory_ingest_file_options *pOptions);
 XLLM_API void xllm_memory_ingest_directory_options_init(xllm_memory_ingest_directory_options *pOptions);
 XLLM_API void xllm_memory_ingest_workspace_options_init(xllm_memory_ingest_workspace_options *pOptions);
@@ -28230,6 +28392,7 @@ XLLM_API void xllm_memory_change_set_reset(xllm_memory_change_set *pResult);
 XLLM_API void xllm_memory_search_options_init(xllm_memory_search_options *pOptions);
 XLLM_API void xllm_memory_list_options_init(xllm_memory_list_options *pOptions);
 XLLM_API void xllm_memory_context_options_init(xllm_memory_context_options *pOptions);
+XLLM_API void xllm_memory_turn_search_apply_options_init(xllm_memory_turn_search_apply_options *pOptions);
 
 XLLM_API int xllm_memory_create(
     xllm_runtime *pRuntime,
@@ -28242,6 +28405,12 @@ XLLM_API void xllm_memory_destroy(xllm_memory *pMemory);
 XLLM_API int xllm_memory_ingest_text(
     xllm_memory *pMemory,
     const xllm_memory_ingest_options *pOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_ingest_turn_response(
+    xllm_memory *pMemory,
+    const xllm_memory_ingest_turn_response_options *pOptions,
     xllm_error *pError
 );
 
@@ -28643,6 +28812,36 @@ XLLM_API int xllm_memory_remove_by_source_uri(
     xllm_error *pError
 );
 
+XLLM_API int xllm_memory_remove_by_conversation(
+    xllm_memory *pMemory,
+    xllm_memory_scope eScope,
+    const char *sConversationId,
+    const char *sTurnId,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_remove_by_metadata(
+    xllm_memory *pMemory,
+    const xllm_memory_remove_by_metadata_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_trim_conversation(
+    xllm_memory *pMemory,
+    const xllm_memory_trim_conversation_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_remove_expired(
+    xllm_memory *pMemory,
+    const xllm_memory_remove_expired_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+);
+
 XLLM_API int xllm_memory_search(
     xllm_memory *pMemory,
     const xllm_memory_search_options *pOptions,
@@ -28671,6 +28870,51 @@ XLLM_API int xllm_memory_apply_search_to_request(
     xllm_error *pError
 );
 
+XLLM_API int xllm_memory_apply_search_to_turn(
+    xllm_turn *pTurn,
+    const xllm_memory_search_result *pResult,
+    const xllm_memory_context_options *pOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_search_and_apply_to_request(
+    xllm_memory *pMemory,
+    const xllm_memory_search_options *pSearchOptions,
+    xllm_request *pRequest,
+    const xllm_memory_context_options *pContextOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_search_and_apply_to_turn(
+    xllm_memory *pMemory,
+    const xllm_memory_search_options *pSearchOptions,
+    xllm_turn *pTurn,
+    const xllm_memory_context_options *pContextOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_search_and_apply_from_turn_to_request(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_request *pRequest,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+);
+
+XLLM_API int xllm_memory_search_and_apply_from_turn_to_turn(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_turn *pTurn,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+);
+
+#define xllm_memory_apply_search_to_turn_request xllm_memory_apply_search_to_turn
+#define xllm_memory_search_and_apply_to_turn_request xllm_memory_search_and_apply_to_turn
+#define xllm_memory_search_and_apply_from_turn_request_to_request xllm_memory_search_and_apply_from_turn_to_request
+#define xllm_memory_search_and_apply_from_turn_request_to_turn xllm_memory_search_and_apply_from_turn_to_turn
+#define xllm_memory_search_and_apply_from_turn_request_to_turn_request xllm_memory_search_and_apply_from_turn_to_turn
+
 XLLM_API xllm_memory_scheme xllm_memory_get_scheme(const xllm_memory *pMemory);
 XLLM_API const char *xllm_memory_get_profile_id(const xllm_memory *pMemory);
 XLLM_API size_t xllm_memory_record_count(const xllm_memory *pMemory, xllm_memory_scope eScope);
@@ -28679,6 +28923,13 @@ XLLM_API size_t xllm_memory_chunk_count(const xllm_memory *pMemory, xllm_memory_
 XLLM_API void xllm_memory_search_result_reset(xllm_memory_search_result *pResult);
 XLLM_API void xllm_memory_record_list_result_reset(xllm_memory_record_list_result *pResult);
 XLLM_API void xllm_memory_chunk_list_result_reset(xllm_memory_chunk_list_result *pResult);
+XLLM_API void xllm_memory_diagnostics_init(xllm_memory_diagnostics *pDiagnostics);
+
+XLLM_API int xllm_memory_get_diagnostics(
+    const xllm_memory *pMemory,
+    xllm_memory_diagnostics *pDiagnostics,
+    xllm_error *pError
+);
 
 #ifdef __cplusplus
 }
@@ -28691,6 +28942,7 @@ XLLM_API void xllm_memory_chunk_list_result_reset(xllm_memory_chunk_list_result 
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <time.h>
@@ -28723,6 +28975,8 @@ XLLM_API void xllm_memory_chunk_list_result_reset(xllm_memory_chunk_list_result 
 typedef struct {
     char *sText;
     uint32 uChunkIndex;
+    size_t iStartByte;
+    size_t iEndByte;
 } xllm__chunk_entry;
 
 static int xllm__chunk_text(
@@ -28805,7 +29059,18 @@ static int xllm__memory_make_builtin_embedder(
 typedef struct {
     char *sChunkId;
     char *sText;
+    char *sMemoryProfileId;
+    char *sChunkProfileId;
+    char *sRetrievalProfileId;
+    char *sEmbedProfileId;
+    char *sIndexProfileId;
+    char *sPreviousChunkId;
+    char *sNextChunkId;
+    size_t iStartByte;
+    size_t iEndByte;
+    uint64 uContentHash;
     uint32 uChunkIndex;
+    uint32 uProfileVersion;
     int64 iVectorRowId;
     float *pfEmbedding;
     uint32 uEmbeddingDim;
@@ -28843,6 +29108,11 @@ typedef struct {
     char *sTitle;
     char *sSourceUri;
     char *sText;
+    char *sMemoryProfileId;
+    char *sRetrievalProfileId;
+    char *sEmbedProfileId;
+    char *sIndexProfileId;
+    uint32 uProfileVersion;
     xvalue tMetadata;
     xvalue tVendorExtra;
     xllm__memory_chunk_entry *pChunks;
@@ -28858,6 +29128,7 @@ struct xllm_memory {
     char *sMemoryProfileId;
     char *sSqlitePath;
     char *sSqliteVectorExtensionPath;
+    char *sStoredMemoryProfileId;
     char *sVectorTableName;
     bool bLoadSqliteVectorExtension;
     bool bSqliteVectorExtensionLoaded;
@@ -28868,6 +29139,7 @@ struct xllm_memory {
     xllm_memory_embedder tEmbedder;
     bool bOwnsEmbedderCtx;
     sqlite3 *pSqliteDb;
+    uint32 uSqliteSchemaVersion;
     uint32 uVectorDim;
     uint32 uDefaultChunkChars;
     uint32 uDefaultChunkOverlapChars;
@@ -28937,17 +29209,88 @@ static uint64 xllm__memory_now_ms(void)
 
 static const uint64 XLLM__MEMORY_WORKSPACE_DEFAULT_MAX_FILE_BYTES = 1024u * 1024u;
 static const char *XLLM__MEMORY_WORKSPACE_DEFAULT_SOURCE_URI_PREFIX = "workspace://";
+static const char *XLLM__MEMORY_CONVERSATION_SOURCE_URI_PREFIX = "conversation://";
 static const char *XLLM__MEMORY_METADATA_KEY_PATH = "path";
 static const char *XLLM__MEMORY_METADATA_KEY_RELATIVE_PATH = "relative_path";
 static const char *XLLM__MEMORY_METADATA_KEY_BASENAME = "basename";
 static const char *XLLM__MEMORY_METADATA_KEY_EXTENSION = "extension";
 static const char *XLLM__MEMORY_METADATA_KEY_BYTES = "bytes";
 static const char *XLLM__MEMORY_METADATA_KEY_MTIME_UNIX = "mtime_unix";
+static const char *XLLM__MEMORY_METADATA_KEY_CONTENT_HASH = "content_hash";
+static const char *XLLM__MEMORY_METADATA_KEY_MEMORY_TYPE = "memory_type";
+static const char *XLLM__MEMORY_METADATA_KEY_EXTRACTION_POLICY = "extraction_policy";
+static const char *XLLM__MEMORY_METADATA_KEY_CONVERSATION_KIND = "conversation_kind";
+static const char *XLLM__MEMORY_METADATA_KEY_CONVERSATION_ID = "conversation_id";
+static const char *XLLM__MEMORY_METADATA_KEY_TURN_ID = "turn_id";
+static const char *XLLM__MEMORY_METADATA_KEY_STABLE_IDENTITY = "stable_identity";
+static const char *XLLM__MEMORY_METADATA_KEY_PRIORITY = "priority";
+static const char *XLLM__MEMORY_METADATA_KEY_EXPIRES_AT_UNIX = "expires_at_unix";
+static const char *XLLM__MEMORY_METADATA_KEY_CREATED_AT_UNIX = "created_at_unix";
+static const char *XLLM__MEMORY_METADATA_KEY_UPDATED_AT_UNIX = "updated_at_unix";
+static const char *XLLM__MEMORY_METADATA_KEY_TURN_MESSAGE_COUNT = "turn_message_count";
+static const char *XLLM__MEMORY_METADATA_KEY_TURN_CONTEXT_BLOCK_COUNT = "turn_context_block_count";
+static const char *XLLM__MEMORY_METADATA_KEY_HAS_SYSTEM_PROMPT = "has_system_prompt";
+static const char *XLLM__MEMORY_METADATA_KEY_RESPONSE_OUTPUT_COUNT = "response_output_count";
+static const char *XLLM__MEMORY_METADATA_KEY_RESPONSE_TOOL_CALL_COUNT = "response_tool_call_count";
+static const char *XLLM__MEMORY_METADATA_KEY_RESPONSE_STATUS = "response_status";
+static const char *XLLM__MEMORY_METADATA_KEY_INCLUDE_CONTEXT_BLOCKS = "include_context_blocks";
+static const char *XLLM__MEMORY_METADATA_KEY_INCLUDE_THINKING = "include_thinking";
+static const char *XLLM__MEMORY_EMBED_EXTRA_BUILTIN_KIND = "builtin_embedder_kind";
+static const char *XLLM__MEMORY_EMBED_EXTRA_EMBEDDER_KIND = "embedder_kind";
+static const char *XLLM__MEMORY_EMBED_EXTRA_PROFILE_ID = "embed_profile_id";
+static const char *XLLM__MEMORY_EMBED_EXTRA_MODEL_ID = "embed_model_id";
+static const char *XLLM__MEMORY_EMBED_EXTRA_REPO_ID = "embed_repo_id";
+static const char *XLLM__MEMORY_EMBED_EXTRA_RUNTIME_DLL_PATH = "embed_runtime_dll_path";
+static const char *XLLM__MEMORY_EMBED_EXTRA_MODEL_PATH = "embed_model_path";
+static const char *XLLM__MEMORY_EMBED_EXTRA_TOKENIZER_PATH = "embed_tokenizer_path";
+static const char *XLLM__MEMORY_EMBED_EXTRA_QUERY_PREFIX = "embed_query_prefix";
+static const char *XLLM__MEMORY_EMBED_EXTRA_DOCUMENT_PREFIX = "embed_document_prefix";
+static const char *XLLM__MEMORY_EMBED_EXTRA_POOLING_MODE = "embed_pooling_mode";
+static const char *XLLM__MEMORY_EMBED_EXTRA_NORMALIZE = "embed_normalize";
+static const char *XLLM__MEMORY_EMBED_EXTRA_DIMENSIONS = "embed_dimensions";
+static const char *XLLM__MEMORY_EMBED_EXTRA_MAX_INPUT_TOKENS = "embed_max_input_tokens";
+
+static const char *xllm__memory_extraction_policy_name(xllm_memory_extraction_policy ePolicy)
+{
+    switch ( ePolicy ) {
+        case XLLM_MEMORY_EXTRACTION_POLICY_NONE:
+            return "none";
+        case XLLM_MEMORY_EXTRACTION_POLICY_DEFAULT:
+        case XLLM_MEMORY_EXTRACTION_POLICY_TURN_RESPONSE:
+            return "turn_response";
+        default:
+            return "unknown";
+    }
+}
+
+static xllm_memory_extraction_policy xllm__memory_resolve_extraction_policy(
+    xllm_memory_extraction_policy ePolicy
+)
+{
+    if ( ePolicy == XLLM_MEMORY_EXTRACTION_POLICY_DEFAULT ) {
+        return XLLM_MEMORY_EXTRACTION_POLICY_TURN_RESPONSE;
+    }
+    return ePolicy;
+}
+
+static int xllm__memory_sqlite_delete_record_locked(
+    xllm_memory *pMemory,
+    xllm_memory_scope eScope,
+    const char *sRecordId
+);
+
+typedef struct {
+    char *sText;
+    size_t iLength;
+    size_t iCapacity;
+} xllm__memory_text_builder;
 
 static bool xllm__memory_embedder_is_configured(const xllm_memory_embedder *pEmbedder)
 {
     return pEmbedder && pEmbedder->pfnEmbedText != NULL;
 }
+
+static uint64 xllm__memory_hash_namespace(const char *sNamespace);
 
 static const char *xllm__memory_default_profile_id(xllm_memory_scheme eScheme)
 {
@@ -28962,6 +29305,184 @@ static const char *xllm__memory_default_profile_id(xllm_memory_scheme eScheme)
         default:
             return NULL;
     }
+}
+
+static const char *xllm__memory_default_chunk_profile_id(void)
+{
+    return "rule_chunker.v1";
+}
+
+static const char *xllm__memory_default_retrieval_profile_id(const xllm_memory *pMemory)
+{
+    if ( !pMemory ) {
+        return "unknown.v1";
+    }
+    switch ( pMemory->eScheme ) {
+        case XLLM_MEMORY_SCHEME_BUILTIN_SPARSE:
+            return "builtin_sparse.bm25.v1";
+        case XLLM_MEMORY_SCHEME_ONNX_E5:
+            return "onnx_e5.hybrid_rrf.v1";
+        case XLLM_MEMORY_SCHEME_CUSTOM:
+            return pMemory->bEnableHybridSearch ? "custom.hybrid_rrf.v1" : "custom.retrieval.v1";
+        case XLLM_MEMORY_SCHEME_AUTO:
+        default:
+            return "auto.retrieval.v1";
+    }
+}
+
+static const char *xllm__memory_default_embed_profile_id(const xllm_memory *pMemory)
+{
+    if ( !pMemory ) {
+        return "unknown.v1";
+    }
+    switch ( pMemory->eScheme ) {
+        case XLLM_MEMORY_SCHEME_ONNX_E5:
+            return "multilingual-e5-small.onnx.v1";
+        case XLLM_MEMORY_SCHEME_CUSTOM:
+            return xllm__memory_embedder_is_configured(&pMemory->tEmbedder) ? "custom.embedder.v1" : "none.v1";
+        case XLLM_MEMORY_SCHEME_BUILTIN_SPARSE:
+        case XLLM_MEMORY_SCHEME_AUTO:
+        default:
+            return "none.v1";
+    }
+}
+
+static const char *xllm__memory_default_index_profile_id(const xllm_memory *pMemory)
+{
+    if ( !pMemory ) {
+        return "unknown.v1";
+    }
+    switch ( pMemory->eScheme ) {
+        case XLLM_MEMORY_SCHEME_BUILTIN_SPARSE:
+            return "sqlite.postings.v1";
+        case XLLM_MEMORY_SCHEME_ONNX_E5:
+            return pMemory->bVectorTableReady ? "sqlite_vec.cosine.v1" : "memory.cosine.v1";
+        case XLLM_MEMORY_SCHEME_CUSTOM:
+            return pMemory->bVectorTableReady ? "custom.sqlite_vec.v1" : "custom.memory_index.v1";
+        case XLLM_MEMORY_SCHEME_AUTO:
+        default:
+            return "auto.index.v1";
+    }
+}
+
+static int xllm__memory_set_profile_text(char **psDest, const char *sValue)
+{
+    char *sCopy = NULL;
+
+    if ( sValue ) {
+        sCopy = xllm__dup_cstr(sValue);
+        if ( !sCopy ) {
+            return XRT_NET_ERROR;
+        }
+    }
+    xllm__free_cstr(psDest);
+    *psDest = sCopy;
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_record_assign_default_profiles(
+    xllm_memory *pMemory,
+    xllm__memory_record_entry *pRecord
+)
+{
+    if ( !pMemory || !pRecord ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pRecord->sMemoryProfileId &&
+         xllm__memory_set_profile_text(&pRecord->sMemoryProfileId, pMemory->sMemoryProfileId) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pRecord->sRetrievalProfileId &&
+         xllm__memory_set_profile_text(&pRecord->sRetrievalProfileId, xllm__memory_default_retrieval_profile_id(pMemory)) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pRecord->sEmbedProfileId &&
+         xllm__memory_set_profile_text(&pRecord->sEmbedProfileId, xllm__memory_default_embed_profile_id(pMemory)) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pRecord->sIndexProfileId &&
+         xllm__memory_set_profile_text(&pRecord->sIndexProfileId, xllm__memory_default_index_profile_id(pMemory)) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( pRecord->uProfileVersion == 0u ) {
+        pRecord->uProfileVersion = 1u;
+    }
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_chunk_assign_default_profiles(
+    xllm_memory *pMemory,
+    const xllm__memory_record_entry *pRecord,
+    xllm__memory_chunk_entry *pChunk
+)
+{
+    if ( !pMemory || !pRecord || !pChunk ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pChunk->sMemoryProfileId &&
+         xllm__memory_set_profile_text(
+             &pChunk->sMemoryProfileId,
+             pRecord->sMemoryProfileId ? pRecord->sMemoryProfileId : pMemory->sMemoryProfileId
+         ) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pChunk->sChunkProfileId &&
+         xllm__memory_set_profile_text(&pChunk->sChunkProfileId, xllm__memory_default_chunk_profile_id()) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pChunk->sRetrievalProfileId &&
+         xllm__memory_set_profile_text(
+             &pChunk->sRetrievalProfileId,
+             pRecord->sRetrievalProfileId ? pRecord->sRetrievalProfileId : xllm__memory_default_retrieval_profile_id(pMemory)
+         ) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pChunk->sEmbedProfileId &&
+         xllm__memory_set_profile_text(
+             &pChunk->sEmbedProfileId,
+             pRecord->sEmbedProfileId ? pRecord->sEmbedProfileId : xllm__memory_default_embed_profile_id(pMemory)
+         ) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !pChunk->sIndexProfileId &&
+         xllm__memory_set_profile_text(
+             &pChunk->sIndexProfileId,
+             pRecord->sIndexProfileId ? pRecord->sIndexProfileId : xllm__memory_default_index_profile_id(pMemory)
+         ) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+    if ( pChunk->uProfileVersion == 0u ) {
+        pChunk->uProfileVersion = pRecord->uProfileVersion > 0u ? pRecord->uProfileVersion : 1u;
+    }
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_record_assign_chunk_adjacency(xllm__memory_record_entry *pRecord)
+{
+    size_t i;
+
+    if ( !pRecord ) {
+        return XRT_NET_ERROR;
+    }
+    for ( i = 0u; i < pRecord->iChunkCount; ++i ) {
+        xllm__memory_chunk_entry *pChunk = &pRecord->pChunks[i];
+
+        xllm__free_cstr(&pChunk->sPreviousChunkId);
+        xllm__free_cstr(&pChunk->sNextChunkId);
+        if ( i > 0u ) {
+            pChunk->sPreviousChunkId = xllm__dup_cstr(pRecord->pChunks[i - 1u].sChunkId);
+            if ( !pChunk->sPreviousChunkId ) {
+                return XRT_NET_ERROR;
+            }
+        }
+        if ( i + 1u < pRecord->iChunkCount ) {
+            pChunk->sNextChunkId = xllm__dup_cstr(pRecord->pChunks[i + 1u].sChunkId);
+            if ( !pChunk->sNextChunkId ) {
+                return XRT_NET_ERROR;
+            }
+        }
+    }
+    return XRT_NET_OK;
 }
 
 static bool xllm__memory_scheme_is_available(xllm_memory_scheme eScheme)
@@ -29134,6 +29655,1085 @@ static xllm_context_block_kind xllm__memory_scope_to_context_kind(xllm_memory_sc
     }
 }
 
+static const char *xllm__memory_role_name(xllm_role eRole)
+{
+    switch ( eRole ) {
+        case XLLM_ROLE_SYSTEM:
+            return "system";
+        case XLLM_ROLE_USER:
+            return "user";
+        case XLLM_ROLE_ASSISTANT:
+            return "assistant";
+        case XLLM_ROLE_TOOL:
+            return "tool";
+        default:
+            return "message";
+    }
+}
+
+static const char *xllm__memory_context_kind_name(xllm_context_block_kind eKind)
+{
+    switch ( eKind ) {
+        case XLLM_CONTEXT_SYSTEM:
+            return "system";
+        case XLLM_CONTEXT_SESSION_SUMMARY:
+            return "session_summary";
+        case XLLM_CONTEXT_HISTORY:
+            return "history";
+        case XLLM_CONTEXT_MEMORY:
+            return "memory";
+        case XLLM_CONTEXT_KNOWLEDGE:
+            return "knowledge";
+        case XLLM_CONTEXT_USER:
+            return "user";
+        case XLLM_CONTEXT_TOOL_RESULT:
+            return "tool_result";
+        default:
+            return "context";
+    }
+}
+
+static const char *xllm__memory_response_status_name(xllm_response_status eStatus)
+{
+    switch ( eStatus ) {
+        case XLLM_STATUS_COMPLETED:
+            return "completed";
+        case XLLM_STATUS_INCOMPLETE:
+            return "incomplete";
+        case XLLM_STATUS_TOOL_CALL_REQUIRED:
+            return "tool_call_required";
+        case XLLM_STATUS_REFUSED:
+            return "refused";
+        case XLLM_STATUS_CONTENT_FILTERED:
+            return "content_filtered";
+        case XLLM_STATUS_CANCELLED:
+            return "cancelled";
+        case XLLM_STATUS_ERRORED:
+            return "errored";
+        default:
+            return "unknown";
+    }
+}
+
+static void xllm__memory_text_builder_init(xllm__memory_text_builder *pBuilder)
+{
+    if ( !pBuilder ) {
+        return;
+    }
+
+    memset(pBuilder, 0, sizeof(*pBuilder));
+}
+
+static void xllm__memory_text_builder_reset(xllm__memory_text_builder *pBuilder)
+{
+    if ( !pBuilder ) {
+        return;
+    }
+
+    if ( pBuilder->sText ) {
+        xrtFree(pBuilder->sText);
+    }
+    memset(pBuilder, 0, sizeof(*pBuilder));
+}
+
+static int xllm__memory_text_builder_reserve(
+    xllm__memory_text_builder *pBuilder,
+    size_t iExtra
+)
+{
+    size_t iRequired;
+    size_t iCapacity;
+    char *sNewText;
+
+    if ( !pBuilder ) {
+        return XRT_NET_ERROR;
+    }
+
+    iRequired = pBuilder->iLength + iExtra + 1u;
+    if ( iRequired <= pBuilder->iCapacity ) {
+        return XRT_NET_OK;
+    }
+
+    iCapacity = (pBuilder->iCapacity > 0u) ? pBuilder->iCapacity : 256u;
+    while ( iCapacity < iRequired ) {
+        if ( iCapacity > (SIZE_MAX / 2u) ) {
+            iCapacity = iRequired;
+            break;
+        }
+        iCapacity *= 2u;
+    }
+
+    sNewText = (char *)xrtRealloc(pBuilder->sText, iCapacity);
+    if ( !sNewText ) {
+        return XRT_NET_ERROR;
+    }
+
+    pBuilder->sText = sNewText;
+    pBuilder->iCapacity = iCapacity;
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_text_builder_append_n(
+    xllm__memory_text_builder *pBuilder,
+    const char *sText,
+    size_t iTextLength
+)
+{
+    if ( !pBuilder || !sText || iTextLength == 0u ) {
+        return XRT_NET_OK;
+    }
+    if ( xllm__memory_text_builder_reserve(pBuilder, iTextLength) != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    memcpy(pBuilder->sText + pBuilder->iLength, sText, iTextLength);
+    pBuilder->iLength += iTextLength;
+    pBuilder->sText[pBuilder->iLength] = '\0';
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_text_builder_append_cstr(
+    xllm__memory_text_builder *pBuilder,
+    const char *sText
+)
+{
+    return xllm__memory_text_builder_append_n(
+        pBuilder,
+        sText,
+        sText ? strlen(sText) : 0u
+    );
+}
+
+static int xllm__memory_text_builder_append_i32(
+    xllm__memory_text_builder *pBuilder,
+    int32 iValue
+)
+{
+    char sBuffer[32];
+    int iWritten = snprintf(sBuffer, sizeof(sBuffer), "%d", (int)iValue);
+    if ( iWritten < 0 ) {
+        return XRT_NET_ERROR;
+    }
+    return xllm__memory_text_builder_append_n(pBuilder, sBuffer, (size_t)iWritten);
+}
+
+static char *xllm__memory_text_builder_take(xllm__memory_text_builder *pBuilder)
+{
+    char *sText;
+
+    if ( !pBuilder ) {
+        return NULL;
+    }
+
+    sText = pBuilder->sText;
+    pBuilder->sText = NULL;
+    pBuilder->iLength = 0u;
+    pBuilder->iCapacity = 0u;
+    return sText;
+}
+
+static int xllm__memory_append_part_text(
+    xllm__memory_text_builder *pBuilder,
+    const xllm_content_part *pPart
+)
+{
+    if ( !pBuilder || !pPart ) {
+        return XRT_NET_ERROR;
+    }
+
+    switch ( pPart->eKind ) {
+        case XLLM_PART_TEXT:
+        case XLLM_PART_JSON:
+            if ( pPart->as.tSource.eKind == XLLM_SOURCE_INLINE_TEXT && pPart->as.tSource.as.sText ) {
+                return xllm__memory_text_builder_append_cstr(pBuilder, pPart->as.tSource.as.sText);
+            }
+            return xllm__memory_text_builder_append_cstr(
+                pBuilder,
+                (pPart->eKind == XLLM_PART_JSON) ? "[json]" : "[text]"
+            );
+        case XLLM_PART_IMAGE:
+            return xllm__memory_text_builder_append_cstr(pBuilder, "[image]");
+        case XLLM_PART_FILE:
+            return xllm__memory_text_builder_append_cstr(pBuilder, "[file]");
+        case XLLM_PART_AUDIO:
+            return xllm__memory_text_builder_append_cstr(pBuilder, "[audio]");
+        case XLLM_PART_VIDEO:
+            return xllm__memory_text_builder_append_cstr(pBuilder, "[video]");
+        default:
+            return xllm__memory_text_builder_append_cstr(pBuilder, "[part]");
+    }
+}
+
+static int xllm__memory_append_message_line(
+    xllm__memory_text_builder *pBuilder,
+    const xllm_message *pMessage
+)
+{
+    size_t i;
+    bool bHasContent = false;
+
+    if ( !pBuilder || !pMessage ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__memory_text_builder_append_cstr(pBuilder, xllm__memory_role_name(pMessage->eRole)) != XRT_NET_OK ||
+         xllm__memory_text_builder_append_cstr(pBuilder, ": ") != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->eRole == XLLM_ROLE_TOOL ) {
+        if ( pMessage->sToolName && pMessage->sToolName[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "tool=") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pMessage->sToolName) != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, " ") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+        if ( pMessage->sToolCallId && pMessage->sToolCallId[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "call_id=") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pMessage->sToolCallId) != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, " ") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+    }
+
+    for ( i = 0u; i < pMessage->iToolCallCount; ++i ) {
+        const xllm_tool_call *pToolCall = &pMessage->pToolCalls[i];
+
+        if ( bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, " | ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__memory_text_builder_append_cstr(pBuilder, "tool_call ") != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(
+                 pBuilder,
+                 (pToolCall->sToolName && pToolCall->sToolName[0]) ? pToolCall->sToolName : pToolCall->sToolId
+             ) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( pToolCall->sArgumentsJson && pToolCall->sArgumentsJson[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "(") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pToolCall->sArgumentsJson) != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, ")") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+        bHasContent = true;
+    }
+
+    for ( i = 0u; i < pMessage->iPartCount; ++i ) {
+        if ( bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, " | ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__memory_append_part_text(pBuilder, &pMessage->pParts[i]) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        bHasContent = true;
+    }
+
+    if ( !bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, "(empty)") != XRT_NET_OK ) {
+        return XRT_NET_ERROR;
+    }
+
+    return xllm__memory_text_builder_append_cstr(pBuilder, "\n");
+}
+
+static int xllm__memory_append_message_query_text(
+    xllm__memory_text_builder *pBuilder,
+    const xllm_message *pMessage
+)
+{
+    size_t i;
+    bool bHasContent = false;
+
+    if ( !pBuilder || !pMessage ) {
+        return XRT_NET_ERROR;
+    }
+
+    if ( pMessage->eRole == XLLM_ROLE_TOOL ) {
+        if ( pMessage->sToolName && pMessage->sToolName[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "tool=") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pMessage->sToolName) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            bHasContent = true;
+        }
+        if ( pMessage->sToolCallId && pMessage->sToolCallId[0] ) {
+            if ( bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, " ") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "call_id=") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pMessage->sToolCallId) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+            bHasContent = true;
+        }
+    }
+
+    for ( i = 0u; i < pMessage->iToolCallCount; ++i ) {
+        const xllm_tool_call *pToolCall = &pMessage->pToolCalls[i];
+
+        if ( bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, " | ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__memory_text_builder_append_cstr(pBuilder, "tool_call ") != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(
+                 pBuilder,
+                 (pToolCall->sToolName && pToolCall->sToolName[0]) ? pToolCall->sToolName : pToolCall->sToolId
+             ) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( pToolCall->sArgumentsJson && pToolCall->sArgumentsJson[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "(") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, pToolCall->sArgumentsJson) != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, ")") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+        bHasContent = true;
+    }
+
+    for ( i = 0u; i < pMessage->iPartCount; ++i ) {
+        if ( bHasContent && xllm__memory_text_builder_append_cstr(pBuilder, " | ") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__memory_append_part_text(pBuilder, &pMessage->pParts[i]) != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        bHasContent = true;
+    }
+
+    if ( !bHasContent ) {
+        return xllm__memory_text_builder_append_cstr(pBuilder, "(empty)");
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_append_context_blocks(
+    xllm__memory_text_builder *pBuilder,
+    const xllm_turn *pTurn
+)
+{
+    size_t i;
+
+    if ( !pBuilder || !pTurn ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0u; i < pTurn->iContextBlockCount; ++i ) {
+        const xllm_context_block *pBlock = &pTurn->pContextBlocks[i];
+        size_t j;
+
+        if ( xllm__memory_text_builder_append_cstr(pBuilder, "context[") != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(pBuilder, xllm__memory_context_kind_name(pBlock->eKind)) != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(pBuilder, "]") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+        if ( pBlock->iPriority != 0 ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, " priority=") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_i32(pBuilder, pBlock->iPriority) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+        if ( pBlock->bPinned ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, " pinned=true") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+        if ( xllm__memory_text_builder_append_cstr(pBuilder, "\n") != XRT_NET_OK ) {
+            return XRT_NET_ERROR;
+        }
+
+        for ( j = 0u; j < pBlock->iMessageCount; ++j ) {
+            if ( xllm__memory_append_message_line(pBuilder, &pBlock->pMessages[j]) != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_append_response_outputs(
+    xllm__memory_text_builder *pBuilder,
+    const xllm_response *pResponse,
+    bool bIncludeThinking
+)
+{
+    size_t i;
+    bool bAppended = false;
+
+    if ( !pBuilder || !pResponse ) {
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0u; i < pResponse->iOutputCount; ++i ) {
+        const xllm_output_item *pOutput = &pResponse->pOutputs[i];
+
+        switch ( pOutput->eKind ) {
+            case XLLM_OUTPUT_MESSAGE: {
+                xllm_message tMessage;
+                memset(&tMessage, 0, sizeof(tMessage));
+                tMessage.eRole = XLLM_ROLE_ASSISTANT;
+                tMessage.pParts = pOutput->as.tMessage.pParts;
+                tMessage.iPartCount = pOutput->as.tMessage.iPartCount;
+                if ( xllm__memory_append_message_line(pBuilder, &tMessage) != XRT_NET_OK ) {
+                    return XRT_NET_ERROR;
+                }
+                bAppended = true;
+                break;
+            }
+            case XLLM_OUTPUT_TOOL_CALL: {
+                xllm_tool_call tToolCall;
+                xllm_message tMessage;
+                memset(&tToolCall, 0, sizeof(tToolCall));
+                memset(&tMessage, 0, sizeof(tMessage));
+                tToolCall.sCallId = pOutput->as.tToolCall.sCallId;
+                tToolCall.sToolId = pOutput->as.tToolCall.sToolId;
+                tToolCall.sToolName = pOutput->as.tToolCall.sToolName;
+                tToolCall.sArgumentsJson = pOutput->as.tToolCall.sArgumentsJson;
+                tMessage.eRole = XLLM_ROLE_ASSISTANT;
+                tMessage.pToolCalls = &tToolCall;
+                tMessage.iToolCallCount = 1u;
+                if ( xllm__memory_append_message_line(pBuilder, &tMessage) != XRT_NET_OK ) {
+                    return XRT_NET_ERROR;
+                }
+                bAppended = true;
+                break;
+            }
+            case XLLM_OUTPUT_REFUSAL:
+                if ( pOutput->as.tRefusal.sText && pOutput->as.tRefusal.sText[0] ) {
+                    if ( xllm__memory_text_builder_append_cstr(pBuilder, "assistant: refusal ") != XRT_NET_OK ||
+                         xllm__memory_text_builder_append_cstr(pBuilder, pOutput->as.tRefusal.sText) != XRT_NET_OK ||
+                         xllm__memory_text_builder_append_cstr(pBuilder, "\n") != XRT_NET_OK ) {
+                        return XRT_NET_ERROR;
+                    }
+                    bAppended = true;
+                }
+                break;
+            case XLLM_OUTPUT_THINKING:
+                if ( bIncludeThinking && pOutput->as.tThinking.sText && pOutput->as.tThinking.sText[0] ) {
+                    if ( xllm__memory_text_builder_append_cstr(pBuilder, "assistant_thinking: ") != XRT_NET_OK ||
+                         xllm__memory_text_builder_append_cstr(pBuilder, pOutput->as.tThinking.sText) != XRT_NET_OK ||
+                         xllm__memory_text_builder_append_cstr(pBuilder, "\n") != XRT_NET_OK ) {
+                        return XRT_NET_ERROR;
+                    }
+                    bAppended = true;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    if ( !bAppended ) {
+        const char *sText = xllm_response_get_text(pResponse);
+        if ( sText && sText[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(pBuilder, "assistant: ") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, sText) != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(pBuilder, "\n") != XRT_NET_OK ) {
+                return XRT_NET_ERROR;
+            }
+        }
+    }
+
+    return XRT_NET_OK;
+}
+
+static bool xllm__memory_table_set_owned_text(
+    xvalue tTable,
+    const char *sKey,
+    const char *sValue
+)
+{
+    str sCopy;
+    xvalue tText;
+
+    if ( !tTable || xvoType(tTable) != XVO_DT_TABLE || !sKey ) {
+        return false;
+    }
+
+    if ( !sValue || !sValue[0] ) {
+        return xvoTableSetText(tTable, (str)sKey, 0u, (str)"", 0u, FALSE);
+    }
+
+    sCopy = xrtCopyStr((str)sValue, 0u);
+    if ( !sCopy ) {
+        return false;
+    }
+
+    tText = xvoCreateText((ptr)sCopy, (uint32)strlen((const char *)sCopy), TRUE);
+    if ( !tText ) {
+        xrtFree(sCopy);
+        return false;
+    }
+
+    if ( !xvoTableSetValue(tTable, (str)sKey, 0u, tText, TRUE) ) {
+        xvoUnref(tText);
+        return false;
+    }
+
+    return true;
+}
+
+typedef struct {
+    xvalue tDestTable;
+    bool bFailed;
+} xllm__memory_shared_table_copy_state;
+
+static bool xllm__memory_shared_table_copy_proc(
+    Dict_Key *pKey,
+    xvalue *ppVal,
+    xllm__memory_shared_table_copy_state *pState
+)
+{
+    xvalue tCopy;
+
+    if ( !pKey || !ppVal || !pState || pState->bFailed ) {
+        return FALSE;
+    }
+
+    tCopy = xvoDeepCopy(ppVal[0]);
+    if ( !tCopy && ppVal[0] ) {
+        tCopy = xvoCopy(ppVal[0]);
+    }
+    if ( ppVal[0] && !tCopy ) {
+        pState->bFailed = true;
+        return FALSE;
+    }
+
+    if ( !xvoTableSetValue(pState->tDestTable, pKey->Key, pKey->KeyLen, tCopy, TRUE) ) {
+        if ( tCopy ) {
+            xvoUnref(tCopy);
+        }
+        pState->bFailed = true;
+    }
+
+    return FALSE;
+}
+
+static xvalue xllm__memory_create_shared_table_copy(xvalue tSourceTable)
+{
+    xvalue tDestTable;
+    xllm__memory_shared_table_copy_state tState;
+
+    /* turn-response metadata can be created on worker threads and read later on the caller thread */
+    tDestTable = xvoCreateTableEx(XRT_OBJMODE_SHARED);
+    if ( !tDestTable ) {
+        return 0;
+    }
+
+    if ( !tSourceTable || xvoType(tSourceTable) != XVO_DT_TABLE ) {
+        return tDestTable;
+    }
+
+    memset(&tState, 0, sizeof(tState));
+    tState.tDestTable = tDestTable;
+    xrtDictWalk(tSourceTable->vTable, (ptr)xllm__memory_shared_table_copy_proc, &tState);
+    if ( tState.bFailed ) {
+        xvoUnref(tDestTable);
+        return 0;
+    }
+
+    return tDestTable;
+}
+
+static xvalue xllm__memory_make_turn_response_metadata(
+    xvalue tUserMetadata,
+    const xllm_memory_ingest_turn_response_options *pOptions,
+    int64 iCreatedAtUnix,
+    int64 iUpdatedAtUnix
+)
+{
+    xvalue tMetadata = 0;
+    xllm_memory_extraction_policy eExtractionPolicy =
+        xllm__memory_resolve_extraction_policy(
+            pOptions ? pOptions->eExtractionPolicy : XLLM_MEMORY_EXTRACTION_POLICY_DEFAULT
+        );
+    uint32 uTurnMessageCount = 0u;
+    uint32 uTurnContextBlockCount = 0u;
+    uint32 uResponseOutputCount = 0u;
+    uint32 uResponseToolCallCount = 0u;
+    bool bHasSystemPrompt = false;
+
+    if ( pOptions && pOptions->pTurn ) {
+        uTurnMessageCount = (uint32)pOptions->pTurn->iMessageCount;
+        uTurnContextBlockCount = (uint32)pOptions->pTurn->iContextBlockCount;
+        bHasSystemPrompt = pOptions->pTurn->sSystemPrompt && pOptions->pTurn->sSystemPrompt[0];
+    }
+    if ( pOptions && pOptions->pResponse ) {
+        uResponseOutputCount = (uint32)pOptions->pResponse->iOutputCount;
+        uResponseToolCallCount = (uint32)xllm_response_get_tool_call_count(pOptions->pResponse);
+    }
+
+    tMetadata = xllm__memory_create_shared_table_copy(tUserMetadata);
+    if ( !tMetadata ) {
+        return 0;
+    }
+
+    if ( !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_CONVERSATION_KIND, 0u, (str)"turn_response", 0u, FALSE) ||
+         !xvoTableSetText(
+             tMetadata,
+             (str)XLLM__MEMORY_METADATA_KEY_MEMORY_TYPE,
+             0u,
+             (str)"conversation.turn_response.v1",
+             0u,
+             FALSE
+         ) ||
+         !xvoTableSetText(
+             tMetadata,
+             (str)XLLM__MEMORY_METADATA_KEY_EXTRACTION_POLICY,
+             0u,
+             (str)xllm__memory_extraction_policy_name(eExtractionPolicy),
+             0u,
+             FALSE
+         ) ||
+         !xllm__memory_table_set_owned_text(
+             tMetadata,
+             XLLM__MEMORY_METADATA_KEY_CONVERSATION_ID,
+             (pOptions && pOptions->sConversationId) ? pOptions->sConversationId : ""
+         ) ||
+         !xllm__memory_table_set_owned_text(
+             tMetadata,
+             XLLM__MEMORY_METADATA_KEY_TURN_ID,
+             (pOptions && pOptions->sTurnId) ? pOptions->sTurnId : ""
+         ) ||
+         !xvoTableSetInt(
+             tMetadata,
+             (str)XLLM__MEMORY_METADATA_KEY_STABLE_IDENTITY,
+             0u,
+             (pOptions && pOptions->bUseStableIdentity) ? 1 : 0
+         ) ||
+         ((iCreatedAtUnix > 0) &&
+          !xvoTableSetInt(
+              tMetadata,
+              (str)XLLM__MEMORY_METADATA_KEY_CREATED_AT_UNIX,
+              0u,
+              iCreatedAtUnix
+          )) ||
+         ((iUpdatedAtUnix > 0) &&
+          !xvoTableSetInt(
+              tMetadata,
+              (str)XLLM__MEMORY_METADATA_KEY_UPDATED_AT_UNIX,
+              0u,
+              iUpdatedAtUnix
+          )) ||
+         ((pOptions && pOptions->iPriority != 0) &&
+          !xvoTableSetInt(
+              tMetadata,
+              (str)XLLM__MEMORY_METADATA_KEY_PRIORITY,
+              0u,
+              (int64)pOptions->iPriority
+          )) ||
+         ((pOptions && pOptions->iExpiresAtUnix > 0) &&
+          !xvoTableSetInt(
+              tMetadata,
+              (str)XLLM__MEMORY_METADATA_KEY_EXPIRES_AT_UNIX,
+              0u,
+              pOptions->iExpiresAtUnix
+          )) ||
+         !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_TURN_MESSAGE_COUNT, 0u, (int64)uTurnMessageCount) ||
+         !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_TURN_CONTEXT_BLOCK_COUNT, 0u, (int64)uTurnContextBlockCount) ||
+         !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_HAS_SYSTEM_PROMPT, 0u, bHasSystemPrompt ? 1 : 0) ||
+         !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_RESPONSE_OUTPUT_COUNT, 0u, (int64)uResponseOutputCount) ||
+         !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_RESPONSE_TOOL_CALL_COUNT, 0u, (int64)uResponseToolCallCount) ||
+         !xvoTableSetText(
+             tMetadata,
+             (str)XLLM__MEMORY_METADATA_KEY_RESPONSE_STATUS,
+             0u,
+             (str)((pOptions && pOptions->pResponse) ? xllm__memory_response_status_name(pOptions->pResponse->eStatus) : "none"),
+             0u,
+             FALSE
+         ) ||
+         !xvoTableSetInt(
+             tMetadata,
+             (str)XLLM__MEMORY_METADATA_KEY_INCLUDE_CONTEXT_BLOCKS,
+             0u,
+             (pOptions && pOptions->bIncludeContextBlocks) ? 1 : 0
+         ) ||
+         !xvoTableSetInt(
+             tMetadata,
+             (str)XLLM__MEMORY_METADATA_KEY_INCLUDE_THINKING,
+             0u,
+             (pOptions && pOptions->bIncludeThinking) ? 1 : 0
+         ) ) {
+        xvoUnref(tMetadata);
+        return 0;
+    }
+
+    return tMetadata;
+}
+
+static char *xllm__memory_make_turn_response_source_uri_from_suffix(const char *sSuffix)
+{
+    size_t iPrefixLength;
+    size_t iSuffixLength;
+    char *sSourceUri;
+
+    if ( !sSuffix || !sSuffix[0] ) {
+        return NULL;
+    }
+
+    iPrefixLength = strlen(XLLM__MEMORY_CONVERSATION_SOURCE_URI_PREFIX);
+    iSuffixLength = strlen(sSuffix);
+    sSourceUri = (char *)xrtCalloc(iPrefixLength + iSuffixLength + 1u, sizeof(char));
+    if ( !sSourceUri ) {
+        return NULL;
+    }
+
+    memcpy(sSourceUri, XLLM__MEMORY_CONVERSATION_SOURCE_URI_PREFIX, iPrefixLength);
+    memcpy(sSourceUri + iPrefixLength, sSuffix, iSuffixLength);
+    return sSourceUri;
+}
+
+static char *xllm__memory_make_turn_response_stable_source_suffix(
+    const xllm_memory_ingest_turn_response_options *pOptions
+)
+{
+    size_t iConversationLength;
+    size_t iTurnLength;
+    char *sSuffix;
+
+    if ( !pOptions ) {
+        return NULL;
+    }
+    if ( !pOptions->bUseStableIdentity ) {
+        return NULL;
+    }
+    if ( !pOptions->sConversationId || !pOptions->sConversationId[0] ) {
+        return NULL;
+    }
+
+    iConversationLength = strlen(pOptions->sConversationId);
+    iTurnLength = (pOptions->sTurnId && pOptions->sTurnId[0]) ? strlen(pOptions->sTurnId) : 0u;
+    sSuffix = (char *)xrtCalloc(iConversationLength + (iTurnLength > 0u ? (1u + iTurnLength) : 0u) + 1u, sizeof(char));
+    if ( !sSuffix ) {
+        return NULL;
+    }
+
+    memcpy(sSuffix, pOptions->sConversationId, iConversationLength);
+    if ( iTurnLength > 0u ) {
+        sSuffix[iConversationLength] = '/';
+        memcpy(sSuffix + iConversationLength + 1u, pOptions->sTurnId, iTurnLength);
+    }
+    return sSuffix;
+}
+
+static char *xllm__memory_make_turn_response_source_uri(
+    const xllm_memory_ingest_turn_response_options *pOptions,
+    const char *sRecordId
+)
+{
+    char *sStableSuffix = NULL;
+    char *sSourceUri = NULL;
+
+    if ( pOptions && pOptions->sSourceUri && pOptions->sSourceUri[0] ) {
+        return xllm__dup_cstr(pOptions->sSourceUri);
+    }
+
+    sStableSuffix = xllm__memory_make_turn_response_stable_source_suffix(pOptions);
+    if ( sStableSuffix ) {
+        sSourceUri = xllm__memory_make_turn_response_source_uri_from_suffix(sStableSuffix);
+        xllm__free_cstr(&sStableSuffix);
+        return sSourceUri;
+    }
+
+    if ( !sRecordId || !sRecordId[0] ) {
+        return NULL;
+    }
+    return xllm__memory_make_turn_response_source_uri_from_suffix(sRecordId);
+}
+
+static char *xllm__memory_make_turn_response_record_id(
+    const xllm_memory_ingest_turn_response_options *pOptions,
+    const char *sSourceUri
+)
+{
+    char sBuffer[96];
+    uint64 uNowMs;
+    uint64 uRand;
+
+    if ( pOptions && pOptions->sRecordId && pOptions->sRecordId[0] ) {
+        return xllm__dup_cstr(pOptions->sRecordId);
+    }
+
+    if ( pOptions && pOptions->bUseStableIdentity && sSourceUri && sSourceUri[0] ) {
+        uint64 uHash = xllm__memory_hash_namespace(sSourceUri);
+        snprintf(
+            sBuffer,
+            sizeof(sBuffer),
+            "conversation:%08x%08x",
+            (unsigned)(uHash >> 32u),
+            (unsigned)(uHash & 0xffffffffu)
+        );
+        return xllm__dup_cstr(sBuffer);
+    }
+
+    uNowMs = xllm__memory_now_ms();
+    uRand = xrtRand64();
+    snprintf(
+        sBuffer,
+        sizeof(sBuffer),
+        "conversation_%llu_%08x%08x",
+        (unsigned long long)uNowMs,
+        (unsigned)(uRand >> 32),
+        (unsigned)uRand
+    );
+    return xllm__dup_cstr(sBuffer);
+}
+
+static int64 xllm__memory_lookup_record_metadata_int(
+    xllm_memory *pMemory,
+    xllm_memory_scope eScope,
+    const char *sRecordId,
+    const char *sMetadataKey
+)
+{
+    int64 iValue = 0;
+    size_t i;
+
+    if ( !pMemory || !sRecordId || !sRecordId[0] || !sMetadataKey || !sMetadataKey[0] ) {
+        return 0;
+    }
+
+    xrtMutexLock(pMemory->pMutex);
+    for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
+        if ( pMemory->pRecords[i].eScope == eScope &&
+             pMemory->pRecords[i].sRecordId &&
+             strcmp(pMemory->pRecords[i].sRecordId, sRecordId) == 0 ) {
+            if ( pMemory->pRecords[i].tMetadata && xvoType(pMemory->pRecords[i].tMetadata) == XVO_DT_TABLE ) {
+                iValue = xvoTableGetInt(pMemory->pRecords[i].tMetadata, (str)sMetadataKey, 0u);
+            }
+            break;
+        }
+    }
+    xrtMutexUnlock(pMemory->pMutex);
+    return iValue;
+}
+
+static char *xllm__memory_build_turn_response_transcript(
+    const xllm_memory_ingest_turn_response_options *pOptions,
+    xllm_error *pError
+)
+{
+    xllm__memory_text_builder tBuilder;
+
+    if ( !pOptions || (!pOptions->pTurn && !pOptions->pResponse) ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "turn_response ingest requires a turn, a response, or both");
+        return NULL;
+    }
+
+    xllm__memory_text_builder_init(&tBuilder);
+
+    if ( pOptions->pTurn ) {
+        size_t i;
+
+        if ( pOptions->bIncludeSystemPrompt &&
+             pOptions->pTurn->sSystemPrompt &&
+             pOptions->pTurn->sSystemPrompt[0] ) {
+            if ( xllm__memory_text_builder_append_cstr(&tBuilder, "system: ") != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(&tBuilder, pOptions->pTurn->sSystemPrompt) != XRT_NET_OK ||
+                 xllm__memory_text_builder_append_cstr(&tBuilder, "\n") != XRT_NET_OK ) {
+                goto fail;
+            }
+        }
+
+        if ( pOptions->bIncludeContextBlocks &&
+             pOptions->pTurn->pContextBlocks &&
+             pOptions->pTurn->iContextBlockCount > 0u &&
+             xllm__memory_append_context_blocks(&tBuilder, pOptions->pTurn) != XRT_NET_OK ) {
+            goto fail;
+        }
+
+        for ( i = 0u; i < pOptions->pTurn->iMessageCount; ++i ) {
+            if ( xllm__memory_append_message_line(&tBuilder, &pOptions->pTurn->pMessages[i]) != XRT_NET_OK ) {
+                goto fail;
+            }
+        }
+    }
+
+    if ( pOptions->pResponse &&
+         xllm__memory_append_response_outputs(&tBuilder, pOptions->pResponse, pOptions->bIncludeThinking) != XRT_NET_OK ) {
+        goto fail;
+    }
+
+    if ( tBuilder.iLength == 0u ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "turn_response ingest produced empty transcript");
+        goto fail;
+    }
+
+    return xllm__memory_text_builder_take(&tBuilder);
+
+fail:
+    if ( !pError || !pError->sMessage ) {
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to build turn_response transcript");
+    }
+    xllm__memory_text_builder_reset(&tBuilder);
+    return NULL;
+}
+
+static int xllm__memory_dup_query_text(
+    const char *sText,
+    size_t iTextLength,
+    uint32 uMaxQueryChars,
+    char **psQuery,
+    xllm_error *pError
+)
+{
+    size_t iStart = 0u;
+    size_t iEnd = iTextLength;
+    char *sQuery;
+
+    if ( !sText || !psQuery ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory turn search/apply requires query text");
+        return XRT_NET_ERROR;
+    }
+
+    *psQuery = NULL;
+    if ( uMaxQueryChars > 0u && iTextLength > (size_t)uMaxQueryChars ) {
+        iStart = iTextLength - (size_t)uMaxQueryChars;
+    }
+    while ( iStart < iEnd && isspace((unsigned char)sText[iStart]) ) {
+        ++iStart;
+    }
+    while ( iEnd > iStart && isspace((unsigned char)sText[iEnd - 1u]) ) {
+        --iEnd;
+    }
+    if ( iEnd <= iStart ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory turn search/apply produced empty query");
+        return XRT_NET_ERROR;
+    }
+
+    sQuery = (char *)xrtCalloc((iEnd - iStart) + 1u, sizeof(char));
+    if ( !sQuery ) {
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate memory turn search query");
+        return XRT_NET_ERROR;
+    }
+    memcpy(sQuery, sText + iStart, iEnd - iStart);
+    sQuery[iEnd - iStart] = '\0';
+    *psQuery = sQuery;
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_build_search_query_from_turn(
+    const xllm_turn *pTurn,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    char **psQuery,
+    xllm_error *pError
+)
+{
+    xllm_memory_turn_search_apply_options tDefaultOptions;
+    const xllm_memory_turn_search_apply_options *pUseOptions = pOptions;
+    xllm__memory_text_builder tBuilder;
+    bool bAppended = false;
+    size_t i;
+    int iStatus = XRT_NET_ERROR;
+
+    if ( !pTurn || !psQuery ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory turn search/apply requires source turn");
+        return XRT_NET_ERROR;
+    }
+
+    *psQuery = NULL;
+    if ( !pUseOptions ) {
+        xllm_memory_turn_search_apply_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+
+    if ( pUseOptions->tSearchOptions.sQuery && pUseOptions->tSearchOptions.sQuery[0] ) {
+        return xllm__memory_dup_query_text(
+            pUseOptions->tSearchOptions.sQuery,
+            strlen(pUseOptions->tSearchOptions.sQuery),
+            pUseOptions->uMaxQueryChars,
+            psQuery,
+            pError
+        );
+    }
+
+    xllm__memory_text_builder_init(&tBuilder);
+
+    if ( pUseOptions->bIncludeSystemPrompt &&
+         pTurn->sSystemPrompt &&
+         pTurn->sSystemPrompt[0] ) {
+        if ( xllm__memory_text_builder_append_cstr(&tBuilder, "system: ") != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(&tBuilder, pTurn->sSystemPrompt) != XRT_NET_OK ||
+             xllm__memory_text_builder_append_cstr(&tBuilder, "\n") != XRT_NET_OK ) {
+            goto oom;
+        }
+        bAppended = true;
+    }
+
+    if ( pUseOptions->bIncludeContextBlocks && pTurn->iContextBlockCount > 0u ) {
+        if ( xllm__memory_append_context_blocks(&tBuilder, pTurn) != XRT_NET_OK ) {
+            goto oom;
+        }
+        bAppended = true;
+    }
+
+    switch ( pUseOptions->eQueryMode ) {
+        case XLLM_MEMORY_TURN_QUERY_ALL_USER_TEXT:
+            for ( i = 0u; i < pTurn->iMessageCount; ++i ) {
+                if ( pTurn->pMessages[i].eRole != XLLM_ROLE_USER ) {
+                    continue;
+                }
+                if ( bAppended && xllm__memory_text_builder_append_cstr(&tBuilder, "\n") != XRT_NET_OK ) {
+                    goto oom;
+                }
+                if ( xllm__memory_append_message_query_text(&tBuilder, &pTurn->pMessages[i]) != XRT_NET_OK ) {
+                    goto oom;
+                }
+                bAppended = true;
+            }
+            break;
+        case XLLM_MEMORY_TURN_QUERY_VISIBLE_TEXT:
+            for ( i = 0u; i < pTurn->iMessageCount; ++i ) {
+                if ( xllm__memory_append_message_line(&tBuilder, &pTurn->pMessages[i]) != XRT_NET_OK ) {
+                    goto oom;
+                }
+                bAppended = true;
+            }
+            break;
+        case XLLM_MEMORY_TURN_QUERY_LAST_USER_TEXT:
+        default:
+            for ( i = pTurn->iMessageCount; i > 0u; --i ) {
+                if ( pTurn->pMessages[i - 1u].eRole != XLLM_ROLE_USER ) {
+                    continue;
+                }
+                if ( bAppended && xllm__memory_text_builder_append_cstr(&tBuilder, "\n") != XRT_NET_OK ) {
+                    goto oom;
+                }
+                if ( xllm__memory_append_message_query_text(&tBuilder, &pTurn->pMessages[i - 1u]) != XRT_NET_OK ) {
+                    goto oom;
+                }
+                bAppended = true;
+                break;
+            }
+            break;
+    }
+
+    if ( !bAppended || tBuilder.iLength == 0u ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory turn search/apply produced empty query");
+        goto cleanup;
+    }
+
+    iStatus = xllm__memory_dup_query_text(
+        tBuilder.sText,
+        tBuilder.iLength,
+        pUseOptions->uMaxQueryChars,
+        psQuery,
+        pError
+    );
+    goto cleanup;
+
+oom:
+    xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to build memory turn search query");
+
+cleanup:
+    xllm__memory_text_builder_reset(&tBuilder);
+    return iStatus;
+}
+
 static void xllm__memory_chunk_free(xllm__memory_chunk_entry *pChunk)
 {
     if ( !pChunk ) {
@@ -29142,6 +30742,13 @@ static void xllm__memory_chunk_free(xllm__memory_chunk_entry *pChunk)
 
     xllm__free_cstr(&pChunk->sChunkId);
     xllm__free_cstr(&pChunk->sText);
+    xllm__free_cstr(&pChunk->sMemoryProfileId);
+    xllm__free_cstr(&pChunk->sChunkProfileId);
+    xllm__free_cstr(&pChunk->sRetrievalProfileId);
+    xllm__free_cstr(&pChunk->sEmbedProfileId);
+    xllm__free_cstr(&pChunk->sIndexProfileId);
+    xllm__free_cstr(&pChunk->sPreviousChunkId);
+    xllm__free_cstr(&pChunk->sNextChunkId);
     if ( pChunk->pfEmbedding ) {
         xrtFree(pChunk->pfEmbedding);
     }
@@ -29160,6 +30767,10 @@ static void xllm__memory_record_free(xllm__memory_record_entry *pRecord)
     xllm__free_cstr(&pRecord->sTitle);
     xllm__free_cstr(&pRecord->sSourceUri);
     xllm__free_cstr(&pRecord->sText);
+    xllm__free_cstr(&pRecord->sMemoryProfileId);
+    xllm__free_cstr(&pRecord->sRetrievalProfileId);
+    xllm__free_cstr(&pRecord->sEmbedProfileId);
+    xllm__free_cstr(&pRecord->sIndexProfileId);
     xllm__xvalue_release(&pRecord->tMetadata);
     xllm__xvalue_release(&pRecord->tVendorExtra);
     for ( i = 0u; i < pRecord->iChunkCount; ++i ) {
@@ -29169,6 +30780,22 @@ static void xllm__memory_record_free(xllm__memory_record_entry *pRecord)
         xrtFree(pRecord->pChunks);
     }
     memset(pRecord, 0, sizeof(*pRecord));
+}
+
+static xvalue xllm__memory_clone_public_metadata(xvalue tMetadata)
+{
+    xvalue tCopy;
+
+    if ( !tMetadata ) {
+        return 0;
+    }
+
+    tCopy = xvoDeepCopy(tMetadata);
+    if ( tCopy ) {
+        return tCopy;
+    }
+
+    return xvoCopy(tMetadata);
 }
 
 static int xllm__memory_append_record_info_clone(
@@ -29227,6 +30854,9 @@ static void xllm__memory_hit_reset(xllm_memory_hit *pHit)
     xllm__free_cstr((char **)&pHit->sTitle);
     xllm__free_cstr((char **)&pHit->sSourceUri);
     xllm__free_cstr((char **)&pHit->sText);
+    xllm__free_cstr((char **)&pHit->sRetrievalProfileId);
+    xllm__free_cstr((char **)&pHit->sEmbedProfileId);
+    xllm__free_cstr((char **)&pHit->sIndexProfileId);
     xllm__xvalue_release(&pHit->tMetadata);
     xllm__xvalue_release(&pHit->tVendorExtra);
     memset(pHit, 0, sizeof(*pHit));
@@ -29241,6 +30871,10 @@ static void xllm__memory_record_info_reset(xllm_memory_record_info *pInfo)
     xllm__free_cstr((char **)&pInfo->sRecordId);
     xllm__free_cstr((char **)&pInfo->sTitle);
     xllm__free_cstr((char **)&pInfo->sSourceUri);
+    xllm__free_cstr((char **)&pInfo->sMemoryProfileId);
+    xllm__free_cstr((char **)&pInfo->sRetrievalProfileId);
+    xllm__free_cstr((char **)&pInfo->sEmbedProfileId);
+    xllm__free_cstr((char **)&pInfo->sIndexProfileId);
     xllm__xvalue_release(&pInfo->tMetadata);
     xllm__xvalue_release(&pInfo->tVendorExtra);
     memset(pInfo, 0, sizeof(*pInfo));
@@ -29257,6 +30891,13 @@ static void xllm__memory_chunk_info_reset(xllm_memory_chunk_info *pInfo)
     xllm__free_cstr((char **)&pInfo->sTitle);
     xllm__free_cstr((char **)&pInfo->sSourceUri);
     xllm__free_cstr((char **)&pInfo->sText);
+    xllm__free_cstr((char **)&pInfo->sMemoryProfileId);
+    xllm__free_cstr((char **)&pInfo->sChunkProfileId);
+    xllm__free_cstr((char **)&pInfo->sRetrievalProfileId);
+    xllm__free_cstr((char **)&pInfo->sEmbedProfileId);
+    xllm__free_cstr((char **)&pInfo->sIndexProfileId);
+    xllm__free_cstr((char **)&pInfo->sPreviousChunkId);
+    xllm__free_cstr((char **)&pInfo->sNextChunkId);
     xllm__xvalue_release(&pInfo->tMetadata);
     xllm__xvalue_release(&pInfo->tVendorExtra);
     memset(pInfo, 0, sizeof(*pInfo));
@@ -29566,6 +31207,29 @@ static void xllm__memory_embedder_release(
     memset(pEmbedder, 0, sizeof(*pEmbedder));
 }
 
+static const char *xllm__memory_embedder_extra_text(
+    const xllm_memory_embedder *pEmbedder,
+    const char *sKey
+)
+{
+    if ( !pEmbedder || !pEmbedder->tVendorExtra || xvoType(pEmbedder->tVendorExtra) != XVO_DT_TABLE || !sKey ) {
+        return NULL;
+    }
+    return (const char *)xvoTableGetText(pEmbedder->tVendorExtra, (str)sKey, 0u);
+}
+
+static int64 xllm__memory_embedder_extra_int(
+    const xllm_memory_embedder *pEmbedder,
+    const char *sKey,
+    int64 iDefaultValue
+)
+{
+    if ( !pEmbedder || !pEmbedder->tVendorExtra || xvoType(pEmbedder->tVendorExtra) != XVO_DT_TABLE || !sKey ) {
+        return iDefaultValue;
+    }
+    return xvoTableGetInt(pEmbedder->tVendorExtra, (str)sKey, 0u);
+}
+
 static int xllm__memory_make_chunk_id(
     const char *sNamespace,
     const char *sRecordId,
@@ -29607,6 +31271,24 @@ static uint64 xllm__memory_hash_namespace(const char *sNamespace)
         uHash *= 1099511628211ull;
     }
     return uHash;
+}
+
+static uint64 xllm__memory_hash_bytes(const char *sText, size_t iLength)
+{
+    const unsigned char *p = (const unsigned char *)(sText ? sText : "");
+    size_t i;
+    uint64 uHash = 1469598103934665603ull;
+
+    for ( i = 0u; i < iLength; ++i ) {
+        uHash ^= (uint64)p[i];
+        uHash *= 1099511628211ull;
+    }
+    return uHash;
+}
+
+static uint64 xllm__memory_hash_text(const char *sText)
+{
+    return xllm__memory_hash_bytes(sText, sText ? strlen(sText) : 0u);
 }
 
 static char *xllm__memory_make_vector_table_name(const char *sNamespace)
@@ -30722,7 +32404,7 @@ static bool xllm__memory_scalar_matches_text(
     int iType;
     char sBuffer[96];
 
-    if ( !tValue ) {
+    if ( !tValue || xvoType(tValue) == XVO_DT_NULL ) {
         return false;
     }
     if ( !sExpected || !sExpected[0] ) {
@@ -31089,11 +32771,7 @@ static xvalue xllm__memory_make_file_metadata(
     const char *sBasename;
     const char *sExtension;
 
-    if ( tUserMetadata && xvoType(tUserMetadata) == XVO_DT_TABLE ) {
-        tMetadata = xvoCopy(tUserMetadata);
-    } else {
-        tMetadata = xvoCreateTable();
-    }
+    tMetadata = xllm__memory_create_shared_table_copy(tUserMetadata);
     if ( !tMetadata ) {
         return 0;
     }
@@ -31102,10 +32780,10 @@ static xvalue xllm__memory_make_file_metadata(
     sBasename = xllm__memory_path_basename_ptr(sPath);
     sExtension = xllm__memory_path_extension_ptr(sPath);
 
-    if ( !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_PATH, 0u, (str)sPath, 0u, FALSE) ||
-         !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_RELATIVE_PATH, 0u, (str)(sRelativePath ? sRelativePath : ""), 0u, FALSE) ||
-         !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_BASENAME, 0u, (str)(sBasename ? sBasename : ""), 0u, FALSE) ||
-         !xvoTableSetText(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_EXTENSION, 0u, (str)(sExtension ? sExtension : ""), 0u, FALSE) ||
+    if ( !xllm__memory_table_set_owned_text(tMetadata, XLLM__MEMORY_METADATA_KEY_PATH, sPath) ||
+         !xllm__memory_table_set_owned_text(tMetadata, XLLM__MEMORY_METADATA_KEY_RELATIVE_PATH, sRelativePath ? sRelativePath : "") ||
+         !xllm__memory_table_set_owned_text(tMetadata, XLLM__MEMORY_METADATA_KEY_BASENAME, sBasename ? sBasename : "") ||
+         !xllm__memory_table_set_owned_text(tMetadata, XLLM__MEMORY_METADATA_KEY_EXTENSION, sExtension ? sExtension : "") ||
          !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_BYTES, 0u, (int64)uFileSize) ||
          !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_MTIME_UNIX, 0u, iMtimeUnix) ) {
         if ( sRelativePath ) {
@@ -31141,6 +32819,50 @@ static bool xllm__memory_record_matches_file_fingerprint(
         return false;
     }
     return true;
+}
+
+static bool xllm__memory_record_matches_content_hash(
+    const xllm__memory_record_entry *pRecord,
+    uint64 uContentHash
+)
+{
+    if ( !pRecord || uContentHash == 0u ) {
+        return false;
+    }
+    if ( pRecord->tMetadata && xvoType(pRecord->tMetadata) == XVO_DT_TABLE ) {
+        int64 iStoredHash = xvoTableGetInt(pRecord->tMetadata, (str)XLLM__MEMORY_METADATA_KEY_CONTENT_HASH, 0u);
+        if ( iStoredHash != 0 && (uint64)iStoredHash == uContentHash ) {
+            return true;
+        }
+    }
+    return xllm__memory_hash_text(pRecord->sText) == uContentHash;
+}
+
+static int xllm__memory_make_file_content_metadata(
+    xvalue tUserMetadata,
+    uint64 uContentHash,
+    xvalue *ptMetadata
+)
+{
+    xvalue tMetadata;
+
+    if ( ptMetadata ) {
+        *ptMetadata = 0;
+    }
+    if ( !ptMetadata ) {
+        return XRT_NET_ERROR;
+    }
+
+    tMetadata = xllm__memory_create_shared_table_copy(tUserMetadata);
+    if ( !tMetadata ) {
+        return XRT_NET_ERROR;
+    }
+    if ( !xvoTableSetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_CONTENT_HASH, 0u, (int64)uContentHash) ) {
+        xvoUnref(tMetadata);
+        return XRT_NET_ERROR;
+    }
+    *ptMetadata = tMetadata;
+    return XRT_NET_OK;
 }
 
 static int xllm__memory_read_text_file(
@@ -31223,6 +32945,46 @@ static int xllm__memory_read_text_file(
         *piSize = iRead;
     }
     return XRT_NET_OK;
+}
+
+static bool xllm__memory_existing_record_matches_file_content(
+    xllm_memory *pMemory,
+    xllm_memory_scope eScope,
+    const char *sRecordId,
+    const char *sPath,
+    uint64 uMaxFileBytes,
+    uint64 *puContentHash
+)
+{
+    char *sText = NULL;
+    size_t iTextSize = 0u;
+    uint64 uContentHash;
+    size_t iExisting;
+    bool bMatches = false;
+
+    if ( puContentHash ) {
+        *puContentHash = 0u;
+    }
+    if ( !pMemory || !sRecordId || !sRecordId[0] || !sPath || !sPath[0] ) {
+        return false;
+    }
+    if ( xllm__memory_read_text_file(sPath, uMaxFileBytes, &sText, &iTextSize, NULL) != XRT_NET_OK ) {
+        return false;
+    }
+    uContentHash = xllm__memory_hash_bytes(sText, iTextSize);
+    if ( puContentHash ) {
+        *puContentHash = uContentHash;
+    }
+
+    xrtMutexLock(pMemory->pMutex);
+    iExisting = xllm__memory_find_record_index_locked(pMemory, eScope, sRecordId);
+    if ( iExisting != (size_t)-1 ) {
+        bMatches = xllm__memory_record_matches_content_hash(&pMemory->pRecords[iExisting], uContentHash);
+    }
+    xrtMutexUnlock(pMemory->pMutex);
+
+    xrtFree(sText);
+    return bMatches;
 }
 
 static int xllm__memory_ingest_directory_callback(
@@ -31390,18 +33152,32 @@ static int xllm__memory_ingest_directory_callback(
     }
     tFileOptions.tMetadata = tMetadata;
     if ( pState->pOptions->bSkipUnchanged && tFileOptions.sRecordId && tFileOptions.sRecordId[0] ) {
+        bool bUnchanged = false;
+
         xrtMutexLock(pState->pMemory->pMutex);
         iExisting = xllm__memory_find_record_index_locked(pState->pMemory, tFileOptions.eScope, tFileOptions.sRecordId);
         if ( iExisting != (size_t)-1 &&
              xllm__memory_record_matches_file_fingerprint(&pState->pMemory->pRecords[iExisting], sPath, uFileSize, iMtimeUnix) ) {
-            xrtMutexUnlock(pState->pMemory->pMutex);
+            bUnchanged = true;
+        }
+        xrtMutexUnlock(pState->pMemory->pMutex);
+        if ( !bUnchanged && iExisting != (size_t)-1 ) {
+            bUnchanged = xllm__memory_existing_record_matches_file_content(
+                pState->pMemory,
+                tFileOptions.eScope,
+                tFileOptions.sRecordId,
+                sPath,
+                pState->pOptions->uMaxFileBytes,
+                NULL
+            );
+        }
+        if ( bUnchanged ) {
             xvoUnref(tMetadata);
             xllm__free_cstr(&sRelativeTitle);
             xllm__free_cstr(&sRecordId);
             xllm__free_cstr(&sSourceUri);
             XLLM__MEMORY_CAPTURE_SKIP(XLLM_MEMORY_SKIP_UNCHANGED, uFileSize);
         }
-        xrtMutexUnlock(pState->pMemory->pMutex);
     }
 
     iStatus = xllm_memory_ingest_file(pState->pMemory, &tFileOptions, &tIngestError);
@@ -31503,11 +33279,19 @@ static int xllm__memory_record_rechunk(
         memset(&tChunk, 0, sizeof(tChunk));
         tChunk.sText = xllm__dup_cstr(pChunks[i].sText);
         tChunk.uChunkIndex = pChunks[i].uChunkIndex;
+        tChunk.iStartByte = pChunks[i].iStartByte;
+        tChunk.iEndByte = pChunks[i].iEndByte;
+        tChunk.uContentHash = xllm__memory_hash_text(pChunks[i].sText);
         if ( !tChunk.sText ) {
             xllm__chunk_entries_free(pChunks, iChunkCount);
             return XRT_NET_ERROR;
         }
         if ( xllm__memory_make_chunk_id(pMemory->sNamespace, pRecord->sRecordId, tChunk.uChunkIndex, &tChunk.sChunkId) != XRT_NET_OK ) {
+            xllm__memory_chunk_free(&tChunk);
+            xllm__chunk_entries_free(pChunks, iChunkCount);
+            return XRT_NET_ERROR;
+        }
+        if ( xllm__memory_chunk_assign_default_profiles(pMemory, pRecord, &tChunk) != XRT_NET_OK ) {
             xllm__memory_chunk_free(&tChunk);
             xllm__chunk_entries_free(pChunks, iChunkCount);
             return XRT_NET_ERROR;
@@ -31524,6 +33308,10 @@ static int xllm__memory_record_rechunk(
             xllm__chunk_entries_free(pChunks, iChunkCount);
             return XRT_NET_ERROR;
         }
+    }
+    if ( xllm__memory_record_assign_chunk_adjacency(pRecord) != XRT_NET_OK ) {
+        xllm__chunk_entries_free(pChunks, iChunkCount);
+        return XRT_NET_ERROR;
     }
 
     xllm__chunk_entries_free(pChunks, iChunkCount);
@@ -31599,6 +33387,266 @@ static char *xllm__memory_ascii_lower_copy(const char *sText)
     return sCopy;
 }
 
+enum {
+    XLLM__MEMORY_SPARSE_MAX_QUERY_TERMS = 32,
+    XLLM__MEMORY_SPARSE_MAX_TERM_BYTES = 96
+};
+
+typedef struct {
+    char sTerm[XLLM__MEMORY_SPARSE_MAX_TERM_BYTES];
+    uint32 uQueryCount;
+    uint32 uDocumentFrequency;
+} xllm__memory_sparse_query_term;
+
+typedef struct {
+    xllm__memory_sparse_query_term pTerms[XLLM__MEMORY_SPARSE_MAX_QUERY_TERMS];
+    size_t iTermCount;
+    uint32 uDocumentCount;
+    double fAverageDocumentLength;
+} xllm__memory_sparse_query;
+
+static bool xllm__memory_sparse_next_token(
+    const char **ppText,
+    char *sToken,
+    size_t iTokenCapacity
+)
+{
+    const char *p;
+    size_t iTokenLength = 0u;
+
+    if ( !ppText || !*ppText || !sToken || iTokenCapacity == 0u ) {
+        return false;
+    }
+
+    p = *ppText;
+    while ( *p ) {
+        while ( *p && !isalnum((unsigned char)*p) ) {
+            ++p;
+        }
+        while ( *p && isalnum((unsigned char)*p) ) {
+            unsigned char c = (unsigned char)*p;
+            if ( iTokenLength + 1u < iTokenCapacity ) {
+                sToken[iTokenLength++] =
+                    (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : (char)c;
+            }
+            ++p;
+        }
+        if ( iTokenLength >= 2u ) {
+            sToken[iTokenLength] = '\0';
+            *ppText = p;
+            return true;
+        }
+        iTokenLength = 0u;
+    }
+
+    sToken[0] = '\0';
+    *ppText = p;
+    return false;
+}
+
+static uint32 xllm__memory_sparse_token_count(const char *sText)
+{
+    const char *p = sText;
+    char sToken[XLLM__MEMORY_SPARSE_MAX_TERM_BYTES];
+    uint32 uCount = 0u;
+
+    while ( xllm__memory_sparse_next_token(&p, sToken, sizeof(sToken)) ) {
+        ++uCount;
+    }
+    return uCount;
+}
+
+static uint32 xllm__memory_sparse_term_count(
+    const char *sText,
+    const char *sTerm
+)
+{
+    const char *p = sText;
+    char sToken[XLLM__MEMORY_SPARSE_MAX_TERM_BYTES];
+    uint32 uCount = 0u;
+
+    if ( !sText || !sTerm || !sTerm[0] ) {
+        return 0u;
+    }
+    while ( xllm__memory_sparse_next_token(&p, sToken, sizeof(sToken)) ) {
+        if ( strcmp(sToken, sTerm) == 0 ) {
+            ++uCount;
+        }
+    }
+    return uCount;
+}
+
+static bool xllm__memory_sparse_phrase_contains_ci(
+    const char *sText,
+    const char *sQuery
+)
+{
+    char *sTextLower = NULL;
+    char *sQueryLower = NULL;
+    char *p;
+    size_t iQueryLength;
+
+    if ( !sText || !sText[0] || !sQuery || !sQuery[0] ) {
+        return false;
+    }
+
+    sTextLower = xllm__memory_ascii_lower_copy(sText);
+    sQueryLower = xllm__memory_ascii_lower_copy(sQuery);
+    if ( !sTextLower || !sQueryLower ) {
+        xllm__free_cstr(&sTextLower);
+        xllm__free_cstr(&sQueryLower);
+        return false;
+    }
+
+    iQueryLength = strlen(sQueryLower);
+    p = sTextLower;
+    while ( (p = strstr(p, sQueryLower)) != NULL ) {
+        bool bStartBoundary = (p == sTextLower) || !isalnum((unsigned char)*(p - 1));
+        bool bEndBoundary = !isalnum((unsigned char)p[iQueryLength]);
+        if ( bStartBoundary && bEndBoundary ) {
+            xllm__free_cstr(&sTextLower);
+            xllm__free_cstr(&sQueryLower);
+            return true;
+        }
+        ++p;
+    }
+
+    xllm__free_cstr(&sTextLower);
+    xllm__free_cstr(&sQueryLower);
+    return false;
+}
+
+static void xllm__memory_sparse_query_add_term(
+    xllm__memory_sparse_query *pQuery,
+    const char *sTerm
+)
+{
+    size_t i;
+
+    if ( !pQuery || !sTerm || !sTerm[0] ) {
+        return;
+    }
+    for ( i = 0u; i < pQuery->iTermCount; ++i ) {
+        if ( strcmp(pQuery->pTerms[i].sTerm, sTerm) == 0 ) {
+            ++pQuery->pTerms[i].uQueryCount;
+            return;
+        }
+    }
+    if ( pQuery->iTermCount >= XLLM__MEMORY_SPARSE_MAX_QUERY_TERMS ) {
+        return;
+    }
+    snprintf(
+        pQuery->pTerms[pQuery->iTermCount].sTerm,
+        sizeof(pQuery->pTerms[pQuery->iTermCount].sTerm),
+        "%s",
+        sTerm
+    );
+    pQuery->pTerms[pQuery->iTermCount].uQueryCount = 1u;
+    ++pQuery->iTermCount;
+}
+
+static void xllm__memory_sparse_query_init(
+    xllm__memory_sparse_query *pQuery,
+    const char *sQuery
+)
+{
+    const char *p = sQuery;
+    char sToken[XLLM__MEMORY_SPARSE_MAX_TERM_BYTES];
+
+    if ( !pQuery ) {
+        return;
+    }
+    memset(pQuery, 0, sizeof(*pQuery));
+    while ( xllm__memory_sparse_next_token(&p, sToken, sizeof(sToken)) ) {
+        xllm__memory_sparse_query_add_term(pQuery, sToken);
+    }
+}
+
+static void xllm__memory_sparse_query_prepare_corpus_locked(
+    const xllm_memory *pMemory,
+    xllm__memory_sparse_query *pQuery
+)
+{
+    uint64 uTotalDocumentLength = 0u;
+    size_t i;
+
+    if ( !pMemory || !pQuery || pQuery->iTermCount == 0u ) {
+        return;
+    }
+
+    for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
+        const xllm__memory_record_entry *pRecord = &pMemory->pRecords[i];
+        size_t j;
+
+        for ( j = 0u; j < pRecord->iChunkCount; ++j ) {
+            const xllm__memory_chunk_entry *pChunk = &pRecord->pChunks[j];
+            size_t k;
+
+            ++pQuery->uDocumentCount;
+            uTotalDocumentLength += (uint64)xllm__memory_sparse_token_count(pChunk->sText);
+            for ( k = 0u; k < pQuery->iTermCount; ++k ) {
+                if ( xllm__memory_sparse_term_count(pChunk->sText, pQuery->pTerms[k].sTerm) > 0u ) {
+                    ++pQuery->pTerms[k].uDocumentFrequency;
+                }
+            }
+        }
+    }
+
+    if ( pQuery->uDocumentCount > 0u && uTotalDocumentLength > 0u ) {
+        pQuery->fAverageDocumentLength = (double)uTotalDocumentLength / (double)pQuery->uDocumentCount;
+    }
+    if ( pQuery->fAverageDocumentLength <= 0.0 ) {
+        pQuery->fAverageDocumentLength = 1.0;
+    }
+}
+
+static double xllm__memory_score_sparse_chunk(
+    const xllm__memory_sparse_query *pQuery,
+    const xllm__memory_chunk_entry *pChunk
+)
+{
+    const double fK1 = 1.2;
+    const double fB = 0.75;
+    double fScore = 0.0;
+    uint32 uMatchedTermCount = 0u;
+    uint32 uDocumentLength;
+    size_t i;
+
+    if ( !pQuery || !pChunk || !pChunk->sText || pQuery->iTermCount == 0u || pQuery->uDocumentCount == 0u ) {
+        return 0.0;
+    }
+
+    uDocumentLength = xllm__memory_sparse_token_count(pChunk->sText);
+    if ( uDocumentLength == 0u ) {
+        uDocumentLength = 1u;
+    }
+
+    for ( i = 0u; i < pQuery->iTermCount; ++i ) {
+        const xllm__memory_sparse_query_term *pTerm = &pQuery->pTerms[i];
+        uint32 uTermFrequency = xllm__memory_sparse_term_count(pChunk->sText, pTerm->sTerm);
+        double fIdf;
+        double fDenominator;
+
+        if ( uTermFrequency == 0u ) {
+            continue;
+        }
+        ++uMatchedTermCount;
+        fIdf = log(1.0 + (((double)pQuery->uDocumentCount - (double)pTerm->uDocumentFrequency + 0.5) /
+                          ((double)pTerm->uDocumentFrequency + 0.5)));
+        fDenominator =
+            (double)uTermFrequency +
+            fK1 * (1.0 - fB + (fB * ((double)uDocumentLength / pQuery->fAverageDocumentLength)));
+        if ( fDenominator > 0.0 ) {
+            fScore += fIdf * ((((double)uTermFrequency) * (fK1 + 1.0)) / fDenominator) * (double)pTerm->uQueryCount;
+        }
+    }
+
+    if ( uMatchedTermCount > 0u ) {
+        fScore += ((double)uMatchedTermCount / (double)pQuery->iTermCount);
+    }
+    return fScore;
+}
+
 static double xllm__memory_score_text(const char *sQuery, const char *sText)
 {
     char *sQueryLower = NULL;
@@ -31658,34 +33706,180 @@ static double xllm__memory_score_text(const char *sQuery, const char *sText)
     return fScore;
 }
 
-static double xllm__memory_score_chunk(
+static int64 xllm__memory_record_priority(const xllm__memory_record_entry *pRecord)
+{
+    if ( !pRecord || !pRecord->tMetadata || xvoType(pRecord->tMetadata) != XVO_DT_TABLE ) {
+        return 0;
+    }
+
+    return xvoTableGetInt(pRecord->tMetadata, (str)XLLM__MEMORY_METADATA_KEY_PRIORITY, 0u);
+}
+
+static double xllm__memory_score_priority_boost(
+    const xllm__memory_record_entry *pRecord,
+    const xllm_memory_search_options *pOptions
+)
+{
+    double fWeight;
+    int64 iPriority;
+
+    if ( !pRecord || !pOptions || !pOptions->tPriorityWeight.bSet ) {
+        return 0.0;
+    }
+
+    fWeight = pOptions->tPriorityWeight.fValue;
+    if ( fWeight == 0.0 ) {
+        return 0.0;
+    }
+
+    iPriority = xllm__memory_record_priority(pRecord);
+    if ( iPriority == 0 ) {
+        return 0.0;
+    }
+
+    return ((double)iPriority) * fWeight;
+}
+
+static int64 xllm__memory_record_updated_at(const xllm__memory_record_entry *pRecord)
+{
+    if ( !pRecord || !pRecord->tMetadata || xvoType(pRecord->tMetadata) != XVO_DT_TABLE ) {
+        return 0;
+    }
+
+    return xvoTableGetInt(pRecord->tMetadata, (str)XLLM__MEMORY_METADATA_KEY_UPDATED_AT_UNIX, 0u);
+}
+
+static double xllm__memory_score_recency_boost(
+    const xllm__memory_record_entry *pRecord,
+    const xllm_memory_search_options *pOptions,
+    int64 iNowUnix
+)
+{
+    double fWeight;
+    int64 iUpdatedAtUnix;
+    double fAgeDays;
+
+    if ( !pRecord || !pOptions || !pOptions->tRecencyWeight.bSet ) {
+        return 0.0;
+    }
+
+    fWeight = pOptions->tRecencyWeight.fValue;
+    if ( fWeight == 0.0 ) {
+        return 0.0;
+    }
+
+    iUpdatedAtUnix = xllm__memory_record_updated_at(pRecord);
+    if ( iUpdatedAtUnix <= 0 ) {
+        return 0.0;
+    }
+    if ( iNowUnix <= 0 || iUpdatedAtUnix >= iNowUnix ) {
+        return fWeight;
+    }
+
+    fAgeDays = ((double)(iNowUnix - iUpdatedAtUnix)) / 86400.0;
+    if ( fAgeDays < 0.0 ) {
+        fAgeDays = 0.0;
+    }
+    return fWeight / (1.0 + fAgeDays);
+}
+
+static double xllm__memory_score_metadata_boost(
+    const xllm__memory_sparse_query *pSparseQuery,
+    const char *sQuery,
+    const xllm__memory_record_entry *pRecord
+)
+{
+    double fScore = 0.0;
+    const char *sPath = NULL;
+    const char *sBasename = NULL;
+    size_t i;
+
+    if ( !pRecord || !sQuery || !sQuery[0] ) {
+        return 0.0;
+    }
+
+    if ( pRecord->sTitle && xllm__memory_sparse_phrase_contains_ci(pRecord->sTitle, sQuery) ) {
+        fScore += 0.75;
+    }
+    if ( pRecord->sSourceUri && xllm__memory_sparse_phrase_contains_ci(pRecord->sSourceUri, sQuery) ) {
+        fScore += 0.50;
+    }
+    if ( pRecord->tMetadata && xvoType(pRecord->tMetadata) == XVO_DT_TABLE ) {
+        sPath = (const char *)xvoTableGetText(pRecord->tMetadata, (str)XLLM__MEMORY_METADATA_KEY_PATH, 0u);
+        sBasename = (const char *)xvoTableGetText(pRecord->tMetadata, (str)XLLM__MEMORY_METADATA_KEY_BASENAME, 0u);
+    }
+    if ( sPath && xllm__memory_sparse_phrase_contains_ci(sPath, sQuery) ) {
+        fScore += 0.60;
+    }
+    if ( sBasename && xllm__memory_sparse_phrase_contains_ci(sBasename, sQuery) ) {
+        fScore += 0.80;
+    }
+    if ( pSparseQuery && pSparseQuery->iTermCount > 0u ) {
+        for ( i = 0u; i < pSparseQuery->iTermCount; ++i ) {
+            const char *sTerm = pSparseQuery->pTerms[i].sTerm;
+            if ( (pRecord->sTitle && xllm__memory_sparse_term_count(pRecord->sTitle, sTerm) > 0u) ||
+                 (pRecord->sSourceUri && xllm__memory_sparse_term_count(pRecord->sSourceUri, sTerm) > 0u) ||
+                 (sPath && xllm__memory_sparse_term_count(sPath, sTerm) > 0u) ||
+                 (sBasename && xllm__memory_sparse_term_count(sBasename, sTerm) > 0u) ) {
+                fScore += 0.10;
+            }
+        }
+    }
+    return fScore;
+}
+
+static bool xllm__memory_record_is_expired(
+    const xllm__memory_record_entry *pRecord,
+    int64 iNowUnix
+)
+{
+    int64 iExpiresAtUnix;
+
+    if ( !pRecord || !pRecord->tMetadata || xvoType(pRecord->tMetadata) != XVO_DT_TABLE ) {
+        return false;
+    }
+
+    iExpiresAtUnix = xvoTableGetInt(pRecord->tMetadata, (str)XLLM__MEMORY_METADATA_KEY_EXPIRES_AT_UNIX, 0u);
+    return iExpiresAtUnix > 0 && iExpiresAtUnix <= iNowUnix;
+}
+
+static double xllm__memory_score_chunk_lexical(
+    const xllm__memory_sparse_query *pSparseQuery,
+    const char *sQuery,
+    const xllm__memory_record_entry *pRecord,
+    const xllm__memory_chunk_entry *pChunk
+)
+{
+    double fLexicalScore;
+
+    if ( !pChunk ) {
+        return 0.0;
+    }
+    fLexicalScore =
+        (pSparseQuery && pSparseQuery->iTermCount > 0u)
+            ? xllm__memory_score_sparse_chunk(pSparseQuery, pChunk)
+            : xllm__memory_score_text(sQuery, pChunk->sText);
+    if ( xllm__memory_sparse_phrase_contains_ci(pChunk->sText, sQuery) ) {
+        fLexicalScore += 2.5;
+    }
+    fLexicalScore += xllm__memory_score_metadata_boost(pSparseQuery, sQuery, pRecord);
+    return fLexicalScore;
+}
+
+static double xllm__memory_score_chunk_vector(
     const xllm_memory *pMemory,
     const xllm_memory_embedding *pQueryEmbedding,
     const xllm__memory_vector_candidate *pVectorCandidates,
     size_t iVectorCandidateCount,
-    const char *sQuery,
     const xllm__memory_chunk_entry *pChunk
 )
 {
-    double fLexicalWeight;
-    double fVectorWeight;
-    double fLexicalScore;
-    double fVectorScore = 0.0;
     size_t i;
-
-    if ( !pMemory || !pChunk ) {
-        return 0.0;
-    }
-
-    fLexicalWeight = pMemory->fLexicalWeight;
-    fVectorWeight = pMemory->fVectorWeight;
-    fLexicalScore = xllm__memory_score_text(sQuery, pChunk->sText);
 
     if ( pMemory->bEnableHybridSearch && pVectorCandidates && iVectorCandidateCount > 0u ) {
         for ( i = 0u; i < iVectorCandidateCount; ++i ) {
             if ( pVectorCandidates[i].iRowId == pChunk->iVectorRowId ) {
-                fVectorScore = pVectorCandidates[i].fScore;
-                break;
+                return pVectorCandidates[i].fScore;
             }
         }
     } else if ( pMemory->bEnableHybridSearch &&
@@ -31694,13 +33888,202 @@ static double xllm__memory_score_chunk(
                 pQueryEmbedding->uValueCount > 0u &&
                 pChunk->pfEmbedding &&
                 pChunk->uEmbeddingDim == pQueryEmbedding->uValueCount ) {
-        fVectorScore = xllm__memory_embedding_cosine_score(
+        return xllm__memory_embedding_cosine_score(
             pQueryEmbedding->pfValues,
             pChunk->pfEmbedding,
             pQueryEmbedding->uValueCount
         );
     }
 
+    return 0.0;
+}
+
+static uint32 xllm__memory_rank_chunk_lexical_locked(
+    const xllm_memory *pMemory,
+    const xllm__memory_sparse_query *pSparseQuery,
+    const char *sQuery,
+    double fChunkLexicalScore
+)
+{
+    uint32 uRank = 1u;
+    size_t i;
+
+    if ( !pMemory || fChunkLexicalScore <= 0.0 ) {
+        return 0u;
+    }
+
+    for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
+        const xllm__memory_record_entry *pRecord = &pMemory->pRecords[i];
+        size_t j;
+
+        for ( j = 0u; j < pRecord->iChunkCount; ++j ) {
+            double fOtherScore = xllm__memory_score_chunk_lexical(
+                pSparseQuery,
+                sQuery,
+                pRecord,
+                &pRecord->pChunks[j]
+            );
+            if ( fOtherScore > fChunkLexicalScore ) {
+                ++uRank;
+            }
+        }
+    }
+    return uRank;
+}
+
+static uint32 xllm__memory_rank_chunk_vector_locked(
+    const xllm_memory *pMemory,
+    const xllm_memory_embedding *pQueryEmbedding,
+    const xllm__memory_vector_candidate *pVectorCandidates,
+    size_t iVectorCandidateCount,
+    const xllm__memory_chunk_entry *pChunk,
+    double fChunkVectorScore
+)
+{
+    uint32 uRank = 1u;
+    size_t i;
+
+    if ( !pMemory || !pChunk || fChunkVectorScore <= 0.0 ) {
+        return 0u;
+    }
+    if ( pVectorCandidates && iVectorCandidateCount > 0u ) {
+        for ( i = 0u; i < iVectorCandidateCount; ++i ) {
+            if ( pVectorCandidates[i].iRowId == pChunk->iVectorRowId ) {
+                return (uint32)(i + 1u);
+            }
+        }
+        return 0u;
+    }
+
+    for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
+        const xllm__memory_record_entry *pRecord = &pMemory->pRecords[i];
+        size_t j;
+
+        for ( j = 0u; j < pRecord->iChunkCount; ++j ) {
+            double fOtherScore = xllm__memory_score_chunk_vector(
+                pMemory,
+                pQueryEmbedding,
+                NULL,
+                0u,
+                &pRecord->pChunks[j]
+            );
+            if ( fOtherScore > fChunkVectorScore ) {
+                ++uRank;
+            }
+        }
+    }
+    return uRank;
+}
+
+static double xllm__memory_score_rrf(
+    double fLexicalWeight,
+    double fVectorWeight,
+    uint32 uLexicalRank,
+    uint32 uVectorRank
+)
+{
+    const double fRankConstant = 60.0;
+    double fScore = 0.0;
+
+    if ( fLexicalWeight > 0.0 && uLexicalRank > 0u ) {
+        fScore += fLexicalWeight / (fRankConstant + (double)uLexicalRank);
+    }
+    if ( fVectorWeight > 0.0 && uVectorRank > 0u ) {
+        fScore += fVectorWeight / (fRankConstant + (double)uVectorRank);
+    }
+    return fScore * 100.0;
+}
+
+static double xllm__memory_score_chunk(
+    const xllm_memory *pMemory,
+    const xllm__memory_sparse_query *pSparseQuery,
+    const xllm_memory_embedding *pQueryEmbedding,
+    const xllm__memory_vector_candidate *pVectorCandidates,
+    size_t iVectorCandidateCount,
+    const char *sQuery,
+    const xllm__memory_record_entry *pRecord,
+    const xllm__memory_chunk_entry *pChunk,
+    double *pfLexicalScore,
+    double *pfVectorScore,
+    double *pfRrfScore,
+    uint32 *puLexicalRank,
+    uint32 *puVectorRank
+)
+{
+    double fLexicalWeight;
+    double fVectorWeight;
+    double fLexicalScore;
+    double fVectorScore;
+    double fRrfScore = 0.0;
+    uint32 uLexicalRank = 0u;
+    uint32 uVectorRank = 0u;
+
+    if ( pfLexicalScore ) {
+        *pfLexicalScore = 0.0;
+    }
+    if ( pfVectorScore ) {
+        *pfVectorScore = 0.0;
+    }
+    if ( pfRrfScore ) {
+        *pfRrfScore = 0.0;
+    }
+    if ( puLexicalRank ) {
+        *puLexicalRank = 0u;
+    }
+    if ( puVectorRank ) {
+        *puVectorRank = 0u;
+    }
+    if ( !pMemory || !pChunk ) {
+        return 0.0;
+    }
+
+    fLexicalWeight = pMemory->fLexicalWeight;
+    fVectorWeight = pMemory->fVectorWeight;
+    fLexicalScore = xllm__memory_score_chunk_lexical(pSparseQuery, sQuery, pRecord, pChunk);
+    fVectorScore = xllm__memory_score_chunk_vector(
+        pMemory,
+        pQueryEmbedding,
+        pVectorCandidates,
+        iVectorCandidateCount,
+        pChunk
+    );
+
+    if ( pMemory->bEnableHybridSearch && fVectorWeight > 0.0 &&
+         (fVectorScore > 0.0 || pVectorCandidates || (pQueryEmbedding && pQueryEmbedding->pfValues)) ) {
+        uLexicalRank = xllm__memory_rank_chunk_lexical_locked(pMemory, pSparseQuery, sQuery, fLexicalScore);
+        uVectorRank = xllm__memory_rank_chunk_vector_locked(
+            pMemory,
+            pQueryEmbedding,
+            pVectorCandidates,
+            iVectorCandidateCount,
+            pChunk,
+            fVectorScore
+        );
+        fRrfScore = xllm__memory_score_rrf(fLexicalWeight, fVectorWeight, uLexicalRank, uVectorRank);
+        if ( pfLexicalScore ) {
+            *pfLexicalScore = fLexicalScore;
+        }
+        if ( pfVectorScore ) {
+            *pfVectorScore = fVectorScore;
+        }
+        if ( pfRrfScore ) {
+            *pfRrfScore = fRrfScore;
+        }
+        if ( puLexicalRank ) {
+            *puLexicalRank = uLexicalRank;
+        }
+        if ( puVectorRank ) {
+            *puVectorRank = uVectorRank;
+        }
+        return fRrfScore + (fLexicalScore * 0.05);
+    }
+
+    if ( pfLexicalScore ) {
+        *pfLexicalScore = fLexicalScore;
+    }
+    if ( pfVectorScore ) {
+        *pfVectorScore = fVectorScore;
+    }
     if ( fVectorWeight <= 0.0 ) {
         return fLexicalScore;
     }
@@ -31715,6 +34098,11 @@ static int xllm__memory_hit_clone_from_chunk(
     const xllm__memory_record_entry *pRecord,
     const xllm__memory_chunk_entry *pChunk,
     double fScore,
+    double fLexicalScore,
+    double fVectorScore,
+    double fRrfScore,
+    uint32 uLexicalRank,
+    uint32 uVectorRank,
     uint32 uMaxCharsPerHit
 )
 {
@@ -31731,11 +34119,25 @@ static int xllm__memory_hit_clone_from_chunk(
     pHit->sTitle = xllm__dup_cstr(pRecord->sTitle);
     pHit->sSourceUri = xllm__dup_cstr(pRecord->sSourceUri);
     pHit->fScore = fScore;
+    pHit->fLexicalScore = fLexicalScore;
+    pHit->fVectorScore = fVectorScore;
+    pHit->fRrfScore = fRrfScore;
     pHit->uChunkIndex = pChunk->uChunkIndex;
-    pHit->tMetadata = pRecord->tMetadata;
+    pHit->uLexicalRank = uLexicalRank;
+    pHit->uVectorRank = uVectorRank;
+    pHit->sRetrievalProfileId = xllm__dup_cstr(pChunk->sRetrievalProfileId);
+    pHit->sEmbedProfileId = xllm__dup_cstr(pChunk->sEmbedProfileId);
+    pHit->sIndexProfileId = xllm__dup_cstr(pChunk->sIndexProfileId);
     pHit->tVendorExtra = pRecord->tVendorExtra;
-    xllm__xvalue_addref(pHit->tMetadata);
+    pHit->tMetadata = xllm__memory_clone_public_metadata(pRecord->tMetadata);
     xllm__xvalue_addref(pHit->tVendorExtra);
+    if ( (pRecord->tMetadata && !pHit->tMetadata) ||
+         (pChunk->sRetrievalProfileId && !pHit->sRetrievalProfileId) ||
+         (pChunk->sEmbedProfileId && !pHit->sEmbedProfileId) ||
+         (pChunk->sIndexProfileId && !pHit->sIndexProfileId) ) {
+        xllm__memory_hit_reset(pHit);
+        return XRT_NET_ERROR;
+    }
 
     iLen = pChunk->sText ? strlen(pChunk->sText) : 0u;
     if ( uMaxCharsPerHit > 0u && iLen > (size_t)uMaxCharsPerHit ) {
@@ -31808,6 +34210,8 @@ static int xllm__memory_result_insert_sorted(
 static bool xllm__memory_record_matches_filters(
     const xllm__memory_record_entry *pRecord,
     xllm_memory_scope eScope,
+    const char *sConversationId,
+    const char *sTurnId,
     const char *sRecordId,
     const char *sSourceUri,
     const char *sRecordIdContains,
@@ -31823,6 +34227,28 @@ static bool xllm__memory_record_matches_filters(
     }
     if ( eScope != XLLM_MEMORY_SCOPE_ANY && pRecord->eScope != eScope ) {
         return false;
+    }
+    if ( sConversationId && sConversationId[0] ) {
+        const char *sValue = NULL;
+
+        if ( !pRecord->tMetadata || xvoType(pRecord->tMetadata) != XVO_DT_TABLE ) {
+            return false;
+        }
+        sValue = (const char *)xvoTableGetText(pRecord->tMetadata, (str)XLLM__MEMORY_METADATA_KEY_CONVERSATION_ID, 0u);
+        if ( !sValue || strcmp(sValue, sConversationId) != 0 ) {
+            return false;
+        }
+    }
+    if ( sTurnId && sTurnId[0] ) {
+        const char *sValue = NULL;
+
+        if ( !pRecord->tMetadata || xvoType(pRecord->tMetadata) != XVO_DT_TABLE ) {
+            return false;
+        }
+        sValue = (const char *)xvoTableGetText(pRecord->tMetadata, (str)XLLM__MEMORY_METADATA_KEY_TURN_ID, 0u);
+        if ( !sValue || strcmp(sValue, sTurnId) != 0 ) {
+            return false;
+        }
     }
     if ( sRecordId && sRecordId[0] ) {
         if ( !pRecord->sRecordId || strcmp(pRecord->sRecordId, sRecordId) != 0 ) {
@@ -31852,6 +34278,40 @@ static bool xllm__memory_record_matches_filters(
     return true;
 }
 
+static int xllm__memory_remove_record_at_locked(
+    xllm_memory *pMemory,
+    size_t iIndex,
+    xllm_error *pError,
+    const char *sErrorMessage
+)
+{
+    size_t j;
+
+    if ( !pMemory || iIndex >= pMemory->iRecordCount ) {
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "invalid memory record removal index");
+        return XRT_NET_ERROR;
+    }
+
+    if ( xllm__memory_sqlite_delete_record_locked(
+            pMemory,
+            pMemory->pRecords[iIndex].eScope,
+            pMemory->pRecords[iIndex].sRecordId
+         ) != SQLITE_OK ) {
+        xllm__error_set(
+            pError,
+            XLLM_ERROR_INTERNAL,
+            (sErrorMessage && sErrorMessage[0]) ? sErrorMessage : "failed to remove memory record from sqlite"
+        );
+        return XRT_NET_ERROR;
+    }
+    xllm__memory_record_free(&pMemory->pRecords[iIndex]);
+    for ( j = iIndex + 1u; j < pMemory->iRecordCount; ++j ) {
+        pMemory->pRecords[j - 1u] = pMemory->pRecords[j];
+    }
+    --pMemory->iRecordCount;
+    return XRT_NET_OK;
+}
+
 static bool xllm__memory_chunk_matches_filters(
     const xllm__memory_record_entry *pRecord,
     const xllm__memory_chunk_entry *pChunk,
@@ -31864,6 +34324,8 @@ static bool xllm__memory_chunk_matches_filters(
         if ( !xllm__memory_record_matches_filters(
                 pRecord,
                 pOptions->eScope,
+                pOptions->sConversationId,
+                pOptions->sTurnId,
                 pOptions->sRecordId,
                 pOptions->sSourceUri,
                 pOptions->sRecordIdContains,
@@ -31900,15 +34362,24 @@ static int xllm__memory_record_info_clone(
     pInfo->sRecordId = xllm__dup_cstr(pRecord->sRecordId);
     pInfo->sTitle = xllm__dup_cstr(pRecord->sTitle);
     pInfo->sSourceUri = xllm__dup_cstr(pRecord->sSourceUri);
+    pInfo->sMemoryProfileId = xllm__dup_cstr(pRecord->sMemoryProfileId);
+    pInfo->sRetrievalProfileId = xllm__dup_cstr(pRecord->sRetrievalProfileId);
+    pInfo->sEmbedProfileId = xllm__dup_cstr(pRecord->sEmbedProfileId);
+    pInfo->sIndexProfileId = xllm__dup_cstr(pRecord->sIndexProfileId);
     pInfo->iTextLength = pRecord->sText ? strlen(pRecord->sText) : 0u;
     pInfo->uChunkCount = (uint32)pRecord->iChunkCount;
-    pInfo->tMetadata = pRecord->tMetadata;
+    pInfo->uProfileVersion = pRecord->uProfileVersion;
     pInfo->tVendorExtra = pRecord->tVendorExtra;
-    xllm__xvalue_addref(pInfo->tMetadata);
+    pInfo->tMetadata = xllm__memory_clone_public_metadata(pRecord->tMetadata);
     xllm__xvalue_addref(pInfo->tVendorExtra);
     if ( (pRecord->sRecordId && !pInfo->sRecordId) ||
          (pRecord->sTitle && !pInfo->sTitle) ||
-         (pRecord->sSourceUri && !pInfo->sSourceUri) ) {
+         (pRecord->sSourceUri && !pInfo->sSourceUri) ||
+         (pRecord->sMemoryProfileId && !pInfo->sMemoryProfileId) ||
+         (pRecord->sRetrievalProfileId && !pInfo->sRetrievalProfileId) ||
+         (pRecord->sEmbedProfileId && !pInfo->sEmbedProfileId) ||
+         (pRecord->sIndexProfileId && !pInfo->sIndexProfileId) ||
+         (pRecord->tMetadata && !pInfo->tMetadata) ) {
         xllm__memory_record_info_reset(pInfo);
         return XRT_NET_ERROR;
     }
@@ -32023,16 +34494,25 @@ static int xllm__memory_record_info_copy_public(
     pDest->eScope = pSrc->eScope;
     pDest->iTextLength = pSrc->iTextLength;
     pDest->uChunkCount = pSrc->uChunkCount;
+    pDest->uProfileVersion = pSrc->uProfileVersion;
     pDest->sRecordId = xllm__dup_cstr(pSrc->sRecordId);
     pDest->sTitle = xllm__dup_cstr(pSrc->sTitle);
     pDest->sSourceUri = xllm__dup_cstr(pSrc->sSourceUri);
-    pDest->tMetadata = pSrc->tMetadata;
+    pDest->sMemoryProfileId = xllm__dup_cstr(pSrc->sMemoryProfileId);
+    pDest->sRetrievalProfileId = xllm__dup_cstr(pSrc->sRetrievalProfileId);
+    pDest->sEmbedProfileId = xllm__dup_cstr(pSrc->sEmbedProfileId);
+    pDest->sIndexProfileId = xllm__dup_cstr(pSrc->sIndexProfileId);
     pDest->tVendorExtra = pSrc->tVendorExtra;
-    xllm__xvalue_addref(pDest->tMetadata);
+    pDest->tMetadata = xllm__memory_clone_public_metadata(pSrc->tMetadata);
     xllm__xvalue_addref(pDest->tVendorExtra);
     if ( (pSrc->sRecordId && !pDest->sRecordId) ||
          (pSrc->sTitle && !pDest->sTitle) ||
-         (pSrc->sSourceUri && !pDest->sSourceUri) ) {
+         (pSrc->sSourceUri && !pDest->sSourceUri) ||
+         (pSrc->sMemoryProfileId && !pDest->sMemoryProfileId) ||
+         (pSrc->sRetrievalProfileId && !pDest->sRetrievalProfileId) ||
+         (pSrc->sEmbedProfileId && !pDest->sEmbedProfileId) ||
+         (pSrc->sIndexProfileId && !pDest->sIndexProfileId) ||
+         (pSrc->tMetadata && !pDest->tMetadata) ) {
         xllm__memory_record_info_reset(pDest);
         return XRT_NET_ERROR;
     }
@@ -32511,11 +34991,21 @@ static int xllm__memory_chunk_info_clone(
     pInfo->sChunkId = xllm__dup_cstr(pChunk->sChunkId);
     pInfo->sTitle = xllm__dup_cstr(pRecord->sTitle);
     pInfo->sSourceUri = xllm__dup_cstr(pRecord->sSourceUri);
+    pInfo->sMemoryProfileId = xllm__dup_cstr(pChunk->sMemoryProfileId);
+    pInfo->sChunkProfileId = xllm__dup_cstr(pChunk->sChunkProfileId);
+    pInfo->sRetrievalProfileId = xllm__dup_cstr(pChunk->sRetrievalProfileId);
+    pInfo->sEmbedProfileId = xllm__dup_cstr(pChunk->sEmbedProfileId);
+    pInfo->sIndexProfileId = xllm__dup_cstr(pChunk->sIndexProfileId);
+    pInfo->sPreviousChunkId = xllm__dup_cstr(pChunk->sPreviousChunkId);
+    pInfo->sNextChunkId = xllm__dup_cstr(pChunk->sNextChunkId);
+    pInfo->iStartByte = pChunk->iStartByte;
+    pInfo->iEndByte = pChunk->iEndByte;
+    pInfo->uContentHash = pChunk->uContentHash;
     pInfo->uChunkIndex = pChunk->uChunkIndex;
     pInfo->uEmbeddingDim = pChunk->uEmbeddingDim;
-    pInfo->tMetadata = pRecord->tMetadata;
+    pInfo->uProfileVersion = pChunk->uProfileVersion;
     pInfo->tVendorExtra = pRecord->tVendorExtra;
-    xllm__xvalue_addref(pInfo->tMetadata);
+    pInfo->tMetadata = xllm__memory_clone_public_metadata(pRecord->tMetadata);
     xllm__xvalue_addref(pInfo->tVendorExtra);
 
     iLength = pChunk->sText ? strlen(pChunk->sText) : 0u;
@@ -32534,7 +35024,15 @@ static int xllm__memory_chunk_info_clone(
     if ( (pRecord->sRecordId && !pInfo->sRecordId) ||
          (pChunk->sChunkId && !pInfo->sChunkId) ||
          (pRecord->sTitle && !pInfo->sTitle) ||
-         (pRecord->sSourceUri && !pInfo->sSourceUri) ) {
+         (pRecord->sSourceUri && !pInfo->sSourceUri) ||
+         (pChunk->sMemoryProfileId && !pInfo->sMemoryProfileId) ||
+         (pChunk->sChunkProfileId && !pInfo->sChunkProfileId) ||
+         (pChunk->sRetrievalProfileId && !pInfo->sRetrievalProfileId) ||
+         (pChunk->sEmbedProfileId && !pInfo->sEmbedProfileId) ||
+         (pChunk->sIndexProfileId && !pInfo->sIndexProfileId) ||
+         (pChunk->sPreviousChunkId && !pInfo->sPreviousChunkId) ||
+         (pChunk->sNextChunkId && !pInfo->sNextChunkId) ||
+         (pRecord->tMetadata && !pInfo->tMetadata) ) {
         xllm__memory_chunk_info_reset(pInfo);
         return XRT_NET_ERROR;
     }
@@ -32545,6 +35043,11 @@ static int xllm__memory_chunk_info_clone(
 /* ===== begin: D:/git/xllm/src/xllm_memory/xllm_memory_sqlite.c ===== */
 
 #include <sqlite3.h>
+
+static const uint32 XLLM__MEMORY_SQLITE_SCHEMA_VERSION = 1u;
+static const char *XLLM__MEMORY_META_SCHEMA_VERSION = "schema_version";
+static const char *XLLM__MEMORY_META_MEMORY_PROFILE_ID = "memory_profile_id";
+static const char *XLLM__MEMORY_META_MEMORY_SCHEME = "memory_scheme";
 
 static const char *xllm__memory_namespace_key(const xllm_memory *pMemory)
 {
@@ -32717,6 +35220,11 @@ static int xllm__memory_sqlite_create_schema(sqlite3 *pDb)
         "  text_body TEXT NOT NULL,"
         "  metadata_json TEXT,"
         "  vendor_extra_json TEXT,"
+        "  memory_profile_id TEXT,"
+        "  retrieval_profile_id TEXT,"
+        "  embed_profile_id TEXT,"
+        "  index_profile_id TEXT,"
+        "  profile_version INTEGER,"
         "  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
         "  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
         "  PRIMARY KEY(namespace, scope, record_id)"
@@ -32737,6 +35245,17 @@ static int xllm__memory_sqlite_create_schema(sqlite3 *pDb)
         "  text_body TEXT NOT NULL,"
         "  embedding_blob BLOB,"
         "  embedding_dim INTEGER,"
+        "  memory_profile_id TEXT,"
+        "  chunk_profile_id TEXT,"
+        "  retrieval_profile_id TEXT,"
+        "  embed_profile_id TEXT,"
+        "  index_profile_id TEXT,"
+        "  profile_version INTEGER,"
+        "  content_hash INTEGER,"
+        "  start_byte INTEGER,"
+        "  end_byte INTEGER,"
+        "  previous_chunk_id TEXT,"
+        "  next_chunk_id TEXT,"
         "  PRIMARY KEY(namespace, scope, record_id, chunk_index),"
         "  FOREIGN KEY(namespace, scope, record_id)"
         "    REFERENCES xllm_memory_record(namespace, scope, record_id)"
@@ -32745,7 +35264,22 @@ static int xllm__memory_sqlite_create_schema(sqlite3 *pDb)
         "CREATE INDEX IF NOT EXISTS xllm_memory_record_scope_idx "
         "  ON xllm_memory_record(namespace, scope);"
         "CREATE INDEX IF NOT EXISTS xllm_memory_chunk_scope_idx "
-        "  ON xllm_memory_chunk(namespace, scope, record_id);";
+        "  ON xllm_memory_chunk(namespace, scope, record_id);"
+        "CREATE TABLE IF NOT EXISTS xllm_memory_sparse_posting ("
+        "  namespace TEXT NOT NULL,"
+        "  scope INTEGER NOT NULL,"
+        "  record_id TEXT NOT NULL,"
+        "  chunk_index INTEGER NOT NULL,"
+        "  term TEXT NOT NULL,"
+        "  term_count INTEGER NOT NULL,"
+        "  token_count INTEGER NOT NULL,"
+        "  PRIMARY KEY(namespace, scope, record_id, chunk_index, term),"
+        "  FOREIGN KEY(namespace, scope, record_id, chunk_index)"
+        "    REFERENCES xllm_memory_chunk(namespace, scope, record_id, chunk_index)"
+        "    ON DELETE CASCADE"
+        ");"
+        "CREATE INDEX IF NOT EXISTS xllm_memory_sparse_posting_term_idx "
+        "  ON xllm_memory_sparse_posting(namespace, scope, term);";
     int iRc = xllm__memory_sqlite_exec(pDb, sSchemaSql);
 
     if ( iRc != SQLITE_OK ) {
@@ -32760,12 +35294,76 @@ static int xllm__memory_sqlite_create_schema(sqlite3 *pDb)
     if ( iRc != SQLITE_OK ) {
         return iRc;
     }
-    return xllm__memory_sqlite_ensure_column(
+    iRc = xllm__memory_sqlite_ensure_column(
         pDb,
         "xllm_memory_chunk",
         "embedding_dim",
         "ALTER TABLE xllm_memory_chunk ADD COLUMN embedding_dim INTEGER;"
     );
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_record", "memory_profile_id", "ALTER TABLE xllm_memory_record ADD COLUMN memory_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_record", "retrieval_profile_id", "ALTER TABLE xllm_memory_record ADD COLUMN retrieval_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_record", "embed_profile_id", "ALTER TABLE xllm_memory_record ADD COLUMN embed_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_record", "index_profile_id", "ALTER TABLE xllm_memory_record ADD COLUMN index_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_record", "profile_version", "ALTER TABLE xllm_memory_record ADD COLUMN profile_version INTEGER;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "memory_profile_id", "ALTER TABLE xllm_memory_chunk ADD COLUMN memory_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "chunk_profile_id", "ALTER TABLE xllm_memory_chunk ADD COLUMN chunk_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "retrieval_profile_id", "ALTER TABLE xllm_memory_chunk ADD COLUMN retrieval_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "embed_profile_id", "ALTER TABLE xllm_memory_chunk ADD COLUMN embed_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "index_profile_id", "ALTER TABLE xllm_memory_chunk ADD COLUMN index_profile_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "profile_version", "ALTER TABLE xllm_memory_chunk ADD COLUMN profile_version INTEGER;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "content_hash", "ALTER TABLE xllm_memory_chunk ADD COLUMN content_hash INTEGER;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "start_byte", "ALTER TABLE xllm_memory_chunk ADD COLUMN start_byte INTEGER;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "end_byte", "ALTER TABLE xllm_memory_chunk ADD COLUMN end_byte INTEGER;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    iRc = xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "previous_chunk_id", "ALTER TABLE xllm_memory_chunk ADD COLUMN previous_chunk_id TEXT;");
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    return xllm__memory_sqlite_ensure_column(pDb, "xllm_memory_chunk", "next_chunk_id", "ALTER TABLE xllm_memory_chunk ADD COLUMN next_chunk_id TEXT;");
 }
 
 static int xllm__memory_sqlite_meta_get_int_locked(
@@ -32841,6 +35439,244 @@ static int xllm__memory_sqlite_meta_upsert_int_locked(
     return iRc == SQLITE_DONE ? SQLITE_OK : iRc;
 }
 
+static int xllm__memory_sqlite_meta_get_text_locked(
+    xllm_memory *pMemory,
+    const char *sKey,
+    char **psValue
+)
+{
+    sqlite3_stmt *pStmt = NULL;
+    int iRc;
+
+    if ( psValue ) {
+        *psValue = NULL;
+    }
+    if ( !pMemory || !pMemory->pSqliteDb || !sKey || !psValue ) {
+        return SQLITE_OK;
+    }
+
+    iRc = sqlite3_prepare_v2(
+        pMemory->pSqliteDb,
+        "SELECT value_text FROM xllm_memory_meta WHERE namespace = ?1 AND key = ?2;",
+        -1,
+        &pStmt,
+        NULL
+    );
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    sqlite3_bind_text(pStmt, 1, xllm__memory_namespace_key(pMemory), -1, SQLITE_STATIC);
+    sqlite3_bind_text(pStmt, 2, sKey, -1, SQLITE_STATIC);
+    iRc = sqlite3_step(pStmt);
+    if ( iRc == SQLITE_ROW ) {
+        const unsigned char *sText = sqlite3_column_text(pStmt, 0);
+        if ( sText ) {
+            *psValue = xllm__dup_cstr((const char *)sText);
+            if ( !*psValue ) {
+                sqlite3_finalize(pStmt);
+                return SQLITE_NOMEM;
+            }
+        }
+        sqlite3_finalize(pStmt);
+        return SQLITE_OK;
+    }
+    sqlite3_finalize(pStmt);
+    return iRc == SQLITE_DONE ? SQLITE_OK : iRc;
+}
+
+static int xllm__memory_sqlite_meta_upsert_text_locked(
+    xllm_memory *pMemory,
+    const char *sKey,
+    const char *sValue
+)
+{
+    sqlite3_stmt *pStmt = NULL;
+    int iRc;
+
+    if ( !pMemory || !pMemory->pSqliteDb || !sKey ) {
+        return SQLITE_OK;
+    }
+
+    iRc = sqlite3_prepare_v2(
+        pMemory->pSqliteDb,
+        "INSERT INTO xllm_memory_meta(namespace, key, value_int, value_text) "
+        "VALUES(?1, ?2, NULL, ?3) "
+        "ON CONFLICT(namespace, key) DO UPDATE SET value_int = NULL, value_text = excluded.value_text;",
+        -1,
+        &pStmt,
+        NULL
+    );
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    sqlite3_bind_text(pStmt, 1, xllm__memory_namespace_key(pMemory), -1, SQLITE_STATIC);
+    sqlite3_bind_text(pStmt, 2, sKey, -1, SQLITE_STATIC);
+    xllm__memory_sqlite_bind_nullable_text(pStmt, 3, sValue);
+    iRc = sqlite3_step(pStmt);
+    sqlite3_finalize(pStmt);
+    return iRc == SQLITE_DONE ? SQLITE_OK : iRc;
+}
+
+static int xllm__memory_sqlite_sync_embed_extra_text_locked(
+    xllm_memory *pMemory,
+    const char *sKey
+)
+{
+    const char *sValue = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, sKey);
+
+    if ( !sValue || !sValue[0] ) {
+        return SQLITE_OK;
+    }
+    return xllm__memory_sqlite_meta_upsert_text_locked(pMemory, sKey, sValue);
+}
+
+static int xllm__memory_sqlite_sync_embed_extra_int_locked(
+    xllm_memory *pMemory,
+    const char *sKey
+)
+{
+    int64 iValue = xllm__memory_embedder_extra_int(&pMemory->tEmbedder, sKey, -1);
+
+    if ( iValue < 0 ) {
+        return SQLITE_OK;
+    }
+    return xllm__memory_sqlite_meta_upsert_int_locked(pMemory, sKey, (uint32)iValue);
+}
+
+static int xllm__memory_sqlite_sync_embed_profile_meta_locked(xllm_memory *pMemory)
+{
+    int iRc;
+
+    if ( !pMemory || !pMemory->pSqliteDb || !pMemory->tEmbedder.tVendorExtra ) {
+        return SQLITE_OK;
+    }
+
+#define XLLM__SYNC_EMBED_TEXT_META(key) \
+    do { \
+        iRc = xllm__memory_sqlite_sync_embed_extra_text_locked(pMemory, key); \
+        if ( iRc != SQLITE_OK ) { \
+            return iRc; \
+        } \
+    } while (0)
+#define XLLM__SYNC_EMBED_INT_META(key) \
+    do { \
+        iRc = xllm__memory_sqlite_sync_embed_extra_int_locked(pMemory, key); \
+        if ( iRc != SQLITE_OK ) { \
+            return iRc; \
+        } \
+    } while (0)
+
+    XLLM__SYNC_EMBED_INT_META(XLLM__MEMORY_EMBED_EXTRA_BUILTIN_KIND);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_EMBEDDER_KIND);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_PROFILE_ID);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_MODEL_ID);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_REPO_ID);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_RUNTIME_DLL_PATH);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_MODEL_PATH);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_TOKENIZER_PATH);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_QUERY_PREFIX);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_DOCUMENT_PREFIX);
+    XLLM__SYNC_EMBED_TEXT_META(XLLM__MEMORY_EMBED_EXTRA_POOLING_MODE);
+    XLLM__SYNC_EMBED_INT_META(XLLM__MEMORY_EMBED_EXTRA_NORMALIZE);
+    XLLM__SYNC_EMBED_INT_META(XLLM__MEMORY_EMBED_EXTRA_DIMENSIONS);
+    XLLM__SYNC_EMBED_INT_META(XLLM__MEMORY_EMBED_EXTRA_MAX_INPUT_TOKENS);
+
+#undef XLLM__SYNC_EMBED_TEXT_META
+#undef XLLM__SYNC_EMBED_INT_META
+
+    return SQLITE_OK;
+}
+
+static int xllm__memory_sqlite_sync_profile_meta_locked(xllm_memory *pMemory)
+{
+    char *sStoredProfileId = NULL;
+    uint32 uStoredSchemaVersion = 0u;
+    int iRc;
+
+    if ( !pMemory || !pMemory->pSqliteDb ) {
+        return SQLITE_OK;
+    }
+
+    iRc = xllm__memory_sqlite_meta_get_int_locked(
+        pMemory,
+        XLLM__MEMORY_META_SCHEMA_VERSION,
+        &uStoredSchemaVersion
+    );
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    if ( uStoredSchemaVersion == 0u ) {
+        uStoredSchemaVersion = XLLM__MEMORY_SQLITE_SCHEMA_VERSION;
+        iRc = xllm__memory_sqlite_meta_upsert_int_locked(
+            pMemory,
+            XLLM__MEMORY_META_SCHEMA_VERSION,
+            uStoredSchemaVersion
+        );
+        if ( iRc != SQLITE_OK ) {
+            return iRc;
+        }
+    }
+    pMemory->uSqliteSchemaVersion = uStoredSchemaVersion;
+
+    iRc = xllm__memory_sqlite_meta_get_text_locked(
+        pMemory,
+        XLLM__MEMORY_META_MEMORY_PROFILE_ID,
+        &sStoredProfileId
+    );
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+
+    if ( sStoredProfileId && sStoredProfileId[0] ) {
+        if ( pMemory->sMemoryProfileId &&
+             strcmp(sStoredProfileId, pMemory->sMemoryProfileId) != 0 ) {
+            xrtFree(sStoredProfileId);
+            return SQLITE_MISMATCH;
+        }
+    } else if ( pMemory->sMemoryProfileId && pMemory->sMemoryProfileId[0] ) {
+        if ( sStoredProfileId ) {
+            xrtFree(sStoredProfileId);
+            sStoredProfileId = NULL;
+        }
+        iRc = xllm__memory_sqlite_meta_upsert_text_locked(
+            pMemory,
+            XLLM__MEMORY_META_MEMORY_PROFILE_ID,
+            pMemory->sMemoryProfileId
+        );
+        if ( iRc != SQLITE_OK ) {
+            return iRc;
+        }
+        sStoredProfileId = xllm__dup_cstr(pMemory->sMemoryProfileId);
+        if ( !sStoredProfileId ) {
+            return SQLITE_NOMEM;
+        }
+    }
+
+    iRc = xllm__memory_sqlite_meta_upsert_int_locked(
+        pMemory,
+        XLLM__MEMORY_META_MEMORY_SCHEME,
+        (uint32)pMemory->eScheme
+    );
+    if ( iRc != SQLITE_OK ) {
+        if ( sStoredProfileId ) {
+            xrtFree(sStoredProfileId);
+        }
+        return iRc;
+    }
+
+    iRc = xllm__memory_sqlite_sync_embed_profile_meta_locked(pMemory);
+    if ( iRc != SQLITE_OK ) {
+        if ( sStoredProfileId ) {
+            xrtFree(sStoredProfileId);
+        }
+        return iRc;
+    }
+
+    xllm__free_cstr(&pMemory->sStoredMemoryProfileId);
+    pMemory->sStoredMemoryProfileId = sStoredProfileId;
+    return SQLITE_OK;
+}
+
 static int xllm__memory_sqlite_ensure_vector_table_locked(
     xllm_memory *pMemory,
     uint32 uVectorDim
@@ -32862,7 +35698,7 @@ static int xllm__memory_sqlite_ensure_vector_table_locked(
     snprintf(
         sSql,
         sizeof(sSql),
-        "CREATE VIRTUAL TABLE IF NOT EXISTS %s USING vec0(embedding float[%u], distance_metric=cosine);",
+        "CREATE VIRTUAL TABLE IF NOT EXISTS %s USING vec0(embedding float[%u] distance_metric=cosine);",
         pMemory->sVectorTableName,
         (unsigned)uVectorDim
     );
@@ -32931,6 +35767,95 @@ static int xllm__memory_sqlite_delete_vectors_for_record_locked(
     return iRc == SQLITE_DONE ? SQLITE_OK : iRc;
 }
 
+static int xllm__memory_sqlite_delete_sparse_postings_for_record_locked(
+    xllm_memory *pMemory,
+    xllm_memory_scope eScope,
+    const char *sRecordId
+)
+{
+    sqlite3_stmt *pStmt = NULL;
+    int iRc;
+
+    if ( !pMemory || !pMemory->pSqliteDb || !sRecordId ) {
+        return SQLITE_OK;
+    }
+
+    iRc = sqlite3_prepare_v2(
+        pMemory->pSqliteDb,
+        "DELETE FROM xllm_memory_sparse_posting "
+        "WHERE namespace = ?1 AND scope = ?2 AND record_id = ?3;",
+        -1,
+        &pStmt,
+        NULL
+    );
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+    sqlite3_bind_text(pStmt, 1, xllm__memory_namespace_key(pMemory), -1, SQLITE_STATIC);
+    sqlite3_bind_int(pStmt, 2, (int)eScope);
+    sqlite3_bind_text(pStmt, 3, sRecordId, -1, SQLITE_TRANSIENT);
+    iRc = sqlite3_step(pStmt);
+    sqlite3_finalize(pStmt);
+    return iRc == SQLITE_DONE ? SQLITE_OK : iRc;
+}
+
+static int xllm__memory_sqlite_insert_sparse_postings_locked(
+    xllm_memory *pMemory,
+    const xllm__memory_record_entry *pRecord,
+    const xllm__memory_chunk_entry *pChunk
+)
+{
+    sqlite3_stmt *pStmt = NULL;
+    const char *p;
+    char sToken[XLLM__MEMORY_SPARSE_MAX_TERM_BYTES];
+    uint32 uTokenCount;
+    int iRc;
+
+    if ( !pMemory || !pMemory->pSqliteDb || !pRecord || !pChunk || !pRecord->sRecordId || !pChunk->sText ) {
+        return SQLITE_OK;
+    }
+
+    uTokenCount = xllm__memory_sparse_token_count(pChunk->sText);
+    if ( uTokenCount == 0u ) {
+        return SQLITE_OK;
+    }
+
+    iRc = sqlite3_prepare_v2(
+        pMemory->pSqliteDb,
+        "INSERT INTO xllm_memory_sparse_posting("
+        "namespace, scope, record_id, chunk_index, term, term_count, token_count"
+        ") VALUES(?1, ?2, ?3, ?4, ?5, 1, ?6) "
+        "ON CONFLICT(namespace, scope, record_id, chunk_index, term) DO UPDATE SET "
+        "term_count = term_count + 1, token_count = excluded.token_count;",
+        -1,
+        &pStmt,
+        NULL
+    );
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
+
+    p = pChunk->sText;
+    while ( xllm__memory_sparse_next_token(&p, sToken, sizeof(sToken)) ) {
+        sqlite3_reset(pStmt);
+        sqlite3_clear_bindings(pStmt);
+        sqlite3_bind_text(pStmt, 1, xllm__memory_namespace_key(pMemory), -1, SQLITE_STATIC);
+        sqlite3_bind_int(pStmt, 2, (int)pRecord->eScope);
+        sqlite3_bind_text(pStmt, 3, pRecord->sRecordId, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(pStmt, 4, (int)pChunk->uChunkIndex);
+        sqlite3_bind_text(pStmt, 5, sToken, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int(pStmt, 6, (int)uTokenCount);
+        iRc = sqlite3_step(pStmt);
+        if ( iRc != SQLITE_DONE ) {
+            sqlite3_finalize(pStmt);
+            return iRc;
+        }
+    }
+
+    sqlite3_finalize(pStmt);
+    return SQLITE_OK;
+}
+
 static int xllm__memory_sqlite_upsert_chunk_vector_locked(
     xllm_memory *pMemory,
     const xllm__memory_chunk_entry *pChunk
@@ -32949,6 +35874,9 @@ static int xllm__memory_sqlite_upsert_chunk_vector_locked(
     if ( iRc != SQLITE_OK ) {
         return iRc;
     }
+    if ( !pMemory->bVectorTableReady ) {
+        return SQLITE_OK;
+    }
 
     sEmbeddingJson = xllm__memory_embedding_json_stringify(pChunk->pfEmbedding, pChunk->uEmbeddingDim);
     if ( !sEmbeddingJson ) {
@@ -32958,7 +35886,7 @@ static int xllm__memory_sqlite_upsert_chunk_vector_locked(
     snprintf(
         sSql,
         sizeof(sSql),
-        "INSERT OR REPLACE INTO %s(rowid, embedding) VALUES(?1, ?2);",
+        "INSERT INTO %s(rowid, embedding) VALUES(?1, ?2);",
         pMemory->sVectorTableName
     );
     iRc = sqlite3_prepare_v2(pMemory->pSqliteDb, sSql, -1, &pStmt, NULL);
@@ -33096,7 +36024,9 @@ static int xllm__memory_sqlite_load_chunks(
 )
 {
     static const char *sSql =
-        "SELECT rowid, chunk_id, chunk_index, text_body, embedding_blob, embedding_dim "
+        "SELECT rowid, chunk_id, chunk_index, text_body, embedding_blob, embedding_dim, "
+        "memory_profile_id, chunk_profile_id, retrieval_profile_id, embed_profile_id, index_profile_id, profile_version, "
+        "content_hash, start_byte, end_byte, previous_chunk_id, next_chunk_id "
         "FROM xllm_memory_chunk "
         "WHERE namespace = ?1 AND scope = ?2 AND record_id = ?3 "
         "ORDER BY chunk_index ASC;";
@@ -33125,6 +36055,20 @@ static int xllm__memory_sqlite_load_chunks(
         tChunk.uChunkIndex = (uint32)sqlite3_column_int(pStmt, 2);
         tChunk.sText = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 3));
         tChunk.uEmbeddingDim = (uint32)sqlite3_column_int(pStmt, 5);
+        tChunk.sMemoryProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 6));
+        tChunk.sChunkProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 7));
+        tChunk.sRetrievalProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 8));
+        tChunk.sEmbedProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 9));
+        tChunk.sIndexProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 10));
+        tChunk.uProfileVersion = (uint32)sqlite3_column_int(pStmt, 11);
+        tChunk.uContentHash = (uint64)sqlite3_column_int64(pStmt, 12);
+        tChunk.iStartByte = (size_t)sqlite3_column_int64(pStmt, 13);
+        tChunk.iEndByte = (size_t)sqlite3_column_int64(pStmt, 14);
+        tChunk.sPreviousChunkId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 15));
+        tChunk.sNextChunkId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 16));
+        if ( tChunk.uContentHash == 0u ) {
+            tChunk.uContentHash = xllm__memory_hash_text(tChunk.sText);
+        }
         if ( tChunk.uEmbeddingDim > 0u ) {
             const void *pBlob = sqlite3_column_blob(pStmt, 4);
             int iBlobBytes = sqlite3_column_bytes(pStmt, 4);
@@ -33145,6 +36089,11 @@ static int xllm__memory_sqlite_load_chunks(
             sqlite3_finalize(pStmt);
             return SQLITE_NOMEM;
         }
+        if ( xllm__memory_chunk_assign_default_profiles(pMemory, pRecord, &tChunk) != XRT_NET_OK ) {
+            xllm__memory_chunk_free(&tChunk);
+            sqlite3_finalize(pStmt);
+            return SQLITE_NOMEM;
+        }
         if ( xllm__append_buffer(
                 (void **)&pRecord->pChunks,
                 sizeof(tChunk),
@@ -33157,6 +36106,10 @@ static int xllm__memory_sqlite_load_chunks(
             return SQLITE_NOMEM;
         }
     }
+    if ( xllm__memory_record_assign_chunk_adjacency(pRecord) != XRT_NET_OK ) {
+        sqlite3_finalize(pStmt);
+        return SQLITE_NOMEM;
+    }
 
     sqlite3_finalize(pStmt);
     return iRc == SQLITE_DONE ? SQLITE_OK : iRc;
@@ -33165,7 +36118,8 @@ static int xllm__memory_sqlite_load_chunks(
 static int xllm__memory_sqlite_load_records(xllm_memory *pMemory)
 {
     static const char *sSql =
-        "SELECT scope, record_id, title, source_uri, text_body, metadata_json, vendor_extra_json "
+        "SELECT scope, record_id, title, source_uri, text_body, metadata_json, vendor_extra_json, "
+        "memory_profile_id, retrieval_profile_id, embed_profile_id, index_profile_id, profile_version "
         "FROM xllm_memory_record "
         "WHERE namespace = ?1 "
         "ORDER BY scope ASC, record_id ASC;";
@@ -33194,7 +36148,17 @@ static int xllm__memory_sqlite_load_records(xllm_memory *pMemory)
         tRecord.sText = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 4));
         tRecord.tMetadata = xllm__memory_json_parse((const char *)sqlite3_column_text(pStmt, 5));
         tRecord.tVendorExtra = xllm__memory_json_parse((const char *)sqlite3_column_text(pStmt, 6));
+        tRecord.sMemoryProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 7));
+        tRecord.sRetrievalProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 8));
+        tRecord.sEmbedProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 9));
+        tRecord.sIndexProfileId = xllm__dup_cstr((const char *)sqlite3_column_text(pStmt, 10));
+        tRecord.uProfileVersion = (uint32)sqlite3_column_int(pStmt, 11);
         if ( !tRecord.sRecordId || !tRecord.sText ) {
+            xllm__memory_record_free(&tRecord);
+            sqlite3_finalize(pStmt);
+            return SQLITE_NOMEM;
+        }
+        if ( xllm__memory_record_assign_default_profiles(pMemory, &tRecord) != XRT_NET_OK ) {
             xllm__memory_record_free(&tRecord);
             sqlite3_finalize(pStmt);
             return SQLITE_NOMEM;
@@ -33246,6 +36210,10 @@ static int xllm__memory_sqlite_open(xllm_memory *pMemory)
     if ( iRc != SQLITE_OK ) {
         return iRc;
     }
+    iRc = xllm__memory_sqlite_sync_profile_meta_locked(pMemory);
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
     iRc = xllm__memory_sqlite_load_extension(pMemory);
     if ( iRc != SQLITE_OK ) {
         return iRc;
@@ -33292,6 +36260,10 @@ static int xllm__memory_sqlite_delete_record_locked(
     if ( iRc != SQLITE_OK ) {
         return iRc;
     }
+    iRc = xllm__memory_sqlite_delete_sparse_postings_for_record_locked(pMemory, eScope, sRecordId);
+    if ( iRc != SQLITE_OK ) {
+        return iRc;
+    }
 
     iRc = sqlite3_prepare_v2(pMemory->pSqliteDb, sSql, -1, &pStmt, NULL);
     if ( iRc != SQLITE_OK ) {
@@ -33312,12 +36284,15 @@ static int xllm__memory_sqlite_persist_record_locked(
 {
     static const char *sInsertRecordSql =
         "INSERT INTO xllm_memory_record("
-        "namespace, scope, record_id, title, source_uri, text_body, metadata_json, vendor_extra_json, updated_at"
-        ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP);";
+        "namespace, scope, record_id, title, source_uri, text_body, metadata_json, vendor_extra_json, "
+        "memory_profile_id, retrieval_profile_id, embed_profile_id, index_profile_id, profile_version, updated_at"
+        ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, CURRENT_TIMESTAMP);";
     static const char *sInsertChunkSql =
         "INSERT INTO xllm_memory_chunk("
-        "namespace, scope, record_id, chunk_index, chunk_id, text_body, embedding_blob, embedding_dim"
-        ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);";
+        "namespace, scope, record_id, chunk_index, chunk_id, text_body, embedding_blob, embedding_dim, "
+        "memory_profile_id, chunk_profile_id, retrieval_profile_id, embed_profile_id, index_profile_id, profile_version, "
+        "content_hash, start_byte, end_byte, previous_chunk_id, next_chunk_id"
+        ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19);";
     sqlite3_stmt *pRecordStmt = NULL;
     sqlite3_stmt *pChunkStmt = NULL;
     char *sMetadataJson = NULL;
@@ -33354,6 +36329,11 @@ static int xllm__memory_sqlite_persist_record_locked(
     sqlite3_bind_text(pRecordStmt, 6, pRecord->sText, -1, SQLITE_TRANSIENT);
     xllm__memory_sqlite_bind_nullable_text(pRecordStmt, 7, sMetadataJson);
     xllm__memory_sqlite_bind_nullable_text(pRecordStmt, 8, sVendorExtraJson);
+    xllm__memory_sqlite_bind_nullable_text(pRecordStmt, 9, pRecord->sMemoryProfileId);
+    xllm__memory_sqlite_bind_nullable_text(pRecordStmt, 10, pRecord->sRetrievalProfileId);
+    xllm__memory_sqlite_bind_nullable_text(pRecordStmt, 11, pRecord->sEmbedProfileId);
+    xllm__memory_sqlite_bind_nullable_text(pRecordStmt, 12, pRecord->sIndexProfileId);
+    sqlite3_bind_int(pRecordStmt, 13, (int)pRecord->uProfileVersion);
     iRc = sqlite3_step(pRecordStmt);
     if ( iRc != SQLITE_DONE ) {
         goto rollback;
@@ -33381,12 +36361,27 @@ static int xllm__memory_sqlite_persist_record_locked(
             pRecord->pChunks[i].pfEmbedding,
             pRecord->pChunks[i].uEmbeddingDim
         );
+        xllm__memory_sqlite_bind_nullable_text(pChunkStmt, 9, pRecord->pChunks[i].sMemoryProfileId);
+        xllm__memory_sqlite_bind_nullable_text(pChunkStmt, 10, pRecord->pChunks[i].sChunkProfileId);
+        xllm__memory_sqlite_bind_nullable_text(pChunkStmt, 11, pRecord->pChunks[i].sRetrievalProfileId);
+        xllm__memory_sqlite_bind_nullable_text(pChunkStmt, 12, pRecord->pChunks[i].sEmbedProfileId);
+        xllm__memory_sqlite_bind_nullable_text(pChunkStmt, 13, pRecord->pChunks[i].sIndexProfileId);
+        sqlite3_bind_int(pChunkStmt, 14, (int)pRecord->pChunks[i].uProfileVersion);
+        sqlite3_bind_int64(pChunkStmt, 15, (sqlite3_int64)pRecord->pChunks[i].uContentHash);
+        sqlite3_bind_int64(pChunkStmt, 16, (sqlite3_int64)pRecord->pChunks[i].iStartByte);
+        sqlite3_bind_int64(pChunkStmt, 17, (sqlite3_int64)pRecord->pChunks[i].iEndByte);
+        xllm__memory_sqlite_bind_nullable_text(pChunkStmt, 18, pRecord->pChunks[i].sPreviousChunkId);
+        xllm__memory_sqlite_bind_nullable_text(pChunkStmt, 19, pRecord->pChunks[i].sNextChunkId);
         iRc = sqlite3_step(pChunkStmt);
         if ( iRc != SQLITE_DONE ) {
             goto rollback;
         }
         pRecord->pChunks[i].iVectorRowId = (int64)sqlite3_last_insert_rowid(pMemory->pSqliteDb);
         iRc = xllm__memory_sqlite_upsert_chunk_vector_locked(pMemory, &pRecord->pChunks[i]);
+        if ( iRc != SQLITE_OK ) {
+            goto rollback;
+        }
+        iRc = xllm__memory_sqlite_insert_sparse_postings_locked(pMemory, pRecord, &pRecord->pChunks[i]);
         if ( iRc != SQLITE_OK ) {
             goto rollback;
         }
@@ -33521,9 +36516,13 @@ static int xllm__chunk_text(
         if ( iSoftEnd > iTextLength ) {
             iSoftEnd = iTextLength;
         }
-        iEnd = xllm__chunk_find_preferred_break(sText, iStart, iSoftEnd);
-        if ( iEnd <= iStart ) {
-            iEnd = iSoftEnd;
+        if ( iSoftEnd >= iTextLength ) {
+            iEnd = iTextLength;
+        } else {
+            iEnd = xllm__chunk_find_preferred_break(sText, iStart, iSoftEnd);
+            if ( iEnd <= iStart ) {
+                iEnd = iSoftEnd;
+            }
         }
 
         while ( iStart < iEnd && ((unsigned char)sText[iStart]) <= 0x20u ) {
@@ -33550,6 +36549,8 @@ static int xllm__chunk_text(
         memcpy(tChunk.sText, sText + iStart, iLen);
         tChunk.sText[iLen] = '\0';
         tChunk.uChunkIndex = uChunkIndex++;
+        tChunk.iStartByte = iStart;
+        tChunk.iEndByte = iEnd;
 
         if ( xllm__append_buffer(
                 (void **)ppChunks,
@@ -45768,6 +48769,7 @@ typedef struct {
     const char *sPoolingMode;
     bool bNormalize;
     uint32 uMaxInputTokens;
+    uint32 uEmbeddingDimensions;
 } xllm__memory_builtin_model_profile;
 
 typedef struct {
@@ -45781,7 +48783,8 @@ static const xllm__memory_builtin_model_profile XLLM__MEMORY_BUILTIN_E5_PROFILE 
     "passage: ",
     "mean",
     true,
-    512u
+    512u,
+    384u
 };
 
 static bool xllm__memory_builtin_path_exists(const char *sPath)
@@ -46107,6 +49110,81 @@ static void xllm__memory_builtin_embedder_probe_reset(
     memset(pProbe, 0, sizeof(*pProbe));
 }
 
+static const char *xllm__memory_builtin_embedder_kind_name(
+    xllm_memory_builtin_embedder_kind eKind
+)
+{
+    switch ( eKind ) {
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_HASH:
+            return "builtin_hash.v1";
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX:
+            return "multilingual-e5-small.onnx.v1";
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_NONE:
+        default:
+            return "none.v1";
+    }
+}
+
+static xvalue xllm__memory_builtin_make_asset_extra(
+    xvalue tUserExtra,
+    xllm_memory_builtin_embedder_kind eKind,
+    const xllm_memory_builtin_embedder_probe *pProbe,
+    uint32 uDimensions
+)
+{
+    xvalue tExtra;
+
+    tExtra = xllm__memory_create_shared_table_copy(tUserExtra);
+    if ( !tExtra ) {
+        return 0;
+    }
+
+    if ( !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_BUILTIN_KIND, 0u, (int64)eKind) ||
+         !xllm__memory_table_set_owned_text(
+            tExtra,
+            XLLM__MEMORY_EMBED_EXTRA_EMBEDDER_KIND,
+            xllm__memory_builtin_embedder_kind_name(eKind)
+         ) ) {
+        xvoUnref(tExtra);
+        return 0;
+    }
+
+    switch ( eKind ) {
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_HASH:
+            if ( !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_PROFILE_ID, "builtin_hash.v1") ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_MODEL_ID, "builtin-hash") ||
+                 !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_DIMENSIONS, 0u, (int64)uDimensions) ) {
+                xvoUnref(tExtra);
+                return 0;
+            }
+            break;
+
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX:
+            if ( !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_PROFILE_ID, "multilingual-e5-small.onnx.v1") ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_MODEL_ID, XLLM__MEMORY_BUILTIN_E5_PROFILE.sModelId) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_REPO_ID, XLLM__MEMORY_BUILTIN_E5_PROFILE.sRepoId) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_RUNTIME_DLL_PATH, pProbe ? pProbe->sResolvedRuntimeDllPath : NULL) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_MODEL_PATH, pProbe ? pProbe->sResolvedModelPath : NULL) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_TOKENIZER_PATH, pProbe ? pProbe->sResolvedTokenizerPath : NULL) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_QUERY_PREFIX, XLLM__MEMORY_BUILTIN_E5_PROFILE.sQueryPrefix) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_DOCUMENT_PREFIX, XLLM__MEMORY_BUILTIN_E5_PROFILE.sDocumentPrefix) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_POOLING_MODE, XLLM__MEMORY_BUILTIN_E5_PROFILE.sPoolingMode) ||
+                 !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_NORMALIZE, 0u, XLLM__MEMORY_BUILTIN_E5_PROFILE.bNormalize ? 1 : 0) ||
+                 !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_MAX_INPUT_TOKENS, 0u, (int64)XLLM__MEMORY_BUILTIN_E5_PROFILE.uMaxInputTokens) ||
+                 !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_DIMENSIONS, 0u, (int64)uDimensions) ) {
+                xvoUnref(tExtra);
+                return 0;
+            }
+            break;
+
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_NONE:
+        default:
+            break;
+    }
+
+    return tExtra;
+}
+
 static int xllm__memory_probe_builtin_embedder(
     const xllm_memory_builtin_embedder_options *pOptions,
     xllm_memory_builtin_embedder_probe *pProbe,
@@ -46308,8 +49386,17 @@ static int xllm__memory_make_builtin_embedder(
             pEmbedder->pfnCloneCtx = xllm__memory_builtin_hash_clone_ctx;
             pEmbedder->pfnDisposeCtx = xllm__memory_builtin_hash_dispose_ctx;
             pEmbedder->pCtx = pHash;
-            pEmbedder->tVendorExtra = pUseOptions->tVendorExtra;
-            xllm__xvalue_addref(pEmbedder->tVendorExtra);
+            pEmbedder->tVendorExtra = xllm__memory_builtin_make_asset_extra(
+                pUseOptions->tVendorExtra,
+                XLLM_MEMORY_BUILTIN_EMBEDDER_HASH,
+                NULL,
+                pHash->uDimensions
+            );
+            if ( !pEmbedder->tVendorExtra ) {
+                xllm_memory_embedder_reset(pEmbedder);
+                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate hash embedder asset metadata");
+                return XRT_NET_ERROR;
+            }
             return XRT_NET_OK;
         }
 
@@ -46341,8 +49428,18 @@ static int xllm__memory_make_builtin_embedder(
             pEmbedder->pfnCloneCtx = xllm__memory_builtin_e5_clone_ctx;
             pEmbedder->pfnDisposeCtx = xllm__memory_builtin_e5_dispose_ctx;
             pEmbedder->pCtx = pCtx;
-            pEmbedder->tVendorExtra = pUseOptions->tVendorExtra;
-            xllm__xvalue_addref(pEmbedder->tVendorExtra);
+            pEmbedder->tVendorExtra = xllm__memory_builtin_make_asset_extra(
+                pUseOptions->tVendorExtra,
+                XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX,
+                &tProbe,
+                XLLM__MEMORY_BUILTIN_E5_PROFILE.uEmbeddingDimensions
+            );
+            if ( !pEmbedder->tVendorExtra ) {
+                xllm__memory_builtin_embedder_probe_reset(&tProbe);
+                xllm_memory_embedder_reset(pEmbedder);
+                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate multilingual-e5-small asset metadata");
+                return XRT_NET_ERROR;
+            }
             xllm__memory_builtin_embedder_probe_reset(&tProbe);
             return XRT_NET_OK;
         }
@@ -46493,6 +49590,17 @@ XLLM_API void xllm_memory_options_init(xllm_memory_options *pOptions)
     pOptions->uDefaultMaxHits = 5u;
 }
 
+XLLM_API void xllm_memory_diagnostics_init(xllm_memory_diagnostics *pDiagnostics)
+{
+    if ( !pDiagnostics ) {
+        return;
+    }
+
+    memset(pDiagnostics, 0, sizeof(*pDiagnostics));
+    pDiagnostics->eScheme = XLLM_MEMORY_SCHEME_AUTO;
+    pDiagnostics->eBuiltinEmbedderKind = XLLM_MEMORY_BUILTIN_EMBEDDER_NONE;
+}
+
 XLLM_API void xllm_memory_ingest_options_init(xllm_memory_ingest_options *pOptions)
 {
     if ( !pOptions ) {
@@ -46502,6 +49610,58 @@ XLLM_API void xllm_memory_ingest_options_init(xllm_memory_ingest_options *pOptio
     memset(pOptions, 0, sizeof(*pOptions));
     pOptions->eScope = XLLM_MEMORY_SCOPE_KNOWLEDGE;
     pOptions->bReplaceExisting = true;
+}
+
+XLLM_API void xllm_memory_ingest_turn_response_options_init(xllm_memory_ingest_turn_response_options *pOptions)
+{
+    if ( !pOptions ) {
+        return;
+    }
+
+    memset(pOptions, 0, sizeof(*pOptions));
+    pOptions->eScope = XLLM_MEMORY_SCOPE_MEMORY;
+    pOptions->eExtractionPolicy = XLLM_MEMORY_EXTRACTION_POLICY_TURN_RESPONSE;
+    pOptions->bReplaceExisting = true;
+    pOptions->bUseStableIdentity = false;
+    pOptions->iPriority = 0;
+    pOptions->iExpiresAtUnix = 0;
+    pOptions->iUpdatedAtUnix = 0;
+    pOptions->bIncludeSystemPrompt = false;
+    pOptions->bIncludeContextBlocks = false;
+    pOptions->bIncludeThinking = false;
+}
+
+XLLM_API void xllm_memory_remove_expired_options_init(xllm_memory_remove_expired_options *pOptions)
+{
+    if ( !pOptions ) {
+        return;
+    }
+
+    memset(pOptions, 0, sizeof(*pOptions));
+    pOptions->eScope = XLLM_MEMORY_SCOPE_MEMORY;
+    pOptions->sSourceUriPrefix = XLLM__MEMORY_CONVERSATION_SOURCE_URI_PREFIX;
+    pOptions->sMetadataKey = XLLM__MEMORY_METADATA_KEY_EXPIRES_AT_UNIX;
+}
+
+XLLM_API void xllm_memory_remove_by_metadata_options_init(xllm_memory_remove_by_metadata_options *pOptions)
+{
+    if ( !pOptions ) {
+        return;
+    }
+
+    memset(pOptions, 0, sizeof(*pOptions));
+    pOptions->eScope = XLLM_MEMORY_SCOPE_ANY;
+}
+
+XLLM_API void xllm_memory_trim_conversation_options_init(xllm_memory_trim_conversation_options *pOptions)
+{
+    if ( !pOptions ) {
+        return;
+    }
+
+    memset(pOptions, 0, sizeof(*pOptions));
+    pOptions->eScope = XLLM_MEMORY_SCOPE_MEMORY;
+    pOptions->uKeepLatestRecords = 32u;
 }
 
 XLLM_API void xllm_memory_ingest_file_options_init(xllm_memory_ingest_file_options *pOptions)
@@ -46773,6 +49933,23 @@ XLLM_API void xllm_memory_context_options_init(xllm_memory_context_options *pOpt
     pOptions->iPriority = 10;
     pOptions->uMaxHits = 4u;
     pOptions->uMaxCharsPerHit = 600u;
+    pOptions->uMaxTotalChars = 0u;
+    pOptions->bDistinctByRecord = false;
+}
+
+XLLM_API void xllm_memory_turn_search_apply_options_init(xllm_memory_turn_search_apply_options *pOptions)
+{
+    if ( !pOptions ) {
+        return;
+    }
+
+    memset(pOptions, 0, sizeof(*pOptions));
+    xllm_memory_search_options_init(&pOptions->tSearchOptions);
+    xllm_memory_context_options_init(&pOptions->tContextOptions);
+    pOptions->eQueryMode = XLLM_MEMORY_TURN_QUERY_LAST_USER_TEXT;
+    pOptions->bIncludeSystemPrompt = false;
+    pOptions->bIncludeContextBlocks = false;
+    pOptions->uMaxQueryChars = 0u;
 }
 
 XLLM_API int xllm_memory_create(
@@ -46905,6 +50082,7 @@ XLLM_API void xllm_memory_destroy(xllm_memory *pMemory)
     xllm__free_cstr(&pMemory->sMemoryProfileId);
     xllm__free_cstr(&pMemory->sSqlitePath);
     xllm__free_cstr(&pMemory->sSqliteVectorExtensionPath);
+    xllm__free_cstr(&pMemory->sStoredMemoryProfileId);
     xllm__free_cstr(&pMemory->sVectorTableName);
     xllm__memory_embedder_release(&pMemory->tEmbedder, pMemory->bOwnsEmbedderCtx);
     xllm__xvalue_release(&pMemory->tVendorExtra);
@@ -46925,6 +50103,7 @@ XLLM_API int xllm_memory_ingest_text(
     const xllm_memory_ingest_options *pUseOptions = pOptions;
     xllm__memory_record_entry tRecord;
     size_t iExisting = (size_t)-1;
+    int iPersistRc = SQLITE_OK;
     size_t i;
 
     if ( !pMemory ) {
@@ -46960,6 +50139,11 @@ XLLM_API int xllm_memory_ingest_text(
         xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate memory record");
         return XRT_NET_ERROR;
     }
+    if ( xllm__memory_record_assign_default_profiles(pMemory, &tRecord) != XRT_NET_OK ) {
+        xllm__memory_record_free(&tRecord);
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate memory record profiles");
+        return XRT_NET_ERROR;
+    }
     if ( xllm__memory_record_rechunk(pMemory, &tRecord, pUseOptions->uChunkChars, pUseOptions->uChunkOverlapChars) != XRT_NET_OK ) {
         xllm__memory_record_free(&tRecord);
         xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to chunk memory record");
@@ -46986,19 +50170,41 @@ XLLM_API int xllm_memory_ingest_text(
             xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory record already exists");
             return XRT_NET_ERROR;
         }
-        if ( xllm__memory_sqlite_persist_record_locked(pMemory, &tRecord) != SQLITE_OK ) {
+        iPersistRc = xllm__memory_sqlite_persist_record_locked(pMemory, &tRecord);
+        if ( iPersistRc != SQLITE_OK ) {
+            char sBuffer[512];
+            const char *sSqliteMessage = (pMemory->pSqliteDb != NULL) ? sqlite3_errmsg(pMemory->pSqliteDb) : NULL;
             xrtMutexUnlock(pMemory->pMutex);
             xllm__memory_record_free(&tRecord);
-            xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to persist memory record to sqlite");
+            snprintf(
+                sBuffer,
+                sizeof(sBuffer),
+                "failed to persist memory record to sqlite rc=%d%s%s",
+                iPersistRc,
+                (sSqliteMessage && sSqliteMessage[0]) ? " msg=" : "",
+                (sSqliteMessage && sSqliteMessage[0]) ? sSqliteMessage : ""
+            );
+            xllm__error_set(pError, XLLM_ERROR_INTERNAL, sBuffer);
             return XRT_NET_ERROR;
         }
         xllm__memory_record_free(&pMemory->pRecords[iExisting]);
         pMemory->pRecords[iExisting] = tRecord;
     } else {
-        if ( xllm__memory_sqlite_persist_record_locked(pMemory, &tRecord) != SQLITE_OK ) {
+        iPersistRc = xllm__memory_sqlite_persist_record_locked(pMemory, &tRecord);
+        if ( iPersistRc != SQLITE_OK ) {
+            char sBuffer[512];
+            const char *sSqliteMessage = (pMemory->pSqliteDb != NULL) ? sqlite3_errmsg(pMemory->pSqliteDb) : NULL;
             xrtMutexUnlock(pMemory->pMutex);
             xllm__memory_record_free(&tRecord);
-            xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to persist memory record to sqlite");
+            snprintf(
+                sBuffer,
+                sizeof(sBuffer),
+                "failed to persist memory record to sqlite rc=%d%s%s",
+                iPersistRc,
+                (sSqliteMessage && sSqliteMessage[0]) ? " msg=" : "",
+                (sSqliteMessage && sSqliteMessage[0]) ? sSqliteMessage : ""
+            );
+            xllm__error_set(pError, XLLM_ERROR_INTERNAL, sBuffer);
             return XRT_NET_ERROR;
         }
         if ( xllm__append_buffer(
@@ -47018,6 +50224,132 @@ XLLM_API int xllm_memory_ingest_text(
     return XRT_NET_OK;
 }
 
+XLLM_API int xllm_memory_ingest_turn_response(
+    xllm_memory *pMemory,
+    const xllm_memory_ingest_turn_response_options *pOptions,
+    xllm_error *pError
+)
+{
+    xllm_memory_ingest_turn_response_options tDefaultOptions;
+    const xllm_memory_ingest_turn_response_options *pUseOptions = pOptions;
+    xllm_memory_ingest_options tIngestOptions;
+    char *sRecordId = NULL;
+    char *sTitle = NULL;
+    char *sSourceUri = NULL;
+    char *sTranscript = NULL;
+    xvalue tMetadata = 0;
+    int iStatus;
+    xllm_memory_extraction_policy eExtractionPolicy;
+
+    if ( !pMemory ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory handle is required");
+        return XRT_NET_ERROR;
+    }
+
+    if ( !pUseOptions ) {
+        xllm_memory_ingest_turn_response_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+    eExtractionPolicy = xllm__memory_resolve_extraction_policy(pUseOptions->eExtractionPolicy);
+    if ( pUseOptions->eScope != XLLM_MEMORY_SCOPE_MEMORY &&
+         pUseOptions->eScope != XLLM_MEMORY_SCOPE_KNOWLEDGE ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "turn_response ingest scope must be memory or knowledge");
+        return XRT_NET_ERROR;
+    }
+    if ( eExtractionPolicy == XLLM_MEMORY_EXTRACTION_POLICY_NONE ) {
+        return XRT_NET_OK;
+    }
+    if ( eExtractionPolicy != XLLM_MEMORY_EXTRACTION_POLICY_TURN_RESPONSE ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "unsupported turn_response extraction policy");
+        return XRT_NET_ERROR;
+    }
+    if ( !pUseOptions->pTurn && !pUseOptions->pResponse ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "turn_response ingest requires a turn, a response, or both");
+        return XRT_NET_ERROR;
+    }
+
+    sTitle = (pUseOptions->sTitle && pUseOptions->sTitle[0])
+        ? xllm__dup_cstr(pUseOptions->sTitle)
+        : xllm__dup_cstr("Conversation memory");
+    sSourceUri = xllm__memory_make_turn_response_source_uri(pUseOptions, pUseOptions->sRecordId);
+    sRecordId = xllm__memory_make_turn_response_record_id(pUseOptions, sSourceUri);
+    if ( !sTitle || !sRecordId ) {
+        xllm__free_cstr(&sRecordId);
+        xllm__free_cstr(&sTitle);
+        xllm__free_cstr(&sSourceUri);
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate turn_response ingest record metadata");
+        return XRT_NET_ERROR;
+    }
+    if ( !sSourceUri ) {
+        sSourceUri = xllm__memory_make_turn_response_source_uri(pUseOptions, sRecordId);
+    }
+    if ( !sSourceUri ) {
+        xllm__free_cstr(&sRecordId);
+        xllm__free_cstr(&sTitle);
+        xllm__free_cstr(&sSourceUri);
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate turn_response ingest source uri");
+        return XRT_NET_ERROR;
+    }
+
+    sTranscript = xllm__memory_build_turn_response_transcript(pUseOptions, pError);
+    if ( !sTranscript ) {
+        xllm__free_cstr(&sRecordId);
+        xllm__free_cstr(&sTitle);
+        xllm__free_cstr(&sSourceUri);
+        return XRT_NET_ERROR;
+    }
+
+    {
+        int64 iCreatedAtUnix = xllm__memory_lookup_record_metadata_int(
+            pMemory,
+            pUseOptions->eScope,
+            sRecordId,
+            XLLM__MEMORY_METADATA_KEY_CREATED_AT_UNIX
+        );
+        int64 iUpdatedAtUnix = (pUseOptions->iUpdatedAtUnix > 0) ? pUseOptions->iUpdatedAtUnix : xrtToUnixTime(xrtNow());
+
+        if ( iCreatedAtUnix <= 0 ) {
+            iCreatedAtUnix = iUpdatedAtUnix;
+        }
+        tMetadata = xllm__memory_make_turn_response_metadata(
+            pUseOptions->tMetadata,
+            pUseOptions,
+            iCreatedAtUnix,
+            iUpdatedAtUnix
+        );
+    }
+    if ( !tMetadata ) {
+        xllm__free_cstr(&sRecordId);
+        xllm__free_cstr(&sTitle);
+        xllm__free_cstr(&sSourceUri);
+        xrtFree(sTranscript);
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to build turn_response metadata");
+        return XRT_NET_ERROR;
+    }
+
+    xllm_memory_ingest_options_init(&tIngestOptions);
+    tIngestOptions.eScope = pUseOptions->eScope;
+    tIngestOptions.sRecordId = sRecordId;
+    tIngestOptions.sTitle = sTitle;
+    tIngestOptions.sSourceUri = sSourceUri;
+    tIngestOptions.sText = sTranscript;
+    tIngestOptions.bReplaceExisting = pUseOptions->bReplaceExisting;
+    tIngestOptions.uChunkChars = pUseOptions->uChunkChars;
+    tIngestOptions.uChunkOverlapChars = pUseOptions->uChunkOverlapChars;
+    tIngestOptions.tMetadata = tMetadata;
+    tIngestOptions.tVendorExtra = pUseOptions->tVendorExtra;
+    iStatus = xllm_memory_ingest_text(pMemory, &tIngestOptions, pError);
+
+    xvoUnref(tMetadata);
+    xllm__free_cstr(&sRecordId);
+    xllm__free_cstr(&sTitle);
+    xllm__free_cstr(&sSourceUri);
+    if ( sTranscript ) {
+        xrtFree(sTranscript);
+    }
+    return iStatus;
+}
+
 XLLM_API int xllm_memory_ingest_file(
     xllm_memory *pMemory,
     const xllm_memory_ingest_file_options *pOptions,
@@ -47031,7 +50363,9 @@ XLLM_API int xllm_memory_ingest_file(
     char *sRecordId = NULL;
     char *sTitle = NULL;
     char *sSourceUri = NULL;
+    xvalue tMetadata = 0;
     size_t iSize = 0u;
+    uint64 uContentHash = 0u;
     int iStatus;
 
     if ( !pMemory ) {
@@ -47057,6 +50391,7 @@ XLLM_API int xllm_memory_ingest_file(
         xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory ingest file is empty");
         return XRT_NET_ERROR;
     }
+    uContentHash = xllm__memory_hash_bytes(sText, iSize);
 
     if ( pUseOptions->sRecordId && pUseOptions->sRecordId[0] ) {
         sRecordId = xllm__dup_cstr(pUseOptions->sRecordId);
@@ -47085,6 +50420,15 @@ XLLM_API int xllm_memory_ingest_file(
         return XRT_NET_ERROR;
     }
 
+    if ( xllm__memory_make_file_content_metadata(pUseOptions->tMetadata, uContentHash, &tMetadata) != XRT_NET_OK ) {
+        xllm__free_cstr(&sRecordId);
+        xllm__free_cstr(&sTitle);
+        xllm__free_cstr(&sSourceUri);
+        xrtFree(sText);
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to prepare memory file content metadata");
+        return XRT_NET_ERROR;
+    }
+
     xllm_memory_ingest_options_init(&tTextOptions);
     tTextOptions.eScope = pUseOptions->eScope;
     tTextOptions.sRecordId = sRecordId;
@@ -47094,10 +50438,11 @@ XLLM_API int xllm_memory_ingest_file(
     tTextOptions.bReplaceExisting = pUseOptions->bReplaceExisting;
     tTextOptions.uChunkChars = pUseOptions->uChunkChars;
     tTextOptions.uChunkOverlapChars = pUseOptions->uChunkOverlapChars;
-    tTextOptions.tMetadata = pUseOptions->tMetadata;
+    tTextOptions.tMetadata = tMetadata;
     tTextOptions.tVendorExtra = pUseOptions->tVendorExtra;
     iStatus = xllm_memory_ingest_text(pMemory, &tTextOptions, pError);
 
+    xvoUnref(tMetadata);
     xllm__free_cstr(&sRecordId);
     xllm__free_cstr(&sTitle);
     xllm__free_cstr(&sSourceUri);
@@ -47764,6 +51109,16 @@ XLLM_API int xllm_memory_sync_file(
             bUnchanged = true;
         }
         xrtMutexUnlock(pMemory->pMutex);
+        if ( !bUnchanged ) {
+            bUnchanged = xllm__memory_existing_record_matches_file_content(
+                pMemory,
+                pUseOptions->eScope,
+                sRecordId,
+                pUseOptions->sPath,
+                uEffectiveMaxFileBytes,
+                NULL
+            );
+        }
         if ( bUnchanged ) {
             xvoUnref(tMetadata);
             (void)xllm__memory_append_skipped_file_info(&tSyncResult.tIngest.pSkippedFiles,
@@ -49639,17 +52994,15 @@ XLLM_API int xllm_memory_remove(
     for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
         bool bScopeMatches = (eScope == XLLM_MEMORY_SCOPE_ANY) || (pMemory->pRecords[i].eScope == eScope);
         if ( bScopeMatches && strcmp(pMemory->pRecords[i].sRecordId, sRecordId) == 0 ) {
-            size_t j;
-            if ( xllm__memory_sqlite_delete_record_locked(pMemory, pMemory->pRecords[i].eScope, sRecordId) != SQLITE_OK ) {
+            if ( xllm__memory_remove_record_at_locked(
+                    pMemory,
+                    i,
+                    pError,
+                    "failed to remove memory record from sqlite"
+                 ) != XRT_NET_OK ) {
                 xrtMutexUnlock(pMemory->pMutex);
-                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to remove memory record from sqlite");
                 return XRT_NET_ERROR;
             }
-            xllm__memory_record_free(&pMemory->pRecords[i]);
-            for ( j = i + 1u; j < pMemory->iRecordCount; ++j ) {
-                pMemory->pRecords[j - 1u] = pMemory->pRecords[j];
-            }
-            --pMemory->iRecordCount;
             xrtMutexUnlock(pMemory->pMutex);
             return XRT_NET_OK;
         }
@@ -49685,24 +53038,632 @@ XLLM_API int xllm_memory_remove_by_source_uri(
         bool bSourceUriMatches = pMemory->pRecords[i].sSourceUri && strcmp(pMemory->pRecords[i].sSourceUri, sSourceUri) == 0;
 
         if ( bScopeMatches && bSourceUriMatches ) {
-            size_t j;
-
-            if ( xllm__memory_sqlite_delete_record_locked(pMemory, pMemory->pRecords[i].eScope, pMemory->pRecords[i].sRecordId) != SQLITE_OK ) {
+            if ( xllm__memory_remove_record_at_locked(
+                    pMemory,
+                    i,
+                    pError,
+                    "failed to remove memory record from sqlite"
+                 ) != XRT_NET_OK ) {
                 xrtMutexUnlock(pMemory->pMutex);
-                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to remove memory record from sqlite");
                 return XRT_NET_ERROR;
             }
-            xllm__memory_record_free(&pMemory->pRecords[i]);
-            for ( j = i + 1u; j < pMemory->iRecordCount; ++j ) {
-                pMemory->pRecords[j - 1u] = pMemory->pRecords[j];
-            }
-            --pMemory->iRecordCount;
             ++uRemovedCount;
             continue;
         }
         ++i;
     }
     xrtMutexUnlock(pMemory->pMutex);
+    if ( puRemovedCount ) {
+        *puRemovedCount = uRemovedCount;
+    }
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_memory_remove_by_metadata(
+    xllm_memory *pMemory,
+    const xllm_memory_remove_by_metadata_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+)
+{
+    xllm_memory_remove_by_metadata_options tDefaultOptions;
+    const xllm_memory_remove_by_metadata_options *pUseOptions = pOptions;
+    uint32 uRemovedCount = 0u;
+    size_t i = 0u;
+
+    if ( puRemovedCount ) {
+        *puRemovedCount = 0u;
+    }
+    if ( !pMemory ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory remove by metadata requires memory handle");
+        return XRT_NET_ERROR;
+    }
+    if ( !pUseOptions ) {
+        xllm_memory_remove_by_metadata_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+    if ( !pUseOptions->sMetadataKey || !pUseOptions->sMetadataKey[0] ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory remove by metadata requires metadata_key");
+        return XRT_NET_ERROR;
+    }
+    if ( pUseOptions->eScope != XLLM_MEMORY_SCOPE_ANY &&
+         pUseOptions->eScope != XLLM_MEMORY_SCOPE_MEMORY &&
+         pUseOptions->eScope != XLLM_MEMORY_SCOPE_KNOWLEDGE ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory remove by metadata scope must be any, memory, or knowledge");
+        return XRT_NET_ERROR;
+    }
+
+    xrtMutexLock(pMemory->pMutex);
+    while ( i < pMemory->iRecordCount ) {
+        bool bScopeMatches =
+            (pUseOptions->eScope == XLLM_MEMORY_SCOPE_ANY) ||
+            (pMemory->pRecords[i].eScope == pUseOptions->eScope);
+        if ( bScopeMatches &&
+             xllm__memory_metadata_matches(
+                 pMemory->pRecords[i].tMetadata,
+                 pUseOptions->sMetadataKey,
+                 pUseOptions->sMetadataValue
+             ) ) {
+            if ( xllm__memory_remove_record_at_locked(
+                    pMemory,
+                    i,
+                    pError,
+                    "failed to remove memory record from sqlite"
+                 ) != XRT_NET_OK ) {
+                xrtMutexUnlock(pMemory->pMutex);
+                return XRT_NET_ERROR;
+            }
+            ++uRemovedCount;
+            continue;
+        }
+        ++i;
+    }
+    xrtMutexUnlock(pMemory->pMutex);
+
+    if ( puRemovedCount ) {
+        *puRemovedCount = uRemovedCount;
+    }
+    return XRT_NET_OK;
+}
+
+static int64 xllm__memory_metadata_updated_at(xvalue tMetadata)
+{
+    if ( !tMetadata || xvoType(tMetadata) != XVO_DT_TABLE ) {
+        return 0;
+    }
+
+    return xvoTableGetInt(tMetadata, (str)XLLM__MEMORY_METADATA_KEY_UPDATED_AT_UNIX, 0u);
+}
+
+static int xllm__memory_nullable_cstr_cmp(const char *sLeft, const char *sRight)
+{
+    if ( sLeft && sRight ) {
+        return strcmp(sLeft, sRight);
+    }
+    if ( sLeft ) {
+        return 1;
+    }
+    if ( sRight ) {
+        return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    size_t iIndex;
+    int64 iPriority;
+    int64 iUpdatedAtUnix;
+    size_t iTextLength;
+    size_t iChunkCount;
+    const char *sSourceUri;
+    const char *sRecordId;
+} xllm__memory_record_sort_entry;
+
+static int xllm__memory_record_sort_entry_compare_updated_desc(
+    const void *pLeftVoid,
+    const void *pRightVoid
+)
+{
+    const xllm__memory_record_sort_entry *pLeft = (const xllm__memory_record_sort_entry *)pLeftVoid;
+    const xllm__memory_record_sort_entry *pRight = (const xllm__memory_record_sort_entry *)pRightVoid;
+    int iCmp;
+
+    if ( pLeft && pRight ) {
+        if ( pLeft->iUpdatedAtUnix > pRight->iUpdatedAtUnix ) {
+            return -1;
+        }
+        if ( pLeft->iUpdatedAtUnix < pRight->iUpdatedAtUnix ) {
+            return 1;
+        }
+    }
+
+    iCmp = xllm__memory_nullable_cstr_cmp(pLeft ? pLeft->sSourceUri : NULL, pRight ? pRight->sSourceUri : NULL);
+    if ( iCmp != 0 ) {
+        return iCmp;
+    }
+    return xllm__memory_nullable_cstr_cmp(pLeft ? pLeft->sRecordId : NULL, pRight ? pRight->sRecordId : NULL);
+}
+
+static int xllm__memory_record_sort_entry_compare_priority_updated_desc(
+    const void *pLeftVoid,
+    const void *pRightVoid
+)
+{
+    const xllm__memory_record_sort_entry *pLeft = (const xllm__memory_record_sort_entry *)pLeftVoid;
+    const xllm__memory_record_sort_entry *pRight = (const xllm__memory_record_sort_entry *)pRightVoid;
+
+    if ( pLeft && pRight ) {
+        if ( pLeft->iPriority > pRight->iPriority ) {
+            return -1;
+        }
+        if ( pLeft->iPriority < pRight->iPriority ) {
+            return 1;
+        }
+    }
+    return xllm__memory_record_sort_entry_compare_updated_desc(pLeftVoid, pRightVoid);
+}
+
+static int xllm__memory_record_sort_entry_compare_index_desc(
+    const void *pLeftVoid,
+    const void *pRightVoid
+)
+{
+    const xllm__memory_record_sort_entry *pLeft = (const xllm__memory_record_sort_entry *)pLeftVoid;
+    const xllm__memory_record_sort_entry *pRight = (const xllm__memory_record_sort_entry *)pRightVoid;
+
+    if ( pLeft && pRight ) {
+        if ( pLeft->iIndex > pRight->iIndex ) {
+            return -1;
+        }
+        if ( pLeft->iIndex < pRight->iIndex ) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int xllm__memory_record_info_compare_updated_desc(
+    const void *pLeftVoid,
+    const void *pRightVoid
+)
+{
+    const xllm_memory_record_info *pLeft = (const xllm_memory_record_info *)pLeftVoid;
+    const xllm_memory_record_info *pRight = (const xllm_memory_record_info *)pRightVoid;
+    int64 iLeftUpdatedAt = xllm__memory_metadata_updated_at(pLeft ? pLeft->tMetadata : 0);
+    int64 iRightUpdatedAt = xllm__memory_metadata_updated_at(pRight ? pRight->tMetadata : 0);
+    int iCmp;
+
+    if ( iLeftUpdatedAt > iRightUpdatedAt ) {
+        return -1;
+    }
+    if ( iLeftUpdatedAt < iRightUpdatedAt ) {
+        return 1;
+    }
+
+    iCmp = xllm__memory_nullable_cstr_cmp(pLeft ? pLeft->sSourceUri : NULL, pRight ? pRight->sSourceUri : NULL);
+    if ( iCmp != 0 ) {
+        return iCmp;
+    }
+    return xllm__memory_nullable_cstr_cmp(pLeft ? pLeft->sRecordId : NULL, pRight ? pRight->sRecordId : NULL);
+}
+
+static int xllm__memory_chunk_info_compare_updated_desc(
+    const void *pLeftVoid,
+    const void *pRightVoid
+)
+{
+    const xllm_memory_chunk_info *pLeft = (const xllm_memory_chunk_info *)pLeftVoid;
+    const xllm_memory_chunk_info *pRight = (const xllm_memory_chunk_info *)pRightVoid;
+    int64 iLeftUpdatedAt = xllm__memory_metadata_updated_at(pLeft ? pLeft->tMetadata : 0);
+    int64 iRightUpdatedAt = xllm__memory_metadata_updated_at(pRight ? pRight->tMetadata : 0);
+    int iCmp;
+
+    if ( iLeftUpdatedAt > iRightUpdatedAt ) {
+        return -1;
+    }
+    if ( iLeftUpdatedAt < iRightUpdatedAt ) {
+        return 1;
+    }
+
+    iCmp = xllm__memory_nullable_cstr_cmp(pLeft ? pLeft->sSourceUri : NULL, pRight ? pRight->sSourceUri : NULL);
+    if ( iCmp != 0 ) {
+        return iCmp;
+    }
+    if ( pLeft && pRight ) {
+        if ( pLeft->uChunkIndex < pRight->uChunkIndex ) {
+            return -1;
+        }
+        if ( pLeft->uChunkIndex > pRight->uChunkIndex ) {
+            return 1;
+        }
+    }
+    iCmp = xllm__memory_nullable_cstr_cmp(pLeft ? pLeft->sRecordId : NULL, pRight ? pRight->sRecordId : NULL);
+    if ( iCmp != 0 ) {
+        return iCmp;
+    }
+    return xllm__memory_nullable_cstr_cmp(pLeft ? pLeft->sChunkId : NULL, pRight ? pRight->sChunkId : NULL);
+}
+
+static int xllm__memory_record_info_trim_sorted_result(
+    xllm_memory_record_list_result *pResult,
+    size_t iOffset,
+    size_t iLimit,
+    xllm_error *pError
+)
+{
+    xllm_memory_record_info *pTrimmed = NULL;
+    size_t iSelectedCount = 0u;
+    size_t i;
+
+    if ( !pResult ) {
+        return XRT_NET_ERROR;
+    }
+    if ( iOffset >= pResult->iRecordCount ) {
+        xllm__memory_record_info_array_reset(pResult->pRecords, pResult->iRecordCount);
+        pResult->pRecords = NULL;
+        pResult->iRecordCount = 0u;
+        return XRT_NET_OK;
+    }
+
+    iSelectedCount = pResult->iRecordCount - iOffset;
+    if ( iSelectedCount > iLimit ) {
+        iSelectedCount = iLimit;
+    }
+    pTrimmed = (xllm_memory_record_info *)xrtCalloc(iSelectedCount > 0u ? iSelectedCount : 1u, sizeof(*pTrimmed));
+    if ( iSelectedCount > 0u && !pTrimmed ) {
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate trimmed memory record list");
+        return XRT_NET_ERROR;
+    }
+    for ( i = 0u; i < iSelectedCount; ++i ) {
+        pTrimmed[i] = pResult->pRecords[iOffset + i];
+        memset(&pResult->pRecords[iOffset + i], 0, sizeof(pResult->pRecords[iOffset + i]));
+    }
+    xllm__memory_record_info_array_reset(pResult->pRecords, pResult->iRecordCount);
+    pResult->pRecords = pTrimmed;
+    pResult->iRecordCount = iSelectedCount;
+    return XRT_NET_OK;
+}
+
+static void xllm__memory_chunk_info_array_reset(
+    xllm_memory_chunk_info *pInfos,
+    size_t iInfoCount
+)
+{
+    size_t i;
+
+    if ( !pInfos ) {
+        return;
+    }
+    for ( i = 0u; i < iInfoCount; ++i ) {
+        xllm__memory_chunk_info_reset(&pInfos[i]);
+    }
+    xrtFree(pInfos);
+}
+
+static int xllm__memory_chunk_info_trim_sorted_result(
+    xllm_memory_chunk_list_result *pResult,
+    size_t iOffset,
+    size_t iLimit,
+    xllm_error *pError
+)
+{
+    xllm_memory_chunk_info *pTrimmed = NULL;
+    size_t iSelectedCount = 0u;
+    size_t i;
+
+    if ( !pResult ) {
+        return XRT_NET_ERROR;
+    }
+    if ( iOffset >= pResult->iChunkCount ) {
+        xllm__memory_chunk_info_array_reset(pResult->pChunks, pResult->iChunkCount);
+        pResult->pChunks = NULL;
+        pResult->iChunkCount = 0u;
+        return XRT_NET_OK;
+    }
+
+    iSelectedCount = pResult->iChunkCount - iOffset;
+    if ( iSelectedCount > iLimit ) {
+        iSelectedCount = iLimit;
+    }
+    pTrimmed = (xllm_memory_chunk_info *)xrtCalloc(iSelectedCount > 0u ? iSelectedCount : 1u, sizeof(*pTrimmed));
+    if ( iSelectedCount > 0u && !pTrimmed ) {
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate trimmed memory chunk list");
+        return XRT_NET_ERROR;
+    }
+    for ( i = 0u; i < iSelectedCount; ++i ) {
+        pTrimmed[i] = pResult->pChunks[iOffset + i];
+        memset(&pResult->pChunks[iOffset + i], 0, sizeof(pResult->pChunks[iOffset + i]));
+    }
+    xllm__memory_chunk_info_array_reset(pResult->pChunks, pResult->iChunkCount);
+    pResult->pChunks = pTrimmed;
+    pResult->iChunkCount = iSelectedCount;
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_memory_remove_by_conversation(
+    xllm_memory *pMemory,
+    xllm_memory_scope eScope,
+    const char *sConversationId,
+    const char *sTurnId,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+)
+{
+    uint32 uRemovedCount = 0u;
+    size_t i = 0u;
+
+    if ( puRemovedCount ) {
+        *puRemovedCount = 0u;
+    }
+    if ( !pMemory || !sConversationId || !sConversationId[0] ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory remove by conversation requires conversation_id");
+        return XRT_NET_ERROR;
+    }
+
+    xrtMutexLock(pMemory->pMutex);
+    while ( i < pMemory->iRecordCount ) {
+        if ( xllm__memory_record_matches_filters(
+                &pMemory->pRecords[i],
+                eScope,
+                sConversationId,
+                sTurnId,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL
+             ) ) {
+            if ( xllm__memory_remove_record_at_locked(
+                    pMemory,
+                    i,
+                    pError,
+                    "failed to remove conversation memory record from sqlite"
+                 ) != XRT_NET_OK ) {
+                xrtMutexUnlock(pMemory->pMutex);
+                return XRT_NET_ERROR;
+            }
+            ++uRemovedCount;
+            continue;
+        }
+        ++i;
+    }
+    xrtMutexUnlock(pMemory->pMutex);
+    if ( puRemovedCount ) {
+        *puRemovedCount = uRemovedCount;
+    }
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_memory_trim_conversation(
+    xllm_memory *pMemory,
+    const xllm_memory_trim_conversation_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+)
+{
+    xllm_memory_trim_conversation_options tDefaultOptions;
+    const xllm_memory_trim_conversation_options *pUseOptions = pOptions;
+    xllm__memory_record_sort_entry *pMatches = NULL;
+    int (*fnKeepOrder)(const void *, const void *) = xllm__memory_record_sort_entry_compare_updated_desc;
+    size_t iMatchCount = 0u;
+    size_t iRemoveCount = 0u;
+    size_t iWrite = 0u;
+    size_t iKeepCount = 0u;
+    uint64 uKeptChars = 0u;
+    uint64 uKeptChunks = 0u;
+    uint32 uRemovedCount = 0u;
+    size_t i;
+
+    if ( puRemovedCount ) {
+        *puRemovedCount = 0u;
+    }
+    if ( !pMemory ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory trim conversation requires memory handle");
+        return XRT_NET_ERROR;
+    }
+    if ( !pUseOptions ) {
+        xllm_memory_trim_conversation_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+    if ( !pUseOptions->sConversationId || !pUseOptions->sConversationId[0] ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory trim conversation requires conversation_id");
+        return XRT_NET_ERROR;
+    }
+    if ( pUseOptions->tPreferPriorityDesc.bSet && pUseOptions->tPreferPriorityDesc.bValue ) {
+        fnKeepOrder = xllm__memory_record_sort_entry_compare_priority_updated_desc;
+    }
+
+    xrtMutexLock(pMemory->pMutex);
+    for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
+        if ( xllm__memory_record_matches_filters(
+                &pMemory->pRecords[i],
+                pUseOptions->eScope,
+                pUseOptions->sConversationId,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL
+             ) ) {
+            ++iMatchCount;
+        }
+    }
+
+    if ( iMatchCount == 0u ) {
+        xrtMutexUnlock(pMemory->pMutex);
+        return XRT_NET_OK;
+    }
+
+    pMatches = (xllm__memory_record_sort_entry *)xrtCalloc(iMatchCount, sizeof(*pMatches));
+    if ( !pMatches ) {
+        xrtMutexUnlock(pMemory->pMutex);
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate conversation trim candidate list");
+        return XRT_NET_ERROR;
+    }
+
+    for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
+        if ( xllm__memory_record_matches_filters(
+                &pMemory->pRecords[i],
+                pUseOptions->eScope,
+                pUseOptions->sConversationId,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL,
+                NULL
+             ) ) {
+            pMatches[iWrite].iIndex = i;
+            pMatches[iWrite].iPriority = xllm__memory_record_priority(&pMemory->pRecords[i]);
+            pMatches[iWrite].iUpdatedAtUnix = xllm__memory_metadata_updated_at(pMemory->pRecords[i].tMetadata);
+            pMatches[iWrite].iTextLength = pMemory->pRecords[i].sText ? strlen(pMemory->pRecords[i].sText) : 0u;
+            pMatches[iWrite].iChunkCount = pMemory->pRecords[i].iChunkCount;
+            pMatches[iWrite].sSourceUri = pMemory->pRecords[i].sSourceUri;
+            pMatches[iWrite].sRecordId = pMemory->pRecords[i].sRecordId;
+            ++iWrite;
+        }
+    }
+
+    qsort(pMatches, iMatchCount, sizeof(*pMatches), fnKeepOrder);
+    for ( i = 0u; i < iMatchCount; ++i ) {
+        bool bKeep = true;
+        uint64 uCandidateChars = (uint64)pMatches[i].iTextLength;
+        uint64 uCandidateChunks = (uint64)pMatches[i].iChunkCount;
+
+        if ( iKeepCount >= (size_t)pUseOptions->uKeepLatestRecords ) {
+            bKeep = false;
+        }
+        if ( bKeep &&
+             pUseOptions->uMaxTotalChars > 0u &&
+             (uKeptChars + uCandidateChars) > pUseOptions->uMaxTotalChars ) {
+            bKeep = false;
+        }
+        if ( bKeep &&
+             pUseOptions->uMaxTotalChunks > 0u &&
+             (uKeptChunks + uCandidateChunks) > (uint64)pUseOptions->uMaxTotalChunks ) {
+            bKeep = false;
+        }
+
+        if ( bKeep ) {
+            ++iKeepCount;
+            uKeptChars += uCandidateChars;
+            uKeptChunks += uCandidateChunks;
+        } else {
+            pMatches[iRemoveCount++] = pMatches[i];
+        }
+    }
+
+    if ( iRemoveCount > 1u ) {
+        qsort(
+            pMatches,
+            iRemoveCount,
+            sizeof(*pMatches),
+            xllm__memory_record_sort_entry_compare_index_desc
+        );
+    }
+
+    for ( i = 0u; i < iRemoveCount; ++i ) {
+        if ( xllm__memory_remove_record_at_locked(
+                pMemory,
+                pMatches[i].iIndex,
+                pError,
+                "failed to trim conversation memory record from sqlite"
+             ) != XRT_NET_OK ) {
+            xrtMutexUnlock(pMemory->pMutex);
+            xrtFree(pMatches);
+            return XRT_NET_ERROR;
+        }
+        ++uRemovedCount;
+    }
+    xrtMutexUnlock(pMemory->pMutex);
+    xrtFree(pMatches);
+
+    if ( puRemovedCount ) {
+        *puRemovedCount = uRemovedCount;
+    }
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_memory_remove_expired(
+    xllm_memory *pMemory,
+    const xllm_memory_remove_expired_options *pOptions,
+    uint32 *puRemovedCount,
+    xllm_error *pError
+)
+{
+    xllm_memory_remove_expired_options tDefaultOptions;
+    const xllm_memory_remove_expired_options *pUseOptions = pOptions;
+    const char *sMetadataKey;
+    const char *sSourceUriPrefix;
+    int64 iNowUnix;
+    uint32 uRemovedCount = 0u;
+    size_t i = 0u;
+
+    if ( puRemovedCount ) {
+        *puRemovedCount = 0u;
+    }
+    if ( !pMemory ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory remove_expired requires memory handle");
+        return XRT_NET_ERROR;
+    }
+
+    if ( !pUseOptions ) {
+        xllm_memory_remove_expired_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+
+    sMetadataKey = (pUseOptions->sMetadataKey && pUseOptions->sMetadataKey[0])
+        ? pUseOptions->sMetadataKey
+        : XLLM__MEMORY_METADATA_KEY_EXPIRES_AT_UNIX;
+    sSourceUriPrefix = (pUseOptions->sSourceUriPrefix && pUseOptions->sSourceUriPrefix[0])
+        ? pUseOptions->sSourceUriPrefix
+        : NULL;
+    iNowUnix = (pUseOptions->iNowUnix > 0) ? pUseOptions->iNowUnix : xrtToUnixTime(xrtNow());
+
+    xrtMutexLock(pMemory->pMutex);
+    while ( i < pMemory->iRecordCount ) {
+        const xllm__memory_record_entry *pRecord = &pMemory->pRecords[i];
+        bool bScopeMatches = (pUseOptions->eScope == XLLM_MEMORY_SCOPE_ANY) || (pRecord->eScope == pUseOptions->eScope);
+        bool bSourceUriMatches = true;
+        int64 iExpiresAtUnix = 0;
+
+        if ( sSourceUriPrefix ) {
+            size_t iPrefixLength = strlen(sSourceUriPrefix);
+            bSourceUriMatches =
+                pRecord->sSourceUri &&
+                strncmp(pRecord->sSourceUri, sSourceUriPrefix, iPrefixLength) == 0;
+        }
+        if ( pRecord->tMetadata && xvoType(pRecord->tMetadata) == XVO_DT_TABLE ) {
+            iExpiresAtUnix = xvoTableGetInt(pRecord->tMetadata, sMetadataKey, 0u);
+        }
+
+        if ( bScopeMatches && bSourceUriMatches && iExpiresAtUnix > 0 && iExpiresAtUnix <= iNowUnix ) {
+            if ( xllm__memory_remove_record_at_locked(
+                    pMemory,
+                    i,
+                    pError,
+                    "failed to remove expired memory record from sqlite"
+                 ) != XRT_NET_OK ) {
+                xrtMutexUnlock(pMemory->pMutex);
+                return XRT_NET_ERROR;
+            }
+            ++uRemovedCount;
+            continue;
+        }
+        ++i;
+    }
+    xrtMutexUnlock(pMemory->pMutex);
+
     if ( puRemovedCount ) {
         *puRemovedCount = uRemovedCount;
     }
@@ -49719,11 +53680,13 @@ XLLM_API int xllm_memory_search(
     xllm_memory_search_options tDefaultOptions;
     const xllm_memory_search_options *pUseOptions = pOptions;
     xllm_memory_embedding tQueryEmbedding;
+    xllm__memory_sparse_query tSparseQuery;
     xllm__memory_vector_candidate *pVectorCandidates = NULL;
     size_t iVectorCandidateCount = 0u;
     size_t iMaxHits;
     uint32 uVectorCandidateLimit;
     double fMinScore;
+    int64 iNowUnix = 0;
     size_t i;
 
     if ( !pMemory || !pResult ) {
@@ -49746,6 +53709,7 @@ XLLM_API int xllm_memory_search(
     }
 
     memset(&tQueryEmbedding, 0, sizeof(tQueryEmbedding));
+    xllm__memory_sparse_query_init(&tSparseQuery, pUseOptions->sQuery);
     xllm_memory_search_result_reset(pResult);
     pResult->tVendorExtra = pUseOptions->tVendorExtra;
     xllm__xvalue_addref(pResult->tVendorExtra);
@@ -49755,6 +53719,9 @@ XLLM_API int xllm_memory_search(
     }
     uVectorCandidateLimit = (uint32)((iMaxHits * 8u) + 8u);
     fMinScore = pUseOptions->tMinScore.bSet ? pUseOptions->tMinScore.fValue : 0.25;
+    if ( pUseOptions->bSkipExpired || pUseOptions->tRecencyWeight.bSet ) {
+        iNowUnix = pUseOptions->iNowUnix > 0 ? pUseOptions->iNowUnix : xrtToUnixTime(xrtNow());
+    }
     if ( pMemory->bEnableHybridSearch && pMemory->tEmbedder.pfnEmbedText ) {
         if ( xllm__memory_embed_text(
                 &pMemory->tEmbedder,
@@ -49769,6 +53736,7 @@ XLLM_API int xllm_memory_search(
     }
 
     xrtMutexLock(pMemory->pMutex);
+    xllm__memory_sparse_query_prepare_corpus_locked(pMemory, &tSparseQuery);
     if ( tQueryEmbedding.pfValues && tQueryEmbedding.uValueCount > 0u ) {
         if ( xllm__memory_sqlite_query_vectors_locked(
                 pMemory,
@@ -49784,11 +53752,15 @@ XLLM_API int xllm_memory_search(
     }
     for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
         const xllm__memory_record_entry *pRecord = &pMemory->pRecords[i];
+        double fPriorityBoost = xllm__memory_score_priority_boost(pRecord, pUseOptions);
+        double fRecencyBoost = xllm__memory_score_recency_boost(pRecord, pUseOptions, iNowUnix);
         size_t j;
 
         if ( !xllm__memory_record_matches_filters(
                 pRecord,
                 pUseOptions->eScope,
+                pUseOptions->sConversationId,
+                pUseOptions->sTurnId,
                 pUseOptions->sRecordId,
                 pUseOptions->sSourceUri,
                 pUseOptions->sRecordIdContains,
@@ -49800,25 +53772,52 @@ XLLM_API int xllm_memory_search(
              ) ) {
             continue;
         }
+        if ( pUseOptions->bSkipExpired && xllm__memory_record_is_expired(pRecord, iNowUnix) ) {
+            continue;
+        }
 
         for ( j = 0u; j < pRecord->iChunkCount; ++j ) {
+            double fLexicalScore = 0.0;
+            double fVectorScore = 0.0;
+            double fRrfScore = 0.0;
+            uint32 uLexicalRank = 0u;
+            uint32 uVectorRank = 0u;
             double fScore = xllm__memory_score_chunk(
                 pMemory,
+                &tSparseQuery,
                 &tQueryEmbedding,
                 pVectorCandidates,
                 iVectorCandidateCount,
                 pUseOptions->sQuery,
-                &pRecord->pChunks[j]
+                pRecord,
+                &pRecord->pChunks[j],
+                &fLexicalScore,
+                &fVectorScore,
+                &fRrfScore,
+                &uLexicalRank,
+                &uVectorRank
             );
             xllm_memory_hit tHit;
 
             if ( !xllm__memory_ascii_contains(pRecord->pChunks[j].sText, pUseOptions->sTextContains) ) {
                 continue;
             }
+            fScore += fPriorityBoost + fRecencyBoost;
             if ( fScore < fMinScore ) {
                 continue;
             }
-            if ( xllm__memory_hit_clone_from_chunk(&tHit, pRecord, &pRecord->pChunks[j], fScore, pUseOptions->uMaxCharsPerHit) != XRT_NET_OK ) {
+            if ( xllm__memory_hit_clone_from_chunk(
+                    &tHit,
+                    pRecord,
+                    &pRecord->pChunks[j],
+                    fScore,
+                    fLexicalScore,
+                    fVectorScore,
+                    fRrfScore,
+                    uLexicalRank,
+                    uVectorRank,
+                    pUseOptions->uMaxCharsPerHit
+                 ) != XRT_NET_OK ) {
                 xrtMutexUnlock(pMemory->pMutex);
                 if ( pVectorCandidates ) {
                     xrtFree(pVectorCandidates);
@@ -49848,10 +53847,61 @@ XLLM_API int xllm_memory_search(
     return XRT_NET_OK;
 }
 
+static int xllm__memory_make_context_block_from_search_result(
+    const xllm_memory_search_result *pResult,
+    const xllm_memory_context_options *pOptions,
+    xllm_context_block *pBlock,
+    xllm_error *pError
+);
+
+static int xllm__memory_append_context_block(
+    xllm_context_block **ppContextBlocks,
+    size_t *piContextBlockCount,
+    xllm_context_block *pBlock,
+    xllm_error *pError
+);
+
 XLLM_API int xllm_memory_apply_search_to_request(
     xllm_request *pRequest,
     const xllm_memory_search_result *pResult,
     const xllm_memory_context_options *pOptions,
+    xllm_error *pError
+)
+{
+    xllm_context_block tBlock;
+    int iStatus;
+
+    if ( !pRequest || !pResult || pResult->iHitCount == 0u ) {
+        return XRT_NET_OK;
+    }
+
+    memset(&tBlock, 0, sizeof(tBlock));
+    iStatus = xllm__memory_make_context_block_from_search_result(pResult, pOptions, &tBlock, pError);
+    if ( iStatus != XRT_NET_OK ) {
+        return iStatus;
+    }
+    if ( tBlock.iMessageCount == 0u || !tBlock.pMessages ) {
+        return XRT_NET_OK;
+    }
+
+    iStatus = xllm__memory_append_context_block(
+        &pRequest->pContextBlocks,
+        &pRequest->iContextBlockCount,
+        &tBlock,
+        pError
+    );
+    if ( iStatus != XRT_NET_OK ) {
+        xllm__context_block_free(&tBlock);
+        return iStatus;
+    }
+
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_make_context_block_from_search_result(
+    const xllm_memory_search_result *pResult,
+    const xllm_memory_context_options *pOptions,
+    xllm_context_block *pBlock,
     xllm_error *pError
 )
 {
@@ -49861,14 +53911,20 @@ XLLM_API int xllm_memory_apply_search_to_request(
     xllm_message tMessage;
     xllm_content_part tPart;
     xllm_context_block_kind eKind;
-    xllm_context_block *pNewBlocks;
+    size_t iCandidateCount;
+    size_t iMaxHitCount;
     size_t iHitCount;
+    size_t iSelectedHitCount = 0u;
     size_t iBufferSize = 64u;
     size_t i;
+    size_t *pSelectedHitIndices = NULL;
+    size_t *pTextLengths = NULL;
     char *sText = NULL;
     size_t iOffset = 0u;
+    uint64 uRemainingTotalChars = 0u;
+    bool bHasTotalCharsBudget = false;
 
-    if ( !pRequest || !pResult || pResult->iHitCount == 0u ) {
+    if ( !pResult || !pBlock || pResult->iHitCount == 0u ) {
         return XRT_NET_OK;
     }
 
@@ -49877,16 +53933,64 @@ XLLM_API int xllm_memory_apply_search_to_request(
         pUseOptions = &tDefaultOptions;
     }
 
-    iHitCount = pResult->iHitCount;
-    if ( pUseOptions->uMaxHits > 0u && iHitCount > (size_t)pUseOptions->uMaxHits ) {
-        iHitCount = (size_t)pUseOptions->uMaxHits;
+    iCandidateCount = pResult->iHitCount;
+    iMaxHitCount = pUseOptions->uMaxHits > 0u ? (size_t)pUseOptions->uMaxHits : iCandidateCount;
+    if ( iMaxHitCount > iCandidateCount ) {
+        iMaxHitCount = iCandidateCount;
+    }
+    bHasTotalCharsBudget = pUseOptions->uMaxTotalChars > 0u;
+    uRemainingTotalChars = (uint64)pUseOptions->uMaxTotalChars;
+    pSelectedHitIndices = (size_t *)xrtCalloc(iCandidateCount > 0u ? iCandidateCount : 1u, sizeof(*pSelectedHitIndices));
+    pTextLengths = (size_t *)xrtCalloc(iCandidateCount > 0u ? iCandidateCount : 1u, sizeof(*pTextLengths));
+    if ( (iCandidateCount > 0u && !pSelectedHitIndices) ||
+         (iCandidateCount > 0u && !pTextLengths) ) {
+        xrtFree(pSelectedHitIndices);
+        xrtFree(pTextLengths);
+        xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate memory context hit lengths");
+        return XRT_NET_ERROR;
     }
 
-    for ( i = 0u; i < iHitCount; ++i ) {
+    for ( i = 0u; i < iCandidateCount; ++i ) {
         size_t iTextLength = pResult->pHits[i].sText ? strlen(pResult->pHits[i].sText) : 0u;
+        size_t j;
+        bool bDuplicateRecord = false;
+
+        if ( iSelectedHitCount >= iMaxHitCount ) {
+            break;
+        }
+        if ( pUseOptions->tMinScore.bSet && pResult->pHits[i].fScore < pUseOptions->tMinScore.fValue ) {
+            continue;
+        }
+        if ( pUseOptions->bDistinctByRecord ) {
+            for ( j = 0u; j < iSelectedHitCount; ++j ) {
+                const xllm_memory_hit *pSelectedHit = &pResult->pHits[pSelectedHitIndices[j]];
+                const char *sSelectedRecordId = pSelectedHit->sRecordId ? pSelectedHit->sRecordId : "";
+                const char *sCandidateRecordId = pResult->pHits[i].sRecordId ? pResult->pHits[i].sRecordId : "";
+
+                if ( strcmp(sSelectedRecordId, sCandidateRecordId) == 0 ) {
+                    bDuplicateRecord = true;
+                    break;
+                }
+            }
+        }
+        if ( bDuplicateRecord ) {
+            continue;
+        }
         if ( pUseOptions->uMaxCharsPerHit > 0u && iTextLength > (size_t)pUseOptions->uMaxCharsPerHit ) {
             iTextLength = (size_t)pUseOptions->uMaxCharsPerHit;
         }
+        if ( bHasTotalCharsBudget ) {
+            if ( uRemainingTotalChars == 0u ) {
+                break;
+            }
+            if ( (uint64)iTextLength > uRemainingTotalChars ) {
+                iTextLength = (size_t)uRemainingTotalChars;
+            }
+            uRemainingTotalChars -= (uint64)iTextLength;
+        }
+        pSelectedHitIndices[iSelectedHitCount] = i;
+        pTextLengths[iSelectedHitCount] = iTextLength;
+        ++iSelectedHitCount;
         iBufferSize += 160u + iTextLength;
         if ( pResult->pHits[i].sTitle ) {
             iBufferSize += strlen(pResult->pHits[i].sTitle);
@@ -49898,12 +54002,20 @@ XLLM_API int xllm_memory_apply_search_to_request(
             iBufferSize += strlen(pResult->pHits[i].sRecordId);
         }
     }
+    iHitCount = iSelectedHitCount;
+    if ( iHitCount == 0u ) {
+        xrtFree(pSelectedHitIndices);
+        xrtFree(pTextLengths);
+        return XRT_NET_OK;
+    }
     if ( pUseOptions->sLabel ) {
         iBufferSize += strlen(pUseOptions->sLabel);
     }
 
     sText = (char *)xrtCalloc(iBufferSize + 1u, sizeof(char));
     if ( !sText ) {
+        xrtFree(pSelectedHitIndices);
+        xrtFree(pTextLengths);
         xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate memory context text");
         return XRT_NET_ERROR;
     }
@@ -49918,11 +54030,8 @@ XLLM_API int xllm_memory_apply_search_to_request(
         (unsigned)iHitCount
     );
     for ( i = 0u; i < iHitCount && iOffset < iBufferSize; ++i ) {
-        const xllm_memory_hit *pHit = &pResult->pHits[i];
-        size_t iTextLength = pHit->sText ? strlen(pHit->sText) : 0u;
-        if ( pUseOptions->uMaxCharsPerHit > 0u && iTextLength > (size_t)pUseOptions->uMaxCharsPerHit ) {
-            iTextLength = (size_t)pUseOptions->uMaxCharsPerHit;
-        }
+        const xllm_memory_hit *pHit = &pResult->pHits[pSelectedHitIndices[i]];
+        size_t iTextLength = pTextLengths[i];
 
         iOffset += (size_t)snprintf(
             sText + iOffset,
@@ -49942,6 +54051,10 @@ XLLM_API int xllm_memory_apply_search_to_request(
             iOffset += (size_t)snprintf(sText + iOffset, iBufferSize + 1u - iOffset, "Content:\n%.*s\n", (int)iTextLength, pHit->sText ? pHit->sText : "");
         }
     }
+    xrtFree(pSelectedHitIndices);
+    pSelectedHitIndices = NULL;
+    xrtFree(pTextLengths);
+    pTextLengths = NULL;
 
     memset(&tPart, 0, sizeof(tPart));
     tPart.eKind = XLLM_PART_TEXT;
@@ -49955,6 +54068,8 @@ XLLM_API int xllm_memory_apply_search_to_request(
     tMessage.pParts = (xllm_content_part *)xrtCalloc(1u, sizeof(xllm_content_part));
     if ( !tMessage.pParts ) {
         xllm__content_part_free(&tPart);
+        xrtFree(pSelectedHitIndices);
+        xrtFree(pTextLengths);
         xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate memory context message");
         return XRT_NET_ERROR;
     }
@@ -49973,6 +54088,8 @@ XLLM_API int xllm_memory_apply_search_to_request(
     if ( !tBlock.pMessages ) {
         xllm__message_free(&tMessage);
         xllm__xvalue_release(&tBlock.tVendorExtra);
+        xrtFree(pSelectedHitIndices);
+        xrtFree(pTextLengths);
         xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate memory context block");
         return XRT_NET_ERROR;
     }
@@ -49980,20 +54097,222 @@ XLLM_API int xllm_memory_apply_search_to_request(
     memset(&tMessage, 0, sizeof(tMessage));
     tBlock.iMessageCount = 1u;
 
+    *pBlock = tBlock;
+    memset(&tBlock, 0, sizeof(tBlock));
+    return XRT_NET_OK;
+}
+
+static int xllm__memory_append_context_block(
+    xllm_context_block **ppContextBlocks,
+    size_t *piContextBlockCount,
+    xllm_context_block *pBlock,
+    xllm_error *pError
+)
+{
+    xllm_context_block *pNewBlocks;
+
+    if ( !ppContextBlocks || !piContextBlockCount || !pBlock ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "invalid memory context append target");
+        return XRT_NET_ERROR;
+    }
+
     pNewBlocks = (xllm_context_block *)xrtRealloc(
-        pRequest->pContextBlocks,
-        (pRequest->iContextBlockCount + 1u) * sizeof(xllm_context_block)
+        *ppContextBlocks,
+        (*piContextBlockCount + 1u) * sizeof(xllm_context_block)
     );
     if ( !pNewBlocks ) {
-        xllm__context_block_free(&tBlock);
         xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to append memory context block");
         return XRT_NET_ERROR;
     }
 
-    pRequest->pContextBlocks = pNewBlocks;
-    pRequest->pContextBlocks[pRequest->iContextBlockCount] = tBlock;
-    ++pRequest->iContextBlockCount;
+    *ppContextBlocks = pNewBlocks;
+    (*ppContextBlocks)[*piContextBlockCount] = *pBlock;
+    ++(*piContextBlockCount);
+    memset(pBlock, 0, sizeof(*pBlock));
     return XRT_NET_OK;
+}
+
+XLLM_API int xllm_memory_apply_search_to_turn(
+    xllm_turn *pTurn,
+    const xllm_memory_search_result *pResult,
+    const xllm_memory_context_options *pOptions,
+    xllm_error *pError
+)
+{
+    xllm_context_block tBlock;
+    int iStatus;
+
+    if ( !pTurn || !pResult || pResult->iHitCount == 0u ) {
+        return XRT_NET_OK;
+    }
+
+    memset(&tBlock, 0, sizeof(tBlock));
+    iStatus = xllm__memory_make_context_block_from_search_result(pResult, pOptions, &tBlock, pError);
+    if ( iStatus != XRT_NET_OK ) {
+        return iStatus;
+    }
+    if ( tBlock.iMessageCount == 0u || !tBlock.pMessages ) {
+        return XRT_NET_OK;
+    }
+
+    iStatus = xllm__memory_append_context_block(
+        &pTurn->pContextBlocks,
+        &pTurn->iContextBlockCount,
+        &tBlock,
+        pError
+    );
+    if ( iStatus != XRT_NET_OK ) {
+        xllm__context_block_free(&tBlock);
+        return iStatus;
+    }
+
+    return XRT_NET_OK;
+}
+
+XLLM_API int xllm_memory_search_and_apply_to_request(
+    xllm_memory *pMemory,
+    const xllm_memory_search_options *pSearchOptions,
+    xllm_request *pRequest,
+    const xllm_memory_context_options *pContextOptions,
+    xllm_error *pError
+)
+{
+    xllm_memory_search_result tSearchResult;
+    int iStatus;
+
+    memset(&tSearchResult, 0, sizeof(tSearchResult));
+    iStatus = xllm_memory_search(pMemory, pSearchOptions, &tSearchResult, pError);
+    if ( iStatus != XRT_NET_OK ) {
+        return iStatus;
+    }
+
+    iStatus = xllm_memory_apply_search_to_request(pRequest, &tSearchResult, pContextOptions, pError);
+    xllm_memory_search_result_reset(&tSearchResult);
+    return iStatus;
+}
+
+XLLM_API int xllm_memory_search_and_apply_to_turn(
+    xllm_memory *pMemory,
+    const xllm_memory_search_options *pSearchOptions,
+    xllm_turn *pTurn,
+    const xllm_memory_context_options *pContextOptions,
+    xllm_error *pError
+)
+{
+    xllm_memory_search_result tSearchResult;
+    int iStatus;
+
+    memset(&tSearchResult, 0, sizeof(tSearchResult));
+    iStatus = xllm_memory_search(pMemory, pSearchOptions, &tSearchResult, pError);
+    if ( iStatus != XRT_NET_OK ) {
+        return iStatus;
+    }
+
+    iStatus = xllm_memory_apply_search_to_turn(pTurn, &tSearchResult, pContextOptions, pError);
+    xllm_memory_search_result_reset(&tSearchResult);
+    return iStatus;
+}
+
+static int xllm__memory_search_and_apply_from_turn(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_request *pRequest,
+    xllm_turn *pTurn,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+)
+{
+    xllm_memory_turn_search_apply_options tDefaultOptions;
+    const xllm_memory_turn_search_apply_options *pUseOptions = pOptions;
+    xllm_memory_search_options tSearchOptions;
+    xllm_memory_search_result tSearchResult;
+    char *sDerivedQuery = NULL;
+    int iStatus;
+
+    if ( !pMemory || !pSourceTurn || (!pRequest && !pTurn) ) {
+        xllm__error_set(
+            pError,
+            XLLM_ERROR_INVALID_REQUEST,
+            "memory turn search/apply requires memory, source turn, and apply target"
+        );
+        return XRT_NET_ERROR;
+    }
+
+    if ( !pUseOptions ) {
+        xllm_memory_turn_search_apply_options_init(&tDefaultOptions);
+        pUseOptions = &tDefaultOptions;
+    }
+
+    memset(&tSearchResult, 0, sizeof(tSearchResult));
+    tSearchOptions = pUseOptions->tSearchOptions;
+    if ( !tSearchOptions.sQuery || !tSearchOptions.sQuery[0] ) {
+        iStatus = xllm__memory_build_search_query_from_turn(pSourceTurn, pUseOptions, &sDerivedQuery, pError);
+        if ( iStatus != XRT_NET_OK ) {
+            return iStatus;
+        }
+        tSearchOptions.sQuery = sDerivedQuery;
+    }
+
+    iStatus = xllm_memory_search(pMemory, &tSearchOptions, &tSearchResult, pError);
+    if ( iStatus == XRT_NET_OK ) {
+        if ( pRequest ) {
+            iStatus = xllm_memory_apply_search_to_request(
+                pRequest,
+                &tSearchResult,
+                &pUseOptions->tContextOptions,
+                pError
+            );
+        } else {
+            iStatus = xllm_memory_apply_search_to_turn(
+                pTurn,
+                &tSearchResult,
+                &pUseOptions->tContextOptions,
+                pError
+            );
+        }
+    }
+
+    xllm_memory_search_result_reset(&tSearchResult);
+    if ( sDerivedQuery ) {
+        xrtFree(sDerivedQuery);
+    }
+    return iStatus;
+}
+
+XLLM_API int xllm_memory_search_and_apply_from_turn_to_request(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_request *pRequest,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+)
+{
+    return xllm__memory_search_and_apply_from_turn(
+        pMemory,
+        pSourceTurn,
+        pRequest,
+        NULL,
+        pOptions,
+        pError
+    );
+}
+
+XLLM_API int xllm_memory_search_and_apply_from_turn_to_turn(
+    xllm_memory *pMemory,
+    const xllm_turn *pSourceTurn,
+    xllm_turn *pTurn,
+    const xllm_memory_turn_search_apply_options *pOptions,
+    xllm_error *pError
+)
+{
+    return xllm__memory_search_and_apply_from_turn(
+        pMemory,
+        pSourceTurn,
+        NULL,
+        pTurn,
+        pOptions,
+        pError
+    );
 }
 
 XLLM_API int xllm_memory_list_records(
@@ -50009,6 +54328,8 @@ XLLM_API int xllm_memory_list_records(
     size_t iLimit;
     size_t iMatched = 0u;
     size_t iCapacity = 0u;
+    int64 iNowUnix = 0;
+    bool bSortByUpdatedAtDesc = false;
     size_t i;
 
     if ( !pMemory || !pResult ) {
@@ -50031,6 +54352,10 @@ XLLM_API int xllm_memory_list_records(
     xllm__xvalue_addref(pResult->tVendorExtra);
     iOffset = (size_t)pUseOptions->uOffset;
     iLimit = pUseOptions->uMaxItems > 0u ? (size_t)pUseOptions->uMaxItems : 32u;
+    bSortByUpdatedAtDesc = pUseOptions->tSortByUpdatedAtDesc.bSet && pUseOptions->tSortByUpdatedAtDesc.bValue;
+    if ( pUseOptions->bSkipExpired ) {
+        iNowUnix = pUseOptions->iNowUnix > 0 ? pUseOptions->iNowUnix : xrtToUnixTime(xrtNow());
+    }
 
     xrtMutexLock(pMemory->pMutex);
     for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
@@ -50039,6 +54364,8 @@ XLLM_API int xllm_memory_list_records(
         if ( !xllm__memory_record_matches_filters(
                 &pMemory->pRecords[i],
                 pUseOptions->eScope,
+                pUseOptions->sConversationId,
+                pUseOptions->sTurnId,
                 pUseOptions->sRecordId,
                 pUseOptions->sSourceUri,
                 pUseOptions->sRecordIdContains,
@@ -50050,11 +54377,16 @@ XLLM_API int xllm_memory_list_records(
              ) ) {
             continue;
         }
-        if ( iMatched++ < iOffset ) {
+        if ( pUseOptions->bSkipExpired && xllm__memory_record_is_expired(&pMemory->pRecords[i], iNowUnix) ) {
             continue;
         }
-        if ( pResult->iRecordCount >= iLimit ) {
-            break;
+        if ( !bSortByUpdatedAtDesc ) {
+            if ( iMatched++ < iOffset ) {
+                continue;
+            }
+            if ( pResult->iRecordCount >= iLimit ) {
+                break;
+            }
         }
         if ( xllm__memory_record_info_clone(&tInfo, &pMemory->pRecords[i]) != XRT_NET_OK ) {
             xrtMutexUnlock(pMemory->pMutex);
@@ -50075,8 +54407,25 @@ XLLM_API int xllm_memory_list_records(
             xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to append memory record info");
             return XRT_NET_ERROR;
         }
+        if ( bSortByUpdatedAtDesc ) {
+            ++iMatched;
+        }
     }
     xrtMutexUnlock(pMemory->pMutex);
+    if ( bSortByUpdatedAtDesc && pResult->iRecordCount > 1u ) {
+        qsort(
+            pResult->pRecords,
+            pResult->iRecordCount,
+            sizeof(*pResult->pRecords),
+            xllm__memory_record_info_compare_updated_desc
+        );
+    }
+    if ( bSortByUpdatedAtDesc ) {
+        if ( xllm__memory_record_info_trim_sorted_result(pResult, iOffset, iLimit, pError) != XRT_NET_OK ) {
+            xllm_memory_record_list_result_reset(pResult);
+            return XRT_NET_ERROR;
+        }
+    }
     return XRT_NET_OK;
 }
 
@@ -50093,6 +54442,8 @@ XLLM_API int xllm_memory_list_chunks(
     size_t iLimit;
     size_t iMatched = 0u;
     size_t iCapacity = 0u;
+    int64 iNowUnix = 0;
+    bool bSortByUpdatedAtDesc = false;
     size_t i;
 
     if ( !pMemory || !pResult ) {
@@ -50115,10 +54466,18 @@ XLLM_API int xllm_memory_list_chunks(
     xllm__xvalue_addref(pResult->tVendorExtra);
     iOffset = (size_t)pUseOptions->uOffset;
     iLimit = pUseOptions->uMaxItems > 0u ? (size_t)pUseOptions->uMaxItems : 32u;
+    bSortByUpdatedAtDesc = pUseOptions->tSortByUpdatedAtDesc.bSet && pUseOptions->tSortByUpdatedAtDesc.bValue;
+    if ( pUseOptions->bSkipExpired ) {
+        iNowUnix = pUseOptions->iNowUnix > 0 ? pUseOptions->iNowUnix : xrtToUnixTime(xrtNow());
+    }
 
     xrtMutexLock(pMemory->pMutex);
     for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
         size_t j;
+
+        if ( pUseOptions->bSkipExpired && xllm__memory_record_is_expired(&pMemory->pRecords[i], iNowUnix) ) {
+            continue;
+        }
 
         for ( j = 0u; j < pMemory->pRecords[i].iChunkCount; ++j ) {
             xllm_memory_chunk_info tInfo;
@@ -50126,12 +54485,14 @@ XLLM_API int xllm_memory_list_chunks(
             if ( !xllm__memory_chunk_matches_filters(&pMemory->pRecords[i], &pMemory->pRecords[i].pChunks[j], pUseOptions) ) {
                 continue;
             }
-            if ( iMatched++ < iOffset ) {
-                continue;
-            }
-            if ( pResult->iChunkCount >= iLimit ) {
-                xrtMutexUnlock(pMemory->pMutex);
-                return XRT_NET_OK;
+            if ( !bSortByUpdatedAtDesc ) {
+                if ( iMatched++ < iOffset ) {
+                    continue;
+                }
+                if ( pResult->iChunkCount >= iLimit ) {
+                    xrtMutexUnlock(pMemory->pMutex);
+                    return XRT_NET_OK;
+                }
             }
             if ( xllm__memory_chunk_info_clone(
                     &tInfo,
@@ -50157,9 +54518,26 @@ XLLM_API int xllm_memory_list_chunks(
                 xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to append memory chunk info");
                 return XRT_NET_ERROR;
             }
+            if ( bSortByUpdatedAtDesc ) {
+                ++iMatched;
+            }
         }
     }
     xrtMutexUnlock(pMemory->pMutex);
+    if ( bSortByUpdatedAtDesc && pResult->iChunkCount > 1u ) {
+        qsort(
+            pResult->pChunks,
+            pResult->iChunkCount,
+            sizeof(*pResult->pChunks),
+            xllm__memory_chunk_info_compare_updated_desc
+        );
+    }
+    if ( bSortByUpdatedAtDesc ) {
+        if ( xllm__memory_chunk_info_trim_sorted_result(pResult, iOffset, iLimit, pError) != XRT_NET_OK ) {
+            xllm_memory_chunk_list_result_reset(pResult);
+            return XRT_NET_ERROR;
+        }
+    }
     return XRT_NET_OK;
 }
 
@@ -50215,6 +54593,90 @@ XLLM_API size_t xllm_memory_chunk_count(const xllm_memory *pMemory, xllm_memory_
     }
     xrtMutexUnlock(pMemory->pMutex);
     return iCount;
+}
+
+XLLM_API int xllm_memory_get_diagnostics(
+    const xllm_memory *pMemory,
+    xllm_memory_diagnostics *pDiagnostics,
+    xllm_error *pError
+)
+{
+    size_t i;
+
+    if ( !pMemory || !pDiagnostics ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_REQUEST, "memory diagnostics requires memory and output");
+        return XRT_NET_ERROR;
+    }
+
+    xllm_memory_diagnostics_init(pDiagnostics);
+
+    xrtMutexLock(pMemory->pMutex);
+    pDiagnostics->eScheme = pMemory->eScheme;
+    pDiagnostics->sMemoryProfileId = pMemory->sMemoryProfileId;
+    pDiagnostics->sEmbedProfileId = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_PROFILE_ID);
+    pDiagnostics->sNamespace = pMemory->sNamespace;
+    pDiagnostics->sSqlitePath = pMemory->sSqlitePath;
+    pDiagnostics->sSqliteVectorExtensionPath = pMemory->sSqliteVectorExtensionPath;
+    pDiagnostics->eBuiltinEmbedderKind = (xllm_memory_builtin_embedder_kind)xllm__memory_embedder_extra_int(
+        &pMemory->tEmbedder,
+        XLLM__MEMORY_EMBED_EXTRA_BUILTIN_KIND,
+        (int64)XLLM_MEMORY_BUILTIN_EMBEDDER_NONE
+    );
+    pDiagnostics->sEmbedderKind = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_EMBEDDER_KIND);
+    pDiagnostics->sEmbedModelId = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_MODEL_ID);
+    pDiagnostics->sEmbedRepoId = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_REPO_ID);
+    pDiagnostics->sEmbedRuntimeDllPath = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_RUNTIME_DLL_PATH);
+    pDiagnostics->sEmbedModelPath = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_MODEL_PATH);
+    pDiagnostics->sEmbedTokenizerPath = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_TOKENIZER_PATH);
+    pDiagnostics->sEmbedQueryPrefix = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_QUERY_PREFIX);
+    pDiagnostics->sEmbedDocumentPrefix = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_DOCUMENT_PREFIX);
+    pDiagnostics->sEmbedPoolingMode = xllm__memory_embedder_extra_text(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_POOLING_MODE);
+    pDiagnostics->bSqliteOpen = pMemory->pSqliteDb != NULL;
+    pDiagnostics->bSqliteVectorExtensionRequested = pMemory->bLoadSqliteVectorExtension;
+    pDiagnostics->bSqliteVectorExtensionLoaded = pMemory->bSqliteVectorExtensionLoaded;
+    pDiagnostics->bVectorTableReady = pMemory->bVectorTableReady;
+    pDiagnostics->bHybridSearchEnabled = pMemory->bEnableHybridSearch;
+    pDiagnostics->bEmbedderConfigured = xllm__memory_embedder_is_configured(&pMemory->tEmbedder);
+    pDiagnostics->bOwnsEmbedderCtx = pMemory->bOwnsEmbedderCtx;
+    pDiagnostics->bEmbedNormalize =
+        xllm__memory_embedder_extra_int(&pMemory->tEmbedder, XLLM__MEMORY_EMBED_EXTRA_NORMALIZE, 0) != 0;
+    pDiagnostics->bStorageProfileMatch =
+        !pMemory->sStoredMemoryProfileId ||
+        !pMemory->sMemoryProfileId ||
+        strcmp(pMemory->sStoredMemoryProfileId, pMemory->sMemoryProfileId) == 0;
+    pDiagnostics->uVectorDim = pMemory->uVectorDim;
+    pDiagnostics->uEmbedDimensions = (uint32)xllm__memory_embedder_extra_int(
+        &pMemory->tEmbedder,
+        XLLM__MEMORY_EMBED_EXTRA_DIMENSIONS,
+        0
+    );
+    pDiagnostics->uEmbedMaxInputTokens = (uint32)xllm__memory_embedder_extra_int(
+        &pMemory->tEmbedder,
+        XLLM__MEMORY_EMBED_EXTRA_MAX_INPUT_TOKENS,
+        0
+    );
+    pDiagnostics->uSqliteSchemaVersion = pMemory->uSqliteSchemaVersion;
+    pDiagnostics->uDefaultChunkChars = pMemory->uDefaultChunkChars;
+    pDiagnostics->uDefaultChunkOverlapChars = pMemory->uDefaultChunkOverlapChars;
+    pDiagnostics->uDefaultMaxHits = pMemory->uDefaultMaxHits;
+    pDiagnostics->fLexicalWeight = pMemory->fLexicalWeight;
+    pDiagnostics->fVectorWeight = pMemory->fVectorWeight;
+    pDiagnostics->sStoredMemoryProfileId = pMemory->sStoredMemoryProfileId;
+
+    for ( i = 0u; i < pMemory->iRecordCount; ++i ) {
+        const xllm__memory_record_entry *pRecord = &pMemory->pRecords[i];
+        pDiagnostics->iRecordCount += 1u;
+        pDiagnostics->iChunkCount += pRecord->iChunkCount;
+        if ( pRecord->eScope == XLLM_MEMORY_SCOPE_MEMORY ) {
+            pDiagnostics->iMemoryRecordCount += 1u;
+            pDiagnostics->iMemoryChunkCount += pRecord->iChunkCount;
+        } else if ( pRecord->eScope == XLLM_MEMORY_SCOPE_KNOWLEDGE ) {
+            pDiagnostics->iKnowledgeRecordCount += 1u;
+            pDiagnostics->iKnowledgeChunkCount += pRecord->iChunkCount;
+        }
+    }
+    xrtMutexUnlock(pMemory->pMutex);
+    return XRT_NET_OK;
 }
 
 XLLM_API void xllm_memory_search_result_reset(xllm_memory_search_result *pResult)

@@ -292,6 +292,8 @@ int main(void)
     }
     if ( require_true(strcmp(pRecord->sSourceUri, "conversation://conv-default") == 0, "default source_uri mismatch") != 0 ||
          require_true(pRecord->tMetadata && xvoType(pRecord->tMetadata) == XVO_DT_TABLE, "default metadata table missing") != 0 ||
+         require_true(strcmp((const char *)xvoTableGetText(pRecord->tMetadata, (str)"memory_type", 0u), "conversation.turn_response.v1") == 0, "memory_type metadata mismatch") != 0 ||
+         require_true(strcmp((const char *)xvoTableGetText(pRecord->tMetadata, (str)"extraction_policy", 0u), "turn_response") == 0, "extraction policy metadata mismatch") != 0 ||
          require_true(strcmp((const char *)xvoTableGetText(pRecord->tMetadata, (str)"conversation_kind", 0u), "turn_response") == 0, "conversation kind metadata mismatch") != 0 ||
          require_true((int)xvoTableGetInt(pRecord->tMetadata, (str)"turn_message_count", 0u) == 1, "turn message count metadata mismatch") != 0 ||
          require_true((int)xvoTableGetInt(pRecord->tMetadata, (str)"turn_context_block_count", 0u) == 1, "turn context block count metadata mismatch") != 0 ||

@@ -257,6 +257,48 @@ int main(void)
         return 11;
     }
 
+    if ( write_text_file(sSourcePath, "int main(void) { return 0; }\n") != 0 ) {
+        fprintf(stderr, "failed to rewrite source file with same content\n");
+        xllm_memory_destroy(pMemory);
+        xllm_runtime_destroy(pRuntime);
+        xllm_error_free(&tError);
+        return 10;
+    }
+
+    xllm_memory_ingest_directory_result_reset(&tResult);
+    iStatus = xllm_memory_ingest_workspace(pMemory, &tWorkspaceOptions, &tResult, &tError);
+    if ( iStatus != XRT_NET_OK ) {
+        fprintf(stderr, "same-content workspace ingest failed: %s\n", tError.sMessage ? tError.sMessage : "(null)");
+        xllm_memory_destroy(pMemory);
+        xllm_runtime_destroy(pRuntime);
+        xllm_error_free(&tError);
+        return 12;
+    }
+    if ( tResult.uVisitedFileCount != 3u ||
+         tResult.uIngestedFileCount != 0u ||
+         tResult.uCreatedRecordCount != 0u ||
+         tResult.uUpdatedRecordCount != 0u ||
+         tResult.iCreatedDetailCount != 0u ||
+         tResult.iUpdatedDetailCount != 0u ||
+         tResult.iSkippedDetailCount != 3u ||
+         tResult.uSkippedFileCount != 3u ||
+         tResult.uFailedFileCount != 0u ) {
+        fprintf(stderr, "unexpected same-content ingest result\n");
+        xllm_memory_destroy(pMemory);
+        xllm_runtime_destroy(pRuntime);
+        xllm_error_free(&tError);
+        return 13;
+    }
+    if ( !find_skipped_file(tResult.pSkippedFiles, tResult.iSkippedDetailCount, "README.md", XLLM_MEMORY_SKIP_UNCHANGED) ||
+         !find_skipped_file(tResult.pSkippedFiles, tResult.iSkippedDetailCount, "src\\main.c", XLLM_MEMORY_SKIP_UNCHANGED) ||
+         !find_skipped_file(tResult.pSkippedFiles, tResult.iSkippedDetailCount, "docs\\large.md", XLLM_MEMORY_SKIP_TOO_LARGE) ) {
+        fprintf(stderr, "unexpected skipped file details after same-content ingest\n");
+        xllm_memory_destroy(pMemory);
+        xllm_runtime_destroy(pRuntime);
+        xllm_error_free(&tError);
+        return 14;
+    }
+
     if ( write_text_file(sSourcePath, "int main(void) { return 1; } /* changed */\n") != 0 ) {
         fprintf(stderr, "failed to rewrite source file\n");
         xllm_memory_destroy(pMemory);

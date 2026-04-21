@@ -14,6 +14,7 @@ typedef struct {
     const char *sPoolingMode;
     bool bNormalize;
     uint32 uMaxInputTokens;
+    uint32 uEmbeddingDimensions;
 } xllm__memory_builtin_model_profile;
 
 typedef struct {
@@ -27,7 +28,8 @@ static const xllm__memory_builtin_model_profile XLLM__MEMORY_BUILTIN_E5_PROFILE 
     "passage: ",
     "mean",
     true,
-    512u
+    512u,
+    384u
 };
 
 static bool xllm__memory_builtin_path_exists(const char *sPath)
@@ -353,6 +355,81 @@ static void xllm__memory_builtin_embedder_probe_reset(
     memset(pProbe, 0, sizeof(*pProbe));
 }
 
+static const char *xllm__memory_builtin_embedder_kind_name(
+    xllm_memory_builtin_embedder_kind eKind
+)
+{
+    switch ( eKind ) {
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_HASH:
+            return "builtin_hash.v1";
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX:
+            return "multilingual-e5-small.onnx.v1";
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_NONE:
+        default:
+            return "none.v1";
+    }
+}
+
+static xvalue xllm__memory_builtin_make_asset_extra(
+    xvalue tUserExtra,
+    xllm_memory_builtin_embedder_kind eKind,
+    const xllm_memory_builtin_embedder_probe *pProbe,
+    uint32 uDimensions
+)
+{
+    xvalue tExtra;
+
+    tExtra = xllm__memory_create_shared_table_copy(tUserExtra);
+    if ( !tExtra ) {
+        return 0;
+    }
+
+    if ( !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_BUILTIN_KIND, 0u, (int64)eKind) ||
+         !xllm__memory_table_set_owned_text(
+            tExtra,
+            XLLM__MEMORY_EMBED_EXTRA_EMBEDDER_KIND,
+            xllm__memory_builtin_embedder_kind_name(eKind)
+         ) ) {
+        xvoUnref(tExtra);
+        return 0;
+    }
+
+    switch ( eKind ) {
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_HASH:
+            if ( !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_PROFILE_ID, "builtin_hash.v1") ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_MODEL_ID, "builtin-hash") ||
+                 !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_DIMENSIONS, 0u, (int64)uDimensions) ) {
+                xvoUnref(tExtra);
+                return 0;
+            }
+            break;
+
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX:
+            if ( !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_PROFILE_ID, "multilingual-e5-small.onnx.v1") ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_MODEL_ID, XLLM__MEMORY_BUILTIN_E5_PROFILE.sModelId) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_REPO_ID, XLLM__MEMORY_BUILTIN_E5_PROFILE.sRepoId) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_RUNTIME_DLL_PATH, pProbe ? pProbe->sResolvedRuntimeDllPath : NULL) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_MODEL_PATH, pProbe ? pProbe->sResolvedModelPath : NULL) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_TOKENIZER_PATH, pProbe ? pProbe->sResolvedTokenizerPath : NULL) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_QUERY_PREFIX, XLLM__MEMORY_BUILTIN_E5_PROFILE.sQueryPrefix) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_DOCUMENT_PREFIX, XLLM__MEMORY_BUILTIN_E5_PROFILE.sDocumentPrefix) ||
+                 !xllm__memory_table_set_owned_text(tExtra, XLLM__MEMORY_EMBED_EXTRA_POOLING_MODE, XLLM__MEMORY_BUILTIN_E5_PROFILE.sPoolingMode) ||
+                 !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_NORMALIZE, 0u, XLLM__MEMORY_BUILTIN_E5_PROFILE.bNormalize ? 1 : 0) ||
+                 !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_MAX_INPUT_TOKENS, 0u, (int64)XLLM__MEMORY_BUILTIN_E5_PROFILE.uMaxInputTokens) ||
+                 !xvoTableSetInt(tExtra, (str)XLLM__MEMORY_EMBED_EXTRA_DIMENSIONS, 0u, (int64)uDimensions) ) {
+                xvoUnref(tExtra);
+                return 0;
+            }
+            break;
+
+        case XLLM_MEMORY_BUILTIN_EMBEDDER_NONE:
+        default:
+            break;
+    }
+
+    return tExtra;
+}
+
 static int xllm__memory_probe_builtin_embedder(
     const xllm_memory_builtin_embedder_options *pOptions,
     xllm_memory_builtin_embedder_probe *pProbe,
@@ -554,8 +631,17 @@ static int xllm__memory_make_builtin_embedder(
             pEmbedder->pfnCloneCtx = xllm__memory_builtin_hash_clone_ctx;
             pEmbedder->pfnDisposeCtx = xllm__memory_builtin_hash_dispose_ctx;
             pEmbedder->pCtx = pHash;
-            pEmbedder->tVendorExtra = pUseOptions->tVendorExtra;
-            xllm__xvalue_addref(pEmbedder->tVendorExtra);
+            pEmbedder->tVendorExtra = xllm__memory_builtin_make_asset_extra(
+                pUseOptions->tVendorExtra,
+                XLLM_MEMORY_BUILTIN_EMBEDDER_HASH,
+                NULL,
+                pHash->uDimensions
+            );
+            if ( !pEmbedder->tVendorExtra ) {
+                xllm_memory_embedder_reset(pEmbedder);
+                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate hash embedder asset metadata");
+                return XRT_NET_ERROR;
+            }
             return XRT_NET_OK;
         }
 
@@ -587,8 +673,18 @@ static int xllm__memory_make_builtin_embedder(
             pEmbedder->pfnCloneCtx = xllm__memory_builtin_e5_clone_ctx;
             pEmbedder->pfnDisposeCtx = xllm__memory_builtin_e5_dispose_ctx;
             pEmbedder->pCtx = pCtx;
-            pEmbedder->tVendorExtra = pUseOptions->tVendorExtra;
-            xllm__xvalue_addref(pEmbedder->tVendorExtra);
+            pEmbedder->tVendorExtra = xllm__memory_builtin_make_asset_extra(
+                pUseOptions->tVendorExtra,
+                XLLM_MEMORY_BUILTIN_EMBEDDER_MULTILINGUAL_E5_SMALL_ONNX,
+                &tProbe,
+                XLLM__MEMORY_BUILTIN_E5_PROFILE.uEmbeddingDimensions
+            );
+            if ( !pEmbedder->tVendorExtra ) {
+                xllm__memory_builtin_embedder_probe_reset(&tProbe);
+                xllm_memory_embedder_reset(pEmbedder);
+                xllm__error_set(pError, XLLM_ERROR_INTERNAL, "failed to allocate multilingual-e5-small asset metadata");
+                return XRT_NET_ERROR;
+            }
             xllm__memory_builtin_embedder_probe_reset(&tProbe);
             return XRT_NET_OK;
         }
