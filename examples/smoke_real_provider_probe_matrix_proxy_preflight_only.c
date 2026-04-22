@@ -67,7 +67,9 @@ int main(void)
 {
     const char *sOutputDir = "D:\\Git\\xllm\\build\\smoke_real_provider_probe_matrix_proxy_preflight_only";
     const char *sReportPath = "D:\\Git\\xllm\\build\\smoke_real_provider_probe_matrix_proxy_preflight_only\\real_provider_probe_report.json";
+    const char *sStableReportPath = "D:\\Git\\xllm\\build\\smoke_real_provider_probe_matrix_proxy_preflight_only\\real_provider_probe_stable_summary.json";
     char *sReport = NULL;
+    char *sStableReport = NULL;
     int iRc;
 
     smoke_set_env("XLLM_REAL_PROXY_PREFLIGHT_ONLY", "1");
@@ -76,7 +78,7 @@ int main(void)
     smoke_set_env("XLLM_REAL_PROXY_PORT", "1");
     smoke_set_env("XLLM_REAL_OUTPUT_DIR", sOutputDir);
 
-    iRc = system("powershell -NoProfile -ExecutionPolicy Bypass -File .\\run_real_provider_probe_matrix.ps1 > NUL 2>&1");
+    iRc = system("powershell -NoProfile -ExecutionPolicy Bypass -File .\\tests\\probe\\run_real_provider_probe_matrix.ps1 > NUL 2>&1");
     if ( iRc != 0 ) {
         fprintf(stderr, "proxy-preflight-only runner should succeed, rc=%d\n", iRc);
         return 1;
@@ -120,6 +122,28 @@ int main(void)
     }
 
     free(sReport);
+    sStableReport = smoke_read_file(sStableReportPath);
+    if ( sStableReport == NULL ) {
+        fprintf(stderr, "failed to read stable report: %s\n", sStableReportPath);
+        return 1;
+    }
+    if ( strstr(sStableReport, "\"schema_version\":  1") == NULL ) {
+        fprintf(stderr, "expected stable summary schema_version=1\n");
+        free(sStableReport);
+        return 1;
+    }
+    if ( strstr(sStableReport, "\"phase\":  \"proxy_preflight\"") == NULL ) {
+        fprintf(stderr, "expected proxy_preflight phase in stable summary\n");
+        free(sStableReport);
+        return 1;
+    }
+    if ( strstr(sStableReport, "\"success\":  true") == NULL ) {
+        fprintf(stderr, "expected success=true in stable summary\n");
+        free(sStableReport);
+        return 1;
+    }
+
+    free(sStableReport);
     puts("smoke_real_provider_probe_matrix_proxy_preflight_only ok");
     return 0;
 }

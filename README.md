@@ -8,6 +8,8 @@ Current codebase status:
 - `memory` is active development focus.
 - local build/test/release entry is `build.bat`.
 - agent infrastructure roadmap and progress are tracked in `XLLM_AGENT_INFRA_SPEC.md`.
+- AI IDE / claw integration architecture is documented in `docs\AGENT_INFRA_ARCHITECTURE.md`.
+- focused integration quickstart is documented in `docs\QUICKSTART.md`.
 
 ## Requirements
 
@@ -75,10 +77,34 @@ Run a small local smoke subset:
 cmd /c .\build.bat smoke -Filter "core,session"
 ```
 
+Run the lightweight static analysis entry:
+
+```powershell
+cmd /c .\build.bat static-analysis
+```
+
+Run the deterministic session summary benchmark:
+
+```powershell
+cmd /c .\build.bat session-summary-bench
+```
+
+Run the deterministic memory benchmark:
+
+```powershell
+cmd /c .\build.bat memory-bench
+```
+
+Run the deterministic context packer eval:
+
+```powershell
+cmd /c .\build.bat context-packer-eval
+```
+
 Run the current conversation-memory lifecycle subset:
 
 ```powershell
-cmd /c .\build.bat smoke -Filter "memory_ingest_turn_response,memory_ingest_turn_response_stable,memory_extraction_policy,memory_conversation_filters,memory_remove_by_conversation,memory_remove_by_metadata,memory_remove_expired,memory_priority_search,memory_recency_search,memory_list_recency_sort,memory_trim_conversation,memory_trim_conversation_priority,memory_trim_conversation_budget,memory_search_skip_expired,memory_list_skip_expired"
+cmd /c .\build.bat smoke -Filter "memory_ingest_turn_response,memory_ingest_turn_response_stable,memory_extraction_policy,memory_conversation_filters,memory_remove_by_conversation,memory_remove_by_metadata,memory_long_run,memory_error_consistency,memory_remove_expired,memory_priority_search,memory_recency_search,memory_list_recency_sort,memory_trim_conversation,memory_trim_conversation_priority,memory_trim_conversation_budget,memory_search_skip_expired,memory_list_skip_expired"
 ```
 
 Run the current search/apply subset:
@@ -110,11 +136,42 @@ Artifacts are written under `build\smoke_runs*` unless `-OutputDir` is specified
 - `src/`: internal implementation modules
 - `examples/`: examples and smoke sources
 - `tests/smoke/`: local smoke matrix and per-case build scripts
+- `tests/eval/`: deterministic local eval and benchmark suites
 - `tests/probe/`: real-provider probe orchestrator
 - `tools/release/`: release bundle, gate, checksum, metadata, and artifact verification tools
 - `tools/single_head/`: single-header build entry
+- `tools/static_analysis/`: lightweight Windows static-analysis entry
 - `build.bat`: unified root build/test/release entry
 - `XLLM_AGENT_INFRA_SPEC.md`: agent infrastructure roadmap and progress tracking
+- `docs/AGENT_INFRA_ARCHITECTURE.md`: xllm + xwork + AI IDE / claw integration architecture
+- `docs/QUICKSTART.md`: core chat, session chat, memory RAG, and conversation memory quickstart
+- `docs/DIAGNOSTICS_DESIGN.md`: core/session diagnostics and local trace contract
+- `docs/PROVIDER_OBSERVABILITY.md`: provider request id / response id / upstream status strategy
+- `docs/PROVIDER_ADAPTER_BOUNDARY.md`: host-registered adapter boundary and plugin lifecycle ownership rules
+- `docs/SESSION_STATE_COMPATIBILITY.md`: session checkpoint format, version compatibility rules, and host migration flow
+- `docs/MEMORY_API_STABILITY.md`: memory public API stability levels and freeze rules
+- `docs/MEMORY_INTERNAL_MODULE_BOUNDARY.md`: target boundaries for memory store/lindex/vindex/pipeline extraction
+- `docs/MEMORY_PROFILE_MIGRATION.md`: memory profile upgrade classes, copy-forward migration, and rollback policy
+- `docs/LANGUAGE_AWARE_CHUNKING.md`: language-aware chunking evaluation, profile gate, and migration rules
+- `docs/VERSIONING.md`: semantic versioning rules and 0.x / 1.0 compatibility policy
+- `docs/SMOKE_BASELINE.md`: fixed full smoke baseline and current focused delta reports
+- `docs/API_OWNERSHIP.md`: public API ownership boundaries across core/session/memory/bridge
+- `docs/PROVIDER_LIMITATIONS.md`: accepted provider limitations plus timeout/retry/rate-limit guidance
+- `docs/MEMORY_TROUBLESHOOTING.md`: memory integration troubleshooting guide
+- `docs/SECURITY_PRIVACY.md`: delete/export governance, SQLite encryption responsibility, untrusted retrieved context, telemetry-free defaults, and namespace practice
+- `docs/MEMORY_WRITE_APPROVAL.md`: user-approved durable memory write flow and xwork/host policy boundary
+- `docs/RESOURCE_OWNERSHIP.md`: public init/reset/free/destroy ownership contract and cleanup smoke coverage
+- `docs/CRASH_CONSISTENCY.md`: SQLite-backed memory crash-consistency boundary and interrupted-write smoke coverage
+- `docs/CROSS_PLATFORM_BUILD_STRATEGY.md`: Linux/macOS build strategy while Windows remains the release baseline
+- `docs/MEMORY_COMPACTION.md`: conversation turn memory to summary compaction boundary and API flow
+- `docs/CONTEXT_PACKING.md`: context packing controls, multi-source priority guidance, and context packer eval
+- `docs/CONTEXT_RENDERING.md`: default and host-custom context block renderer contract
+- `docs/MEMORY_RETRIEVAL_EVOLUTION.md`: query rewrite/expansion boundary and hybrid weighted fusion gate
+- `docs/MEMORY_VECTOR_INDEX_EVOLUTION.md`: future HNSW / external vector DB adapter gate and non-default dependency policy
+- `docs/RELEASE_CHECKLIST.md`: release gates, changelog categories, and downstream integration smoke expectations
+- `docs/RELEASE_ARTIFACT_SIGNING.md`: checksum baseline and phased artifact signing strategy for public/IDE distribution
+- `docs/PROVIDER_CAPABILITY_MATRIX.md`: provider adapter capability matrix and accepted unsupported baselines
+- `docs/provider_capabilities.json`: machine-readable provider adapter capability matrix
 - `VERSION` / `RELEASE_NOTES.md`: local release version and release notes
 
 ## CI
@@ -126,6 +183,7 @@ When triggered with `workflow_dispatch`, it runs the full local release gate and
 ## Status Notes
 
 - Latest full fresh smoke report currently checked in: `build\smoke_runs_fresh_140`
+- Current fixed smoke baseline and focused deltas are tracked in `docs\SMOKE_BASELINE.md`
 - Latest builtin E5 fallback report: `build\smoke_runs_memory_builtin_e5_novec`
 - Latest sqlite-vec + builtin E5 accelerated report: `build\smoke_runs_memory_builtin_e5_vec`
 - Local release bundle output path: `build\release_bundle\xllm-windows`
@@ -139,12 +197,41 @@ When triggered with `workflow_dispatch`, it runs the full local release gate and
 - Latest remaining memory-tail report: `build\smoke_runs_memory_tail_cases`
 - Newer memory and search/apply capabilities have additional focused subset reports under `build\smoke_runs_*`
 - Memory diagnostics API is available through `xllm_memory_get_diagnostics`
+- Workspace/directory batch ingest can report per-file progress through `xllm_memory_ingest_progress_fn`, covered by `memory_ingest_progress`
+- Workspace index status is available through `xllm_memory_get_workspace_status`, covered by `memory_workspace_status`
+- Memory DB health check is available through `xllm_memory_check_health`, covering schema/profile/count/orphan chunk/sparse posting consistency via `memory_health_check`
+- Retrieval debug dump is available through `xllm_memory_search_debug`, covering query terms, scored candidates, ranks, and fusion details via `memory_retrieval_debug`
+- Structured log taxonomy helpers are available through `xllm_log_event_name`, `xllm_log_level_name`, and `xllm_trace_kind_name`, covered by `log_event_taxonomy`
+- Real provider probe matrix now emits `real_provider_probe_stable_summary.txt/json` for release-to-release capability comparison without volatile paths, timestamps, request ids, or durations
+- Provider adapter pluginization boundary is documented in `docs\PROVIDER_ADAPTER_BOUNDARY.md`: xllm owns the adapter ABI and bundled adapters, while plugin discovery/loading/trust remains host/xwork-owned
+- Session tool-chain compaction regression is covered by `session_tool_compact_regression`, exercising tool call -> tool result -> continuation -> summarize compact in one session
+- Session summary benchmark is available through `build.bat session-summary-bench`, covering keyword retention, token budget change, summary size, and latency
+- Session state checkpoint compatibility is documented in `docs\SESSION_STATE_COMPATIBILITY.md` and covered by `session_state_options` for v2, v1 fallback, and future-version best-effort import
+- Memory benchmark is available through `build.bat memory-bench`, covering ingest latency, search latency percentiles, SQLite bytes, and reload time
+- Context packer eval is available through `build.bat context-packer-eval`, covering budget loss, duplicate filtering, min-score filtering, and output size metrics
+- Host-custom context block rendering is available through `xllm_memory_context_options.pfnRender`; see `docs\CONTEXT_RENDERING.md` and `memory_search_apply_turn`
+- Resource cleanup ownership is documented in `docs\RESOURCE_OWNERSHIP.md` and covered by `resource_cleanup`
+- SQLite-backed memory crash consistency is documented in `docs\CRASH_CONSISTENCY.md` and covered by `memory_crash_consistency`
 - SQLite-backed memory now records namespace-level schema/profile metadata, persists record/chunk concrete profiles, exposes them through list APIs, and rejects profile mismatches for the same namespace
 - `xllm_memory_list_chunks` exposes chunk content hash, byte range, and previous/next chunk ids for stable chunk metadata inspection
 - Workspace/file ingest and sync now persist record content hashes and let `bSkipUnchanged` skip same-content rewrites even when file mtimes change
 - Builtin sparse retrieval now persists SQLite postings and uses BM25-like exact-token scoring with phrase/title/source/path boosts, covered by `memory_builtin_sparse`
 - `memory_builtin_e5` now runs the persisted E5 ingest/reload/search closure, exposes builtin E5 asset identity through diagnostics/SQLite meta, and uses vec0 acceleration automatically when `sqlite-vec.dll` is present
 - Hybrid retrieval now uses scaled RRF over lexical/vector ranks and exposes per-hit lexical/vector/RRF scores, ranks, and concrete retrieval/embed/index profiles, covered by `memory_hybrid_rrf`
+- Future HNSW / external vector DB integration is gated as optional vindex evolution, not a default dependency; see `docs\MEMORY_VECTOR_INDEX_EVOLUTION.md`
+- Language-aware chunking is evaluated as a profile-gated future capability, while the generic deterministic chunker remains the production default; see `docs\LANGUAGE_AWARE_CHUNKING.md`
 - Conversation memory extraction is explicit: bridge defaults to search-before-chat without post-chat ingest, `XLLM_MEMORY_EXTRACTION_POLICY_NONE` skips long-term writes, and typed `turn_response` records include filterable/removable `memory_type` / `extraction_policy` metadata, covered by `memory_extraction_policy` and `memory_remove_by_metadata`
+- User-approved durable memory write flow is documented in `docs\MEMORY_WRITE_APPROVAL.md`; xllm receives only approved explicit writes while candidate generation, consent UI, conflict resolution, and audit stay in xwork/host
+- Typed task memory is available through `xllm_memory_ingest_task`; see `examples\task_memory` and `docs\MEMORY_TASK_TYPE.md`
+- Typed fact/preference memory is available through `xllm_memory_ingest_fact` and `xllm_memory_ingest_preference`; see `docs\MEMORY_FACT_PREFERENCE_TYPE.md`
+- Conversation memory compaction is available through `xllm_memory_compact_conversation`; see `docs\MEMORY_COMPACTION.md`
+- Memory long-run smoke coverage now exercises repeated ingest/search/delete/trim/reopen with a SQLite-backed store via `memory_long_run`
+- Memory error consistency smoke now verifies representative invalid memory API calls return stable `XLLM_ERROR_INVALID_REQUEST` messages via `memory_error_consistency`
+- Memory public API stability levels and freeze rules are documented in `docs\MEMORY_API_STABILITY.md`
+- Memory profile migration and rollback policy is documented in `docs\MEMORY_PROFILE_MIGRATION.md`; profile-incompatible changes should use copy-forward namespaces/DBs rather than silent mixed-profile reuse
+- Memory internal module boundaries for store/lindex/vindex/pipeline extraction are documented in `docs\MEMORY_INTERNAL_MODULE_BOUNDARY.md`
+- Provider adapter capabilities and accepted unsupported baselines are documented in `docs\PROVIDER_CAPABILITY_MATRIX.md` and `docs\provider_capabilities.json`
+- Release artifact signing strategy is documented in `docs\RELEASE_ARTIFACT_SIGNING.md`; current local gates verify checksums/metadata, while public/IDE distribution should add detached and platform signatures
+- Linux/macOS build strategy is documented in `docs\CROSS_PLATFORM_BUILD_STRATEGY.md`; current supported release baseline remains Windows-first
 - Design closeout and accepted adapter limitations are documented in `OLD_DESIGN_CLOSEOUT.md`
 - Memory v2 roadmap is documented in `MEMORY_DESIGN.md`; the current v3 landing design is documented in `MEMORY_DESIGN_V3.md`

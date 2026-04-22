@@ -10,8 +10,8 @@ Status: pre-release / Windows-first engineering bundle.
 - SQLite-backed memory stores namespace-level schema/profile metadata and rejects reopening the same namespace with a different memory profile.
 - Builtin E5 memory smoke supports both persisted cosine fallback and sqlite-vec accelerated candidate retrieval.
 - Local smoke matrix latest fresh baseline: `build\smoke_runs_fresh_140`.
-- Release bundle generation is available through `build_release_bundle.ps1`.
-- Release preflight orchestration is available through `run_release_gate.ps1` and emits `release_gate_report.json` / `.txt`.
+- Release bundle generation is available through `build.bat release-bundle`.
+- Release preflight orchestration is available through `build.bat release-gate` and emits `release_gate_report.json` / `.txt`.
 - Release gate reports include smoke report pointers when `-RunSmoke` is enabled.
 - Release artifact verification supports both complete output directories and extracted `xllm-windows` bundles.
 - Release gate verifies generated zip archives by extracting them and running the bundled artifact checker.
@@ -21,10 +21,15 @@ Status: pre-release / Windows-first engineering bundle.
 
 - Full local smoke baseline: `140/140` passed in `build\smoke_runs_fresh_140`.
 - sqlite-vec + builtin E5 focused baseline: `build\smoke_runs_memory_builtin_e5_vec`.
-- Release bundle compile verification: `build_release_bundle.ps1 -VerifyCompile`.
-- Release checksum verification: `verify_release_checksums.ps1`.
-- Complete release gate verification: `run_release_gate.ps1`.
-- Existing artifact verification: `verify_release_artifact.ps1`.
+- Release bundle compile verification: `build.bat release-bundle -VerifyCompile`.
+- Downstream integration verification: `build.bat downstream-smoke`.
+- Release checksum verification: `tools\release\verify_release_checksums.ps1`.
+- Complete release gate verification: `build.bat release-gate`.
+- Existing artifact verification: `build.bat verify-artifact`.
+
+## Changelog Categories
+
+Future release entries should use `core`, `session`, `memory`, `provider`, `release`, and `security` categories. See `docs\RELEASE_CHECKLIST.md`.
 
 ## Known Gaps
 

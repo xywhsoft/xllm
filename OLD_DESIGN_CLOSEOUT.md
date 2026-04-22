@@ -18,14 +18,11 @@
 
 ## 2. 本地回归入口
 
-旧设计这一轮的本地回归，统一以这两个入口为准：
+旧设计这一轮的本地回归，现在统一通过根目录 [build.bat](./build.bat) 分发：
 
-- 本地 smoke matrix：
-  - [run_smoke_matrix.ps1](./run_smoke_matrix.ps1)
-  - [run_smoke_matrix.bat](./run_smoke_matrix.bat)
-- 真实联调 matrix：
-  - [run_real_provider_probe_matrix.ps1](./run_real_provider_probe_matrix.ps1)
-  - [run_real_provider_probe_matrix.bat](./run_real_provider_probe_matrix.bat)
+- 本地 smoke matrix：`cmd /c .\build.bat smoke`
+- 真实联调 matrix：`cmd /c .\build.bat probe`
+- 发布 gate：`cmd /c .\build.bat release-gate`
 
 当前本地 smoke matrix 已全量通过，报告默认输出到：
 
@@ -39,13 +36,11 @@
 
 当前也提供本地 Windows 发布打包入口：
 
-- [run_release_gate.ps1](./run_release_gate.ps1)
-- [run_release_gate.bat](./run_release_gate.bat)
-- [build_release_bundle.ps1](./build_release_bundle.ps1)
-- [build_release_bundle.bat](./build_release_bundle.bat)
+- `cmd /c .\build.bat release-gate`
+- `cmd /c .\build.bat release-bundle`
 - 默认输出目录：`build/release_bundle/xllm-windows`
-- `run_release_gate.ps1` 会串起版本校验、bundle 构建、bundle 编译自检、两层 checksum 校验、metadata 校验、release artifact 校验和 zip 解压后自检
-- `run_release_gate.ps1` 会在输出根目录生成 `release_gate_report.json` / `release_gate_report.txt`，记录每个 gate 步骤状态和耗时
+- `build.bat release-gate` 会串起版本校验、bundle 构建、bundle 编译自检、两层 checksum 校验、metadata 校验、release artifact 校验和 zip 解压后自检
+- `build.bat release-gate` 会在输出根目录生成 `release_gate_report.json` / `release_gate_report.txt`，记录每个 gate 步骤状态和耗时
 - 使用 `-RunSmoke` 时，gate report 也会记录 smoke matrix 的 JSON/TXT 报告路径
 - 可选 `-VerifyCompile`，用于直接从 bundle 内重编 `xllm.c` / `xllm-session.c` / `xllm-memory.c`
 - 默认会自动打包最新本地 `smoke_runs_fresh_*` 和 `smoke_runs_memory_builtin_e5*` 报告，也可通过参数覆盖
@@ -54,12 +49,12 @@
 - release 输出根目录还会生成 `SHA256SUMS.txt`，覆盖 zip、manifest、release metadata、verify 脚本和 single-head 头文件
 - bundle 根目录还会生成 `BUNDLE_SHA256SUMS.txt`，并附带 `verify_release_checksums.ps1` / `.bat` 供输出根目录和 bundle 目录分别验真
 - 当前 release 版本由 [VERSION](./VERSION) 管理，发布说明位于 [RELEASE_NOTES.md](./RELEASE_NOTES.md)，bundle 会生成 `release_metadata.json`
-- [verify_release_version.ps1](./verify_release_version.ps1) 会校验 `VERSION`、`xllm.h` 版本宏、`xllm_version()` 和 `RELEASE_NOTES.md` 标题保持一致
-- [verify_release_metadata.ps1](./verify_release_metadata.ps1) 会校验 `release_metadata.json` 中声明的 bundle、zip、报告、checksum 和验证脚本路径均存在
+- [verify_release_version.ps1](./tools/release/verify_release_version.ps1) 会校验 `VERSION`、`xllm.h` 版本宏、`xllm_version()` 和 `RELEASE_NOTES.md` 标题保持一致
+- [verify_release_metadata.ps1](./tools/release/verify_release_metadata.ps1) 会校验 `release_metadata.json` 中声明的 bundle、zip、报告、checksum 和验证脚本路径均存在
 - checksum 和 metadata 校验会拒绝绝对路径以及通过 `..` 逃逸出 release artifact 根目录的路径
-- [verify_release_artifact.ps1](./verify_release_artifact.ps1) 会对已有 release 输出目录或解压后的 `xllm-windows` bundle 执行 checksum、metadata 和可选 bundle 编译校验，不重新打包
+- [verify_release_artifact.ps1](./tools/release/verify_release_artifact.ps1) 会对已有 release 输出目录或解压后的 `xllm-windows` bundle 执行 checksum、metadata 和可选 bundle 编译校验，不重新打包
 
-`run_smoke_matrix.ps1` / `run_smoke_matrix.bat` 现在也支持这些可选参数，方便长矩阵分段或恢复执行：
+`build.bat smoke` 现在也支持这些可选参数，方便长矩阵分段或恢复执行：
 
 - `-OutputDir`
 - `-Filter`
@@ -69,7 +64,7 @@
 示例：
 
 ```powershell
-.\run_smoke_matrix.ps1 -OutputDir .\build\smoke_runs_tail -StartAt probe_qwen_tool_alias_envs
+cmd /c .\build.bat smoke -OutputDir .\build\smoke_runs_tail -StartAt probe_qwen_tool_alias_envs
 ```
 
 当前 matrix 已覆盖并通过这些 probe alias-env 入口：
@@ -296,8 +291,8 @@
 当前仓库也已补上 `sqlite-vec` 的本地工件构建链：
 
 - [build.bat](./lib/sqlite-vec/build.bat)
-- [build_smoke_sqlite_vec_probe_example.bat](./build_smoke_sqlite_vec_probe_example.bat)
-- [build_smoke_memory_builtin_e5_example.bat](./build_smoke_memory_builtin_e5_example.bat) 会在缺少 `sqlite-vec.dll` 时自动尝试先构建
+- [build_smoke_sqlite_vec_probe_example.bat](./tests/smoke/scripts/build_smoke_sqlite_vec_probe_example.bat)
+- [build_smoke_memory_builtin_e5_example.bat](./tests/smoke/scripts/build_smoke_memory_builtin_e5_example.bat) 会在缺少 `sqlite-vec.dll` 时自动尝试先构建
 
 本轮还额外确认了 vec0 加速路径使用的是当前 vendored `sqlite-vec` 版本实际接受的列级语法：
 

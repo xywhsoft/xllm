@@ -30,7 +30,7 @@
   - [src/xllm_adapter](./src/xllm_adapter)
 - 内部聚合编译入口：[src/xllm_all.c](./src/xllm_all.c)
 - 单头文件生成工具：[tools/single_head_maker/single_head_maker.c](./tools/single_head_maker/single_head_maker.c)
-- 单头文件构建脚本：[build_single_head.bat](./build_single_head.bat)
+- 单头文件构建脚本：[build_single_head.bat](./tools/single_head/build_single_head.bat)，推荐通过根入口 `cmd /c .\build.bat singlehead` 调用
 
 当前状态仍然是“API 骨架阶段”，距离可用库还有明显差距。
 
@@ -368,7 +368,7 @@
 
 验收标准：
 
-- `build_single_head.bat` 可稳定生成 [singlehead/xllm.h](./singlehead/xllm.h)
+- `build.bat singlehead` 可稳定生成 [singlehead/xllm.h](./singlehead/xllm.h)
 - 单头文件与 `xrt.h` 共同使用时可编译
 
 ## 8. 每阶段建议提交粒度

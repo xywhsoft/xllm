@@ -259,12 +259,154 @@ function Invoke-ProxyPreflight {
     }
 }
 
+function Get-ObjectField {
+    param(
+        $Object,
+        [string]$Name,
+        $DefaultValue = $null
+    )
+
+    if ($Object -eq $null -or [string]::IsNullOrWhiteSpace($Name)) {
+        return $DefaultValue
+    }
+    if ($Object.PSObject.Properties.Name -contains $Name) {
+        $value = $Object.$Name
+        if ($null -ne $value) {
+            return $value
+        }
+    }
+    return $DefaultValue
+}
+
+function New-StableCaseSummary {
+    param($Result)
+
+    $summary = $Result.Summary
+    return [PSCustomObject]@{
+        name = $Result.Name
+        outcome = $(if ($Result.ExitCode -eq 0) { "ok" } else { "failed" })
+        exit_code = $Result.ExitCode
+        success = [bool](Get-ObjectField -Object $summary -Name "success" -DefaultValue ($Result.ExitCode -eq 0))
+        status = Get-ObjectField -Object $summary -Name "status" -DefaultValue ""
+        error_code = Get-ObjectField -Object $summary -Name "error_code" -DefaultValue ""
+        http_status = Get-ObjectField -Object $summary -Name "http_status" -DefaultValue 0
+        finish_reason = Get-ObjectField -Object $summary -Name "finish_reason" -DefaultValue ""
+        response_format = Get-ObjectField -Object $summary -Name "response_format" -DefaultValue ""
+        stream_mode = Get-ObjectField -Object $summary -Name "stream_mode" -DefaultValue 0
+        multimodal = [bool](Get-ObjectField -Object $summary -Name "multimodal" -DefaultValue $false)
+        tool_enabled = [bool](Get-ObjectField -Object $summary -Name "tool_enabled" -DefaultValue $false)
+        tool_call_count = Get-ObjectField -Object $summary -Name "tool_call_count" -DefaultValue 0
+        text_part_count = Get-ObjectField -Object $summary -Name "text_part_count" -DefaultValue 0
+        artifact_part_count = Get-ObjectField -Object $summary -Name "artifact_part_count" -DefaultValue 0
+        json_part_count = Get-ObjectField -Object $summary -Name "json_part_count" -DefaultValue 0
+    }
+}
+
+function Write-StableProbeSummary {
+    param(
+        [string]$Path,
+        [string]$JsonPath,
+        [bool]$Success,
+        [string]$Phase = "matrix",
+        [string]$Adapter = "",
+        [string]$Model = "",
+        [string]$CaseFilter = "",
+        [int]$ExecutedCount = 0,
+        [int]$FailedCount = 0,
+        [int]$SkippedCount = 0,
+        [object[]]$Results = @(),
+        [object[]]$SkippedCases = @(),
+        [string[]]$MissingNames = @()
+    )
+
+    $stableResults = @(
+        $Results |
+            ForEach-Object { New-StableCaseSummary -Result $_ } |
+            Sort-Object -Property name
+    )
+    $stableSkipped = @(
+        $SkippedCases |
+            ForEach-Object {
+                [PSCustomObject]@{
+                    name = $_.Name
+                    reason = $_.Reason
+                }
+            } |
+            Sort-Object -Property name
+    )
+    $normalizedCaseFilter = ""
+    if (-not [string]::IsNullOrWhiteSpace($CaseFilter)) {
+        $normalizedCaseFilter = (($CaseFilter -split "[,; ]+") |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            ForEach-Object { $_.Trim().ToLowerInvariant() } |
+            Sort-Object) -join ","
+    }
+
+    $payload = [PSCustomObject]@{
+        schema_version = 1
+        success = $Success
+        phase = $Phase
+        adapter = $Adapter
+        model = $Model
+        case_filter = $normalizedCaseFilter
+        executed_case_count = $ExecutedCount
+        failed_count = $FailedCount
+        skipped_count = $SkippedCount
+        missing_env = @($MissingNames | Sort-Object)
+        results = $stableResults
+        skipped_results = $stableSkipped
+    }
+
+    $lines = @()
+    $lines += "xllm real provider stable summary v1"
+    $lines += ("success={0}" -f $Success.ToString().ToLowerInvariant())
+    $lines += ("phase={0}" -f $Phase)
+    $lines += ("adapter={0}" -f $Adapter)
+    $lines += ("model={0}" -f $Model)
+    $lines += ("case_filter={0}" -f $normalizedCaseFilter)
+    $lines += ("executed_case_count={0}" -f $ExecutedCount)
+    $lines += ("failed_count={0}" -f $FailedCount)
+    $lines += ("skipped_count={0}" -f $SkippedCount)
+    if ($MissingNames.Count -gt 0) {
+        $lines += "missing_env:"
+        foreach ($name in ($MissingNames | Sort-Object)) {
+            $lines += ("- {0}" -f $name)
+        }
+    }
+    if ($stableResults.Count -gt 0) {
+        $lines += "results:"
+        foreach ($result in $stableResults) {
+            $lines += ("- {0}: outcome={1} status={2} error={3} finish={4} stream={5} multimodal={6} tool={7} artifacts={8}" -f
+                $result.name,
+                $result.outcome,
+                $result.status,
+                $result.error_code,
+                $result.finish_reason,
+                $result.stream_mode,
+                $result.multimodal.ToString().ToLowerInvariant(),
+                $result.tool_enabled.ToString().ToLowerInvariant(),
+                $result.artifact_part_count)
+        }
+    }
+    if ($stableSkipped.Count -gt 0) {
+        $lines += "skipped:"
+        foreach ($skipped in $stableSkipped) {
+            $lines += ("- {0}: {1}" -f $skipped.name, $skipped.reason)
+        }
+    }
+
+    $lines | Set-Content -Path $Path -Encoding UTF8
+    $payload | ConvertTo-Json -Depth 8 | Set-Content -Path $JsonPath -Encoding UTF8
+}
+
 function Write-PhaseFailureReport {
     param(
         [string]$Phase,
         [string]$Message,
         [string]$ReportPath,
         [string]$ReportJsonPath,
+        [string]$StableReportPath = "",
+        [string]$StableReportJsonPath = "",
         [string]$OutputDir,
         [string]$Adapter = "",
         [string]$BaseUrl = "",
@@ -329,6 +471,20 @@ function Write-PhaseFailureReport {
 
     $lines | Set-Content -Path $ReportPath -Encoding UTF8
     $payload | ConvertTo-Json -Depth 6 | Set-Content -Path $ReportJsonPath -Encoding UTF8
+    if (-not [string]::IsNullOrWhiteSpace($StableReportPath) -and -not [string]::IsNullOrWhiteSpace($StableReportJsonPath)) {
+        Write-StableProbeSummary `
+            -Path $StableReportPath `
+            -JsonPath $StableReportJsonPath `
+            -Success $false `
+            -Phase $Phase `
+            -Adapter $Adapter `
+            -Model $Model `
+            -CaseFilter $CaseFilter `
+            -ExecutedCount 0 `
+            -FailedCount 0 `
+            -SkippedCount 0 `
+            -MissingNames $MissingNames
+    }
 }
 
 $scriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -350,6 +506,8 @@ $outputDir = if ([string]::IsNullOrWhiteSpace($outputDirRaw)) {
 }
 $reportPath = Join-Path $outputDir "real_provider_probe_report.txt"
 $reportJsonPath = Join-Path $outputDir "real_provider_probe_report.json"
+$stableReportPath = Join-Path $outputDir "real_provider_probe_stable_summary.txt"
+$stableReportJsonPath = Join-Path $outputDir "real_provider_probe_stable_summary.json"
 $logDir = Join-Path $outputDir "real_provider_probe_logs"
 $caseFilterRaw = $CaseFilter
 if ([string]::IsNullOrWhiteSpace($caseFilterRaw)) {
@@ -382,6 +540,8 @@ if ($missingRequired.Count -gt 0) {
                 -Message "Proxy preflight only mode requires XLLM_REAL_PROXY_KIND, XLLM_REAL_PROXY_HOST, and XLLM_REAL_PROXY_PORT." `
                 -ReportPath $reportPath `
                 -ReportJsonPath $reportJsonPath `
+                -StableReportPath $stableReportPath `
+                -StableReportJsonPath $stableReportJsonPath `
                 -OutputDir $outputDir `
                 -Adapter $adapterName `
                 -BaseUrl $baseUrl `
@@ -434,8 +594,21 @@ if ($missingRequired.Count -gt 0) {
 
         $proxyOnlyLines | Set-Content -Path $reportPath -Encoding UTF8
         $proxyOnlyPayload | ConvertTo-Json -Depth 8 | Set-Content -Path $reportJsonPath -Encoding UTF8
+        Write-StableProbeSummary `
+            -Path $stableReportPath `
+            -JsonPath $stableReportJsonPath `
+            -Success $proxyPreflight.ok `
+            -Phase "proxy_preflight" `
+            -Adapter $adapterName `
+            -Model $modelName `
+            -CaseFilter $caseFilterRaw `
+            -ExecutedCount 0 `
+            -FailedCount $(if ($proxyPreflight.ok) { 0 } else { 1 }) `
+            -SkippedCount 0
         Write-Host "report: $reportPath"
         Write-Host "report json: $reportJsonPath"
+        Write-Host "stable summary: $stableReportPath"
+        Write-Host "stable summary json: $stableReportJsonPath"
         exit $(if ($proxyPreflight.ok) { 0 } else { 1 })
     }
 
@@ -444,6 +617,8 @@ if ($missingRequired.Count -gt 0) {
         -Message "Missing required environment variables." `
         -ReportPath $reportPath `
         -ReportJsonPath $reportJsonPath `
+        -StableReportPath $stableReportPath `
+        -StableReportJsonPath $stableReportJsonPath `
         -OutputDir $outputDir `
         -Adapter $adapterName `
         -BaseUrl $baseUrl `
@@ -455,6 +630,8 @@ if ($missingRequired.Count -gt 0) {
     [Console]::Error.WriteLine("Missing required environment variables: {0}" -f ($missingRequired -join ", "))
     Write-Host "report: $reportPath"
     Write-Host "report json: $reportJsonPath"
+    Write-Host "stable summary: $stableReportPath"
+    Write-Host "stable summary json: $stableReportJsonPath"
     exit 1
 }
 
@@ -465,6 +642,8 @@ if ($LASTEXITCODE -ne 0) {
         -Message "Failed to build real_provider_probe.exe." `
         -ReportPath $reportPath `
         -ReportJsonPath $reportJsonPath `
+        -StableReportPath $stableReportPath `
+        -StableReportJsonPath $stableReportJsonPath `
         -OutputDir $outputDir `
         -Adapter $adapterName `
         -BaseUrl $baseUrl `
@@ -475,6 +654,8 @@ if ($LASTEXITCODE -ne 0) {
     [Console]::Error.WriteLine("Failed to build real_provider_probe.exe")
     Write-Host "report: $reportPath"
     Write-Host "report json: $reportJsonPath"
+    Write-Host "stable summary: $stableReportPath"
+    Write-Host "stable summary json: $stableReportJsonPath"
     exit 1
 }
 
@@ -762,6 +943,19 @@ $reportObject = [PSCustomObject]@{
 
 $lines | Set-Content -Path $reportPath -Encoding UTF8
 $reportObject | ConvertTo-Json -Depth 10 | Set-Content -Path $reportJsonPath -Encoding UTF8
+Write-StableProbeSummary `
+    -Path $stableReportPath `
+    -JsonPath $stableReportJsonPath `
+    -Success ($failedCount -eq 0) `
+    -Phase "matrix" `
+    -Adapter $adapterName `
+    -Model $modelName `
+    -CaseFilter $caseFilterRaw `
+    -ExecutedCount $results.Count `
+    -FailedCount $failedCount `
+    -SkippedCount $skippedCases.Count `
+    -Results $results `
+    -SkippedCases $skippedCases
 Write-Host ""
 Write-Host "matrix complete"
 Write-Host ("cases: {0}, skipped: {1}, failed: {2}, total_duration_ms: {3}" -f $results.Count, $skippedCases.Count, $failedCount, $displayTotalDurationMs)
@@ -791,6 +985,8 @@ if ($failedResults.Count -gt 0) {
 }
 Write-Host "report: $reportPath"
 Write-Host "report json: $reportJsonPath"
+Write-Host "stable summary: $stableReportPath"
+Write-Host "stable summary json: $stableReportJsonPath"
 
 if ($failedCount -gt 0) {
     exit 1

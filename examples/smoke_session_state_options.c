@@ -180,6 +180,30 @@ static int demo_expect_table_text(xvalue tValue, const char *sKey, const char *s
     return 0;
 }
 
+static int demo_expect_state_version_import(xllm_runtime *pRuntime, xvalue tSerializedState, int64 iVersion, int iExitCode)
+{
+    xllm_session_state *pCompatState = NULL;
+    xllm_session *pCompatSession = NULL;
+
+    if ( !xvoTableSetInt(tSerializedState, (str)"version", 0u, iVersion) ) {
+        fprintf(stderr, "set compat state version failed: %lld\n", (long long)iVersion);
+        return iExitCode;
+    }
+    if ( xllm_session_state_from_xvalue(tSerializedState, &pCompatState) != XRT_NET_OK || !pCompatState ) {
+        fprintf(stderr, "compat state from xvalue failed: %lld\n", (long long)iVersion);
+        return iExitCode;
+    }
+    if ( xllm_session_import_state(pRuntime, pCompatState, &pCompatSession) != XRT_NET_OK || !pCompatSession ) {
+        fprintf(stderr, "compat state import failed: %lld\n", (long long)iVersion);
+        xllm_session_state_free(pCompatState);
+        return iExitCode;
+    }
+
+    xllm_session_destroy(pCompatSession);
+    xllm_session_state_free(pCompatState);
+    return 0;
+}
+
 int main(void)
 {
     xllm_runtime *pRuntime = NULL;
@@ -315,6 +339,12 @@ int main(void)
     if ( xllm_session_chat(pImported, &tTurn, NULL, &pResponse) != XRT_NET_OK ) return 30;
     iStatus = demo_expect_text(pResponse, "users=2 last=delta", 31);
     if ( iStatus != 0 ) return iStatus;
+
+    iStatus = demo_expect_state_version_import(pRuntime, tSerializedState, 1, 32);
+    if ( iStatus != 0 ) return iStatus;
+    iStatus = demo_expect_state_version_import(pRuntime, tSerializedState, 99, 33);
+    if ( iStatus != 0 ) return iStatus;
+    if ( !xvoTableSetInt(tSerializedState, (str)"version", 0u, 2) ) return 34;
 
     printf("ok: %s\n", xllm_response_get_text(pResponse));
 

@@ -48,6 +48,60 @@ static const char *first_context_text(const xllm_context_block *pBlock)
     return pBlock->pMessages[0].pParts[0].as.tSource.as.sText;
 }
 
+static int render_custom_context(
+    void *pCtx,
+    const xllm_memory_search_result *pResult,
+    const size_t *pSelectedHitIndices,
+    const size_t *pTextLengths,
+    size_t iHitCount,
+    char **psText,
+    xllm_error *pError
+)
+{
+    const char *sPrefix = (const char *)pCtx;
+    const xllm_memory_hit *pHit;
+    size_t iTextLength;
+    size_t iBufferSize;
+
+    (void)pError;
+
+    if ( !pResult || !pSelectedHitIndices || !pTextLengths || !psText || iHitCount == 0u ) {
+        return XRT_NET_ERROR;
+    }
+
+    *psText = NULL;
+    pHit = &pResult->pHits[pSelectedHitIndices[0]];
+    iTextLength = pTextLengths[0];
+    iBufferSize = 192u + iTextLength;
+    if ( sPrefix ) {
+        iBufferSize += strlen(sPrefix);
+    }
+    if ( pHit->sRecordId ) {
+        iBufferSize += strlen(pHit->sRecordId);
+    }
+    if ( pHit->sSourceUri ) {
+        iBufferSize += strlen(pHit->sSourceUri);
+    }
+
+    *psText = (char *)xrtCalloc(iBufferSize + 1u, sizeof(char));
+    if ( !*psText ) {
+        return XRT_NET_ERROR;
+    }
+
+    snprintf(
+        *psText,
+        iBufferSize + 1u,
+        "%s\nCUSTOM_CONTEXT hits=%u record=%s source=%s\nTEXT=%.*s",
+        sPrefix ? sPrefix : "custom",
+        (unsigned)iHitCount,
+        pHit->sRecordId ? pHit->sRecordId : "(unknown)",
+        pHit->sSourceUri ? pHit->sSourceUri : "(unknown)",
+        (int)iTextLength,
+        pHit->sText ? pHit->sText : ""
+    );
+    return XRT_NET_OK;
+}
+
 int main(void)
 {
     xllm_runtime_options tRuntimeOptions;
@@ -61,6 +115,7 @@ int main(void)
     xllm_memory_search_result tSearchResult;
     xllm_request tRequest;
     xllm_request tWrappedRequest;
+    xllm_request tCustomRequest;
     xllm_turn_request tTurn;
     xllm_error tError;
     xllm_memory *pMemory = NULL;
@@ -82,6 +137,7 @@ int main(void)
     memset(&tSearchResult, 0, sizeof(tSearchResult));
     xllm_request_init(&tRequest);
     xllm_request_init(&tWrappedRequest);
+    xllm_request_init(&tCustomRequest);
     xllm_turn_init(&tTurn);
 
     if ( !xrtDirCreateAll((str)sRootDir) ) {
@@ -195,6 +251,28 @@ int main(void)
     }
 
     xllm_memory_context_options_init(&tContextOptions);
+    tContextOptions.pfnRender = render_custom_context;
+    tContextOptions.pRenderCtx = "Host-rendered context:";
+    tContextOptions.uMaxHits = 1u;
+    tContextOptions.uMaxCharsPerHit = 48u;
+    iStatus = xllm_memory_apply_search_to_request(&tCustomRequest, &tSearchResult, &tContextOptions, &tError);
+    if ( iStatus != XRT_NET_OK ) {
+        fprintf(stderr, "custom renderer apply failed: %s\n", tError.sMessage ? tError.sMessage : "(null)");
+        goto cleanup;
+    }
+    if ( require_true(tCustomRequest.iContextBlockCount == 1u, "expected one custom request context block") != 0 ) {
+        goto cleanup;
+    }
+    pBlock = &tCustomRequest.pContextBlocks[0];
+    sText = first_context_text(pBlock);
+    if ( require_true(sText != NULL, "custom request context text missing") != 0 ||
+         require_true(strstr(sText, "Host-rendered context:") != NULL, "custom renderer prefix missing") != 0 ||
+         require_true(strstr(sText, "CUSTOM_CONTEXT hits=1") != NULL, "custom renderer marker missing") != 0 ||
+         require_true(strstr(sText, "TEXT=memory bridge helper should attach retrieved") != NULL, "custom renderer truncated text missing") != 0 ) {
+        goto cleanup;
+    }
+
+    xllm_memory_context_options_init(&tContextOptions);
     tContextOptions.sLabel = "Turn memory context:";
     tContextOptions.eKindOverride = XLLM_CONTEXT_MEMORY;
     tContextOptions.iPriority = -7;
@@ -228,6 +306,7 @@ int main(void)
 
 cleanup:
     xllm_turn_reset(&tTurn);
+    xllm_request_reset(&tCustomRequest);
     xllm_request_reset(&tWrappedRequest);
     xllm_request_reset(&tRequest);
     xllm_memory_search_result_reset(&tSearchResult);
