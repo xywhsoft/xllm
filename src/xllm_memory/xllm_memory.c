@@ -3593,7 +3593,7 @@ static char *xllm__memory_dup_relative_dir_for_file(
 }
 
 static int xllm__memory_collect_gitignore_recursive_callback(
-    const char *sPath,
+    str sScanPath,
     size_t iPathLength,
     int bDir,
     void *pData,
@@ -3601,6 +3601,7 @@ static int xllm__memory_collect_gitignore_recursive_callback(
 )
 {
     xllm__memory_ignore_file_scan_state *pState = (xllm__memory_ignore_file_scan_state *)pParam;
+    const char *sPath = (const char *)sScanPath;
     const char *sName;
     char *sBasePrefix = NULL;
     int iStatus;
@@ -4636,7 +4637,7 @@ static int xllm__memory_emit_ingest_progress(
 }
 
 static int xllm__memory_ingest_directory_callback(
-    const char *sPath,
+    str sScanPath,
     size_t iPathLength,
     int bDir,
     void *pData,
@@ -4645,6 +4646,7 @@ static int xllm__memory_ingest_directory_callback(
 {
     xllm__memory_directory_ingest_state *pState = (xllm__memory_directory_ingest_state *)pParam;
     xllm_memory_ingest_file_options tFileOptions;
+    const char *sPath = (const char *)sScanPath;
     const char *sAllowedExtensions;
     const char *sIgnoredDirectories;
     const char *sIgnoredExtensions;
