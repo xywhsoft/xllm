@@ -139,6 +139,23 @@ static int shm_should_keep_include_external(const char *sInclude)
 
 static int shm_process_file(FILE *pOut, const char *sFilePath);
 
+static void shm_write_line(FILE *pOut, const char *sLine)
+{
+    size_t iLen;
+
+    if ( !sLine ) {
+        return;
+    }
+    iLen = strlen(sLine);
+    while ( iLen > 0 && (sLine[iLen - 1] == '\n' || sLine[iLen - 1] == '\r') ) {
+        --iLen;
+    }
+    if ( iLen > 0 ) {
+        fwrite(sLine, 1u, iLen, pOut);
+    }
+    fputc('\n', pOut);
+}
+
 static int shm_process_include(FILE *pOut, const char *sCurrentFile, const char *sInclude)
 {
     char szResolved[SHM_MAX_PATH];
@@ -191,7 +208,7 @@ static int shm_process_file(FILE *pOut, const char *sFilePath)
             continue;
         }
 
-        fputs(szLine, pOut);
+        shm_write_line(pOut, szLine);
     }
 
     fprintf(pOut, "\n/* ===== end: %s ===== */\n", szPath);

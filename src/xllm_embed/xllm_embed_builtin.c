@@ -143,6 +143,40 @@ static char *xllm__memory_builtin_try_candidates(
     return NULL;
 }
 
+static bool xllm__memory_builtin_sibling_exists(const char *sPath, const char *sLeaf)
+{
+    char sBuffer[1024];
+    const char *sSlash;
+    const char *sBackslash;
+    size_t iDirLen;
+    int iWritten;
+
+    if ( !sPath || !sPath[0] || !sLeaf || !sLeaf[0] ) {
+        return false;
+    }
+
+    sSlash = strrchr(sPath, '/');
+    sBackslash = strrchr(sPath, '\\');
+    if ( !sSlash || (sBackslash && sBackslash > sSlash) ) {
+        sSlash = sBackslash;
+    }
+    if ( !sSlash ) {
+        return xllm__memory_builtin_path_exists(sLeaf);
+    }
+
+    iDirLen = (size_t)(sSlash - sPath) + 1u;
+    if ( iDirLen >= sizeof(sBuffer) ) {
+        return false;
+    }
+    memcpy(sBuffer, sPath, iDirLen);
+    sBuffer[iDirLen] = '\0';
+    iWritten = snprintf(sBuffer + iDirLen, sizeof(sBuffer) - iDirLen, "%s", sLeaf);
+    if ( iWritten <= 0 || (size_t)iWritten >= sizeof(sBuffer) - iDirLen ) {
+        return false;
+    }
+    return xllm__memory_builtin_path_exists(sBuffer);
+}
+
 static char *xllm__memory_builtin_resolve_default_runtime(void)
 {
     static const char *const sPrefixes[] = {
@@ -154,17 +188,38 @@ static char *xllm__memory_builtin_resolve_default_runtime(void)
         "..\\..\\..\\..\\"
     };
     static const char *const sSuffixes[] = {
-        "dev\\minionnx\\build\\onnxruntime.dll",
+        "build\\onnxruntime_nupkg\\runtimes\\win-x64\\native\\onnxruntime.dll",
         "lib\\onnxruntime\\onnxruntime.dll",
-        "build\\onnxruntime_nupkg\\runtimes\\win-x64\\native\\onnxruntime.dll"
+        "dev\\minionnx\\build\\onnxruntime.dll"
     };
+    size_t i;
+    size_t j;
 
-    return xllm__memory_builtin_try_candidates(
-        sPrefixes,
-        sizeof(sPrefixes) / sizeof(sPrefixes[0]),
-        sSuffixes,
-        sizeof(sSuffixes) / sizeof(sSuffixes[0])
-    );
+    for ( i = 0u; i < (sizeof(sPrefixes) / sizeof(sPrefixes[0])); ++i ) {
+        for ( j = 0u; j < (sizeof(sSuffixes) / sizeof(sSuffixes[0])); ++j ) {
+            char sBuffer[1024];
+            int iWritten = snprintf(
+                sBuffer,
+                sizeof(sBuffer),
+                "%s%s",
+                sPrefixes[i] ? sPrefixes[i] : "",
+                sSuffixes[j] ? sSuffixes[j] : ""
+            );
+            if ( iWritten <= 0 || (size_t)iWritten >= sizeof(sBuffer) ) {
+                continue;
+            }
+            if ( !xllm__memory_builtin_path_exists(sBuffer) ) {
+                continue;
+            }
+            if ( strstr(sBuffer, "lib\\onnxruntime\\") != NULL &&
+                 !xllm__memory_builtin_sibling_exists(sBuffer, "onnxruntime_providers_shared.dll") ) {
+                continue;
+            }
+            return xllm__dup_cstr(sBuffer);
+        }
+    }
+
+    return NULL;
 }
 
 static char *xllm__memory_builtin_resolve_default_model(void)

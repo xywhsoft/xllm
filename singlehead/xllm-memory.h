@@ -34269,9 +34269,36 @@ static int xllm__memory_ingest_directory_callback(
             XLLM__MEMORY_CAPTURE_SKIP(XLLM_MEMORY_SKIP_TOO_LARGE, uFileSize);
         }
     }
-    iStatus = xllm__memory_file_contains_secret_pattern(sPath, pState->pOptions->uMaxFileBytes, &bSecretDetected, NULL);
+    iStatus = xllm__memory_file_contains_secret_pattern(sPath, pState->pOptions->uMaxFileBytes, &bSecretDetected, &tIngestError);
     if ( iStatus != XRT_NET_OK ) {
-        XLLM__MEMORY_CAPTURE_FAIL(XLLM_MEMORY_FAIL_INGEST, uFileSize, NULL);
+        int iProgressStatus;
+
+        ++pState->pResult->uFailedFileCount;
+        (void)xllm__memory_append_failed_file_info(
+            &pState->pResult->pFailedFiles,
+            &pState->pResult->iFailedDetailCount,
+            pState->sRootPath,
+            sPath,
+            sFilterPath,
+            sSourceUriPrefix,
+            XLLM_MEMORY_FAIL_INGEST,
+            uFileSize,
+            &tIngestError
+        );
+        iProgressStatus = xllm__memory_emit_ingest_progress(
+            pState,
+            XLLM_MEMORY_INGEST_PROGRESS_FAILED,
+            sPath,
+            sFilterPath,
+            NULL,
+            0,
+            XLLM_MEMORY_FAIL_INGEST,
+            tIngestError.eCode,
+            iStatus,
+            uFileSize
+        );
+        xllm_error_free(&tIngestError);
+        return iProgressStatus == XRT_NET_OK ? 0 : 1;
     }
     if ( bSecretDetected ) {
         XLLM__MEMORY_CAPTURE_SKIP(XLLM_MEMORY_SKIP_SECRET_DETECTED, uFileSize);
@@ -53076,6 +53103,40 @@ static char *xllm__memory_builtin_try_candidates(
     return NULL;
 }
 
+static bool xllm__memory_builtin_sibling_exists(const char *sPath, const char *sLeaf)
+{
+    char sBuffer[1024];
+    const char *sSlash;
+    const char *sBackslash;
+    size_t iDirLen;
+    int iWritten;
+
+    if ( !sPath || !sPath[0] || !sLeaf || !sLeaf[0] ) {
+        return false;
+    }
+
+    sSlash = strrchr(sPath, '/');
+    sBackslash = strrchr(sPath, '\\');
+    if ( !sSlash || (sBackslash && sBackslash > sSlash) ) {
+        sSlash = sBackslash;
+    }
+    if ( !sSlash ) {
+        return xllm__memory_builtin_path_exists(sLeaf);
+    }
+
+    iDirLen = (size_t)(sSlash - sPath) + 1u;
+    if ( iDirLen >= sizeof(sBuffer) ) {
+        return false;
+    }
+    memcpy(sBuffer, sPath, iDirLen);
+    sBuffer[iDirLen] = '\0';
+    iWritten = snprintf(sBuffer + iDirLen, sizeof(sBuffer) - iDirLen, "%s", sLeaf);
+    if ( iWritten <= 0 || (size_t)iWritten >= sizeof(sBuffer) - iDirLen ) {
+        return false;
+    }
+    return xllm__memory_builtin_path_exists(sBuffer);
+}
+
 static char *xllm__memory_builtin_resolve_default_runtime(void)
 {
     static const char *const sPrefixes[] = {
@@ -53087,17 +53148,38 @@ static char *xllm__memory_builtin_resolve_default_runtime(void)
         "..\\..\\..\\..\\"
     };
     static const char *const sSuffixes[] = {
-        "dev\\minionnx\\build\\onnxruntime.dll",
+        "build\\onnxruntime_nupkg\\runtimes\\win-x64\\native\\onnxruntime.dll",
         "lib\\onnxruntime\\onnxruntime.dll",
-        "build\\onnxruntime_nupkg\\runtimes\\win-x64\\native\\onnxruntime.dll"
+        "dev\\minionnx\\build\\onnxruntime.dll"
     };
+    size_t i;
+    size_t j;
 
-    return xllm__memory_builtin_try_candidates(
-        sPrefixes,
-        sizeof(sPrefixes) / sizeof(sPrefixes[0]),
-        sSuffixes,
-        sizeof(sSuffixes) / sizeof(sSuffixes[0])
-    );
+    for ( i = 0u; i < (sizeof(sPrefixes) / sizeof(sPrefixes[0])); ++i ) {
+        for ( j = 0u; j < (sizeof(sSuffixes) / sizeof(sSuffixes[0])); ++j ) {
+            char sBuffer[1024];
+            int iWritten = snprintf(
+                sBuffer,
+                sizeof(sBuffer),
+                "%s%s",
+                sPrefixes[i] ? sPrefixes[i] : "",
+                sSuffixes[j] ? sSuffixes[j] : ""
+            );
+            if ( iWritten <= 0 || (size_t)iWritten >= sizeof(sBuffer) ) {
+                continue;
+            }
+            if ( !xllm__memory_builtin_path_exists(sBuffer) ) {
+                continue;
+            }
+            if ( strstr(sBuffer, "lib\\onnxruntime\\") != NULL &&
+                 !xllm__memory_builtin_sibling_exists(sBuffer, "onnxruntime_providers_shared.dll") ) {
+                continue;
+            }
+            return xllm__dup_cstr(sBuffer);
+        }
+    }
+
+    return NULL;
 }
 
 static char *xllm__memory_builtin_resolve_default_model(void)

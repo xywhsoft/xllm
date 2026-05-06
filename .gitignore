@@ -1,4 +1,4 @@
-release/
+/release/
 build/
 tmp_*.diff
 tmp_*.patch

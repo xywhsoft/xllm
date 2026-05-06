@@ -4804,9 +4804,36 @@ static int xllm__memory_ingest_directory_callback(
             XLLM__MEMORY_CAPTURE_SKIP(XLLM_MEMORY_SKIP_TOO_LARGE, uFileSize);
         }
     }
-    iStatus = xllm__memory_file_contains_secret_pattern(sPath, pState->pOptions->uMaxFileBytes, &bSecretDetected, NULL);
+    iStatus = xllm__memory_file_contains_secret_pattern(sPath, pState->pOptions->uMaxFileBytes, &bSecretDetected, &tIngestError);
     if ( iStatus != XRT_NET_OK ) {
-        XLLM__MEMORY_CAPTURE_FAIL(XLLM_MEMORY_FAIL_INGEST, uFileSize, NULL);
+        int iProgressStatus;
+
+        ++pState->pResult->uFailedFileCount;
+        (void)xllm__memory_append_failed_file_info(
+            &pState->pResult->pFailedFiles,
+            &pState->pResult->iFailedDetailCount,
+            pState->sRootPath,
+            sPath,
+            sFilterPath,
+            sSourceUriPrefix,
+            XLLM_MEMORY_FAIL_INGEST,
+            uFileSize,
+            &tIngestError
+        );
+        iProgressStatus = xllm__memory_emit_ingest_progress(
+            pState,
+            XLLM_MEMORY_INGEST_PROGRESS_FAILED,
+            sPath,
+            sFilterPath,
+            NULL,
+            0,
+            XLLM_MEMORY_FAIL_INGEST,
+            tIngestError.eCode,
+            iStatus,
+            uFileSize
+        );
+        xllm_error_free(&tIngestError);
+        return iProgressStatus == XRT_NET_OK ? 0 : 1;
     }
     if ( bSecretDetected ) {
         XLLM__MEMORY_CAPTURE_SKIP(XLLM_MEMORY_SKIP_SECRET_DETECTED, uFileSize);

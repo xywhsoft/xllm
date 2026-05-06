@@ -1,3 +1,5 @@
+#include "xllm-session.h"
+
 #if defined(_WIN32) || defined(_WIN64)
 #include <windows.h>
 #else
@@ -6,8 +8,6 @@
 
 #include <stdio.h>
 #include <string.h>
-
-#include "xllm-session.h"
 
 typedef struct {
     const char *sId;
