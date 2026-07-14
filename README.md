@@ -34,14 +34,26 @@
 - 崩溃残尾自动截断、日志序号去重，以及完整损坏记录的显式拒绝
 - 会话深分叉，保留摘要、序号与压缩检查点，并隔离父子分支的后续状态
 
+`xllm-memory` 当前还提供：
+
+- 显式、可追溯的长期 fact / preference / task / summary / knowledge 记录
+- namespace、source URI、actor、reason、trust、sensitivity、record/store revision 与内容指纹
+- 每次写入、替换、无变化和删除的 mutation receipt
+- 原子本地 JSON 持久化、重启校验和 namespace 隔离
+- 不依赖模型的确定性词法检索与 UTF-8 精确短语检索
+- 默认过滤过期和 sensitive/secret 记录，并将有来源的结果渲染为不可信参考上下文
+
+详细边界和最小示例见 [docs/MEMORY.md](docs/MEMORY.md)。
+
 ## 模块边界
 
 ```text
 xcode CLI
     -> xwork          Agent 循环、工具执行、审批、循环保护
         -> xllm-session  上下文账本、预算、裁剪、持久化、压缩
-            -> xllm      一次模型调用、SSE、provider 适配
-                -> xrt   HTTP/1.1、TLS、future、网络运行时
+        -> xllm-memory   显式长期记录、来源、检索、审计回执
+        -> xllm          一次模型调用、SSE、provider 适配
+            -> xrt       HTTP/1.1、TLS、future、网络运行时
 ```
 
 ## 最小调用
@@ -94,7 +106,7 @@ API key 只从调用方配置传入；库不会把 key 写入请求 JSON、日�
 build.bat
 ```
 
-构建会生成 `release/xllm.o` 与 `release/xllm-session.o`，并运行请求序列化、任意分片 SSE、多工具调用、本地流式 HTTP、非流式回退、错误映射、上下文预算、软裁剪、压缩事务与持久化测试。
+构建会生成 `release/xllm.o`、`release/xllm-session.o` 与 `release/xllm-memory.o`，并运行 provider、会话预算/恢复、memory 写入/检索/审计与持久化测试。
 
 ## 诊断与重试
 
