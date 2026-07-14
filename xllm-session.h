@@ -48,8 +48,10 @@ typedef struct xllm_session_stats {
     uint64_t uCurrentTurn;
     uint64_t uEntryCount;
     uint64_t uCompactionCount;
+    uint64_t uJournalSequence;
     uint32_t uNextMaxOutputTokens;
     uint32_t uPendingToolCalls;
+    bool bJournalEnabled;
     xllm_session_pressure ePressure;
 } xllm_session_stats;
 
@@ -88,6 +90,18 @@ void xllmCompactionDestroy(xllm_compaction* pCompaction);
 
 bool xllmSessionSave(const xllm_session* pSession, const char* sPath, xllm_error* pError);
 xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError);
+
+/*
+ * Journaling is single-writer. Enable it only on a new/recovered session.
+ * Mutations are appended before they become visible in memory. A checkpoint
+ * atomically writes the full state and then removes covered journal records.
+ */
+bool xllmSessionEnableJournal(xllm_session* pSession, const char* sJournalPath, xllm_error* pError);
+void xllmSessionDisableJournal(xllm_session* pSession);
+const char* xllmSessionJournalPath(const xllm_session* pSession);
+bool xllmSessionCheckpoint(xllm_session* pSession, const char* sSnapshotPath, xllm_error* pError);
+xllm_session* xllmSessionRecover(const char* sSnapshotPath, const char* sJournalPath,
+    const xllm_session_config* pConfigIfNew, xllm_error* pError);
 
 #ifdef __cplusplus
 }

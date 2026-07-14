@@ -5,6 +5,7 @@
 #include "../../xrt/xrt.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,7 +33,9 @@ struct xllm_session {
     uint64_t uCurrentTurn;
     uint64_t uCompactedThrough;
     uint64_t uCompactionCount;
+    uint64_t uJournalSequence;
     char* sSummary;
+    char* sJournalPath;
 };
 
 struct xllm_compaction {
@@ -58,5 +61,15 @@ uint64_t xllm_session__input_budget(const xllm_session* pSession);
 bool xllm_session__entry_is_active(const xllm_session* pSession, const xllm_session_entry* pEntry);
 bool xllm_session__should_prune_tool(const xllm_session* pSession, const xllm_session_entry* pEntry);
 uint32_t xllm_session__pending_tool_calls(const xllm_session* pSession);
+bool xllm_session__journal_append_turn(xllm_session* pSession, uint64_t uTurn);
+bool xllm_session__journal_append_entry(xllm_session* pSession, const xllm_session_entry* pEntry);
+bool xllm_session__journal_append_compaction(xllm_session* pSession, uint64_t uThroughSequence,
+    uint64_t uCompactionCount, const char* sSummary);
+bool xllm_session__write_entry(xllm_session_buf* pJson, const xllm_session_entry* pEntry);
+xvalue xllm_session__json_get(xvalue tObject, const char* sKey);
+const char* xllm_session__json_text(xvalue tObject, const char* sKey);
+uint64_t xllm_session__json_u64(xvalue tObject, const char* sKey, uint64_t uDefault);
+double xllm_session__json_double(xvalue tObject, const char* sKey, double fDefault);
+bool xllm_session__load_message(xllm_message* pMessage, xvalue tEntry);
 
 #endif

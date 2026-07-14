@@ -283,6 +283,131 @@ static void test_budget_compaction_persistence(void)
     (void)xrtFileDelete((str)sStatePath);
 }
 
+static void test_journal_checkpoint_recovery(void)
+{
+    static const char sSnapshotPath[] = "build/session_recovery_test.json";
+    static const char sJournalPath[] = "build/session_recovery_test.ndjson";
+    static const char sSummary[] =
+        "Objective: preserve a crash-safe coding session.\n"
+        "Completed work: the initial journaled turns were recovered.\n"
+        "Current state: the latest branch remains verbatim.\n"
+        "Exact next actions: continue from the recovered checkpoint.";
+    xllm_session_config tConfig;
+    xllm_session* pSession = NULL;
+    xllm_session* pRecovered = NULL;
+    xllm_session* pStale = NULL;
+    xllm_session* pCorrupt = NULL;
+    xllm_compaction* pCompaction = NULL;
+    xllm_session_stats tStats;
+    xllm_request tRequest;
+    xllm_error tError;
+    uint64_t uTurn;
+    size_t iCompleteSize;
+
+    (void)xrtFileDelete((str)sSnapshotPath);
+    (void)xrtFileDelete((str)sJournalPath);
+    xllmSessionConfigInit(&tConfig);
+    tConfig.uContextWindowTokens = 8000u;
+    tConfig.uMaxOutputTokens = 1000u;
+    tConfig.uOutputReserveTokens = 1000u;
+    tConfig.uSafetyReserveTokens = 500u;
+    tConfig.uRecentTurnsToKeep = 1u;
+    tConfig.uSummaryMaxTokens = 1000u;
+    pSession = xllmSessionCreate(&tConfig, &tError);
+    SESSION_CHECK(pSession != NULL, "journal recovery session creates");
+    SESSION_CHECK(pSession && xllmSessionEnableJournal(pSession, sJournalPath, &tError),
+        "empty incremental journal attaches");
+    if ( !pSession || !xllmSessionJournalPath(pSession) ) goto done;
+
+    uTurn = xllmSessionBeginTurn(pSession);
+    SESSION_CHECK(uTurn &&
+        xllmSessionAddText(pSession, uTurn, XLLM_ROLE_SYSTEM, "Crash-safe agent contract.", XLLM_SESSION_ENTRY_PINNED) &&
+        xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, "Start durable work.", 0u),
+        "first turn is journaled before acknowledgement");
+    uTurn = xllmSessionBeginTurn(pSession);
+    SESSION_CHECK(uTurn &&
+        xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, "Implement the first slice.", 0u) &&
+        xllmSessionAddText(pSession, uTurn, XLLM_ROLE_ASSISTANT, "First slice complete.", 0u),
+        "second turn is journaled");
+    SESSION_CHECK(xllmSessionGetStats(pSession, &tStats) && tStats.bJournalEnabled &&
+        tStats.uJournalSequence == 6u, "journal sequence covers turns and messages");
+
+    pRecovered = xllmSessionRecover(sSnapshotPath, sJournalPath, &tConfig, &tError);
+    SESSION_CHECK(pRecovered != NULL, "journal-only process recovery succeeds");
+    xllmRequestInit(&tRequest);
+    SESSION_CHECK(pRecovered && xllmSessionBuildRequest(pRecovered, &tRequest, &tError) &&
+        request_has_text(&tRequest, "Start durable work") && request_has_text(&tRequest, "First slice complete"),
+        "journal-only recovery preserves conversation state");
+    xllmRequestUnit(&tRequest);
+    xllmSessionDestroy(pSession);
+    pSession = NULL;
+    if ( !pRecovered ) goto done;
+
+    SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
+        "checkpoint atomically snapshots and retires covered journal");
+    SESSION_CHECK(!xrtFileExists((str)sJournalPath), "covered journal is removed after checkpoint");
+    uTurn = xllmSessionBeginTurn(pRecovered);
+    SESSION_CHECK(uTurn &&
+        xllmSessionAddText(pRecovered, uTurn, XLLM_ROLE_USER, "Continue after checkpoint.", 0u) &&
+        xllmSessionAddText(pRecovered, uTurn, XLLM_ROLE_ASSISTANT, "Checkpoint continuation complete.", 0u),
+        "post-checkpoint delta is journaled");
+    uTurn = xllmSessionBeginTurn(pRecovered);
+    SESSION_CHECK(uTurn &&
+        xllmSessionAddText(pRecovered, uTurn, XLLM_ROLE_USER, "Keep this latest branch verbatim.", 0u) &&
+        xllmSessionAddText(pRecovered, uTurn, XLLM_ROLE_ASSISTANT, "Latest branch retained.", 0u),
+        "latest recovery turn is journaled");
+    pCompaction = xllmSessionPrepareCompaction(pRecovered, true, &tError);
+    SESSION_CHECK(pCompaction && xllmSessionCommitCompaction(pRecovered, pCompaction, sSummary, &tError),
+        "compaction checkpoint is journaled");
+    xllmCompactionDestroy(pCompaction);
+    pCompaction = NULL;
+
+    iCompleteSize = xrtFileGetSize((str)sJournalPath);
+    SESSION_CHECK(xrtFileAppend((str)sJournalPath, (str)"{\"partial\":", 11u, 65001) == 11,
+        "test simulates a torn final journal record");
+    pStale = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
+    SESSION_CHECK(pStale != NULL, "snapshot plus journal recovery ignores torn tail");
+    SESSION_CHECK(xrtFileGetSize((str)sJournalPath) == iCompleteSize,
+        "recovery truncates torn tail before resuming writes");
+    xllmRequestInit(&tRequest);
+    SESSION_CHECK(pStale && xllmSessionBuildRequest(pStale, &tRequest, &tError) &&
+        request_has_text(&tRequest, "initial journaled turns were recovered") &&
+        request_has_text(&tRequest, "Keep this latest branch verbatim"),
+        "replayed compaction and recent suffix preserve continuity");
+    xllmRequestUnit(&tRequest);
+    xllmSessionDestroy(pStale);
+    pStale = NULL;
+
+    SESSION_CHECK(xllmSessionSave(pRecovered, sSnapshotPath, &tError),
+        "test snapshots before stale journal retirement");
+    pStale = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
+    SESSION_CHECK(pStale && xllmSessionGetStats(pStale, &tStats) &&
+        tStats.uCompactionCount == 1u && tStats.uCurrentTurn == 4u,
+        "snapshot sequence prevents duplicate journal replay");
+    xllmSessionDestroy(pStale);
+    pStale = NULL;
+    SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
+        "recovered session establishes a clean checkpoint");
+
+    uTurn = xllmSessionBeginTurn(pRecovered);
+    SESSION_CHECK(uTurn && xllmSessionAddText(pRecovered, uTurn, XLLM_ROLE_USER,
+        "This valid record precedes corruption.", 0u), "valid delta precedes corrupt record");
+    SESSION_CHECK(xrtFileAppend((str)sJournalPath, (str)"not-json\n", 9u, 65001) == 9,
+        "test appends one complete corrupt record");
+    pCorrupt = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
+    SESSION_CHECK(pCorrupt == NULL && tError.eCode == XLLM_ERROR_PARSE,
+        "complete journal corruption fails recovery explicitly");
+
+done:
+    xllmCompactionDestroy(pCompaction);
+    xllmSessionDestroy(pCorrupt);
+    xllmSessionDestroy(pStale);
+    xllmSessionDestroy(pRecovered);
+    xllmSessionDestroy(pSession);
+    (void)xrtFileDelete((str)sJournalPath);
+    (void)xrtFileDelete((str)sSnapshotPath);
+}
+
 int main(void)
 {
     printf("xllm-session v2 tests\n");
@@ -293,6 +418,7 @@ int main(void)
     test_default_profile();
     test_compaction_user_bridge();
     test_budget_compaction_persistence();
+    test_journal_checkpoint_recovery();
     xrtNetSyncShutdownHiddenEngine();
     xrtUnit();
     printf("xllm-session v2: %s (%d failures)\n", g_iSessionFailures ? "FAIL" : "PASS", g_iSessionFailures);

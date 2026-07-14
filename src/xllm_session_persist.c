@@ -18,7 +18,7 @@ static bool xllm_session__write_tool_call(xllm_session_buf* pJson, const xllm_to
         xllm_session__buf_char(pJson, '}');
 }
 
-static bool xllm_session__write_entry(xllm_session_buf* pJson, const xllm_session_entry* pEntry)
+bool xllm_session__write_entry(xllm_session_buf* pJson, const xllm_session_entry* pEntry)
 {
     size_t i;
     if ( !xllm_session__buf_cstr(pJson, "{\"sequence\":") ||
@@ -80,6 +80,8 @@ bool xllmSessionSave(const xllm_session* pSession, const char* sPath, xllm_error
          !xllm_session__buf_double(&tJson, pSession->tConfig.fCompactTrigger) ||
          !xllm_session__buf_cstr(&tJson, "},\"next_sequence\":") ||
          !xllm_session__buf_u64(&tJson, pSession->uNextSequence) ||
+         !xllm_session__buf_cstr(&tJson, ",\"journal_sequence\":") ||
+         !xllm_session__buf_u64(&tJson, pSession->uJournalSequence) ||
          !xllm_session__buf_cstr(&tJson, ",\"current_turn\":") ||
          !xllm_session__buf_u64(&tJson, pSession->uCurrentTurn) ||
          !xllm_session__buf_cstr(&tJson, ",\"compacted_through\":") ||
@@ -109,31 +111,31 @@ oom:
     return false;
 }
 
-static xvalue xllm_session__json_get(xvalue tObject, const char* sKey)
+xvalue xllm_session__json_get(xvalue tObject, const char* sKey)
 {
     xvalue tValue = (tObject && xvoIsTable(tObject)) ? xvoTableGetValue(tObject, sKey, 0u) : NULL;
     return (tValue && !xvoIsNull(tValue)) ? tValue : NULL;
 }
 
-static const char* xllm_session__json_text(xvalue tObject, const char* sKey)
+const char* xllm_session__json_text(xvalue tObject, const char* sKey)
 {
     xvalue tValue = xllm_session__json_get(tObject, sKey);
     return (tValue && xvoIsText(tValue)) ? (const char*)xvoGetText(tValue) : NULL;
 }
 
-static uint64_t xllm_session__json_u64(xvalue tObject, const char* sKey, uint64_t uDefault)
+uint64_t xllm_session__json_u64(xvalue tObject, const char* sKey, uint64_t uDefault)
 {
     xvalue tValue = xllm_session__json_get(tObject, sKey);
     return (tValue && xvoIsNumber(tValue)) ? (uint64_t)xvoGetInt(tValue) : uDefault;
 }
 
-static double xllm_session__json_double(xvalue tObject, const char* sKey, double fDefault)
+double xllm_session__json_double(xvalue tObject, const char* sKey, double fDefault)
 {
     xvalue tValue = xllm_session__json_get(tObject, sKey);
     return (tValue && xvoIsNumber(tValue)) ? xvoGetFloat(tValue) : fDefault;
 }
 
-static bool xllm_session__load_message(xllm_message* pMessage, xvalue tEntry)
+bool xllm_session__load_message(xllm_message* pMessage, xvalue tEntry)
 {
     xvalue tCalls;
     uint32_t i;
@@ -174,6 +176,7 @@ xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError)
     xllm_session_config tSessionConfig;
     xllm_session* pSession = NULL;
     uint64_t uSavedNext;
+    uint64_t uSavedJournal;
     uint64_t uSavedCompacted;
     uint64_t uSavedCompactions;
     const char* sSummary;
@@ -211,6 +214,7 @@ xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError)
     if ( !pSession ) { xvoUnref(tRoot); return NULL; }
     pSession->uCurrentTurn = xllm_session__json_u64(tRoot, "current_turn", 0u);
     uSavedNext = xllm_session__json_u64(tRoot, "next_sequence", 1u);
+    uSavedJournal = xllm_session__json_u64(tRoot, "journal_sequence", 0u);
     uSavedCompacted = xllm_session__json_u64(tRoot, "compacted_through", 0u);
     uSavedCompactions = xllm_session__json_u64(tRoot, "compaction_count", 0u);
     sSummary = xllm_session__json_text(tRoot, "summary");
@@ -236,6 +240,7 @@ xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError)
         if ( pSession->uNextSequence <= uSequence ) { pSession->uNextSequence = uSequence + 1u; }
     }
     if ( pSession->uNextSequence < uSavedNext ) { pSession->uNextSequence = uSavedNext; }
+    pSession->uJournalSequence = uSavedJournal;
     pSession->uCompactedThrough = uSavedCompacted;
     pSession->uCompactionCount = uSavedCompactions;
     xvoUnref(tRoot);

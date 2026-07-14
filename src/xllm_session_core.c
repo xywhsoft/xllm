@@ -275,6 +275,7 @@ xllm_session* xllmSessionFork(const xllm_session* pSession, xllm_error* pError)
     pFork->uNextSequence = pSession->uNextSequence;
     pFork->uCompactedThrough = pSession->uCompactedThrough;
     pFork->uCompactionCount = pSession->uCompactionCount;
+    pFork->uJournalSequence = pSession->uJournalSequence;
     return pFork;
 oom:
     xllmSessionDestroy(pFork);
@@ -289,6 +290,7 @@ void xllmSessionDestroy(xllm_session* pSession)
     for ( i = 0u; i < pSession->iEntryCount; ++i ) { xllmMessageUnit(&pSession->pEntries[i].tMessage); }
     free(pSession->pEntries);
     free(pSession->sSummary);
+    free(pSession->sJournalPath);
     free(pSession);
 }
 
@@ -301,8 +303,12 @@ bool xllmSessionGetConfig(const xllm_session* pSession, xllm_session_config* pCo
 
 uint64_t xllmSessionBeginTurn(xllm_session* pSession)
 {
+    uint64_t uTurn;
     if ( !pSession || pSession->uCurrentTurn == UINT64_MAX ) { return 0u; }
-    return ++pSession->uCurrentTurn;
+    uTurn = pSession->uCurrentTurn + 1u;
+    if ( !xllm_session__journal_append_turn(pSession, uTurn) ) { return 0u; }
+    pSession->uCurrentTurn = uTurn;
+    return uTurn;
 }
 
 uint64_t xllmSessionCurrentTurn(const xllm_session* pSession)
@@ -315,7 +321,7 @@ bool xllmSessionAddMessage(xllm_session* pSession, uint64_t uTurn, const xllm_me
     xllm_session_entry* pNew;
     xllm_session_entry* pEntry;
     size_t iCap;
-    if ( !pSession || !pMessage || uTurn > pSession->uCurrentTurn ) { return false; }
+    if ( !pSession || !pMessage || uTurn > pSession->uCurrentTurn || pSession->uNextSequence == UINT64_MAX ) { return false; }
     if ( pSession->iEntryCount == pSession->iEntryCap ) {
         iCap = pSession->iEntryCap ? pSession->iEntryCap * 2u : 32u;
         pNew = (xllm_session_entry*)realloc(pSession->pEntries, sizeof(*pNew) * iCap);
@@ -327,10 +333,16 @@ bool xllmSessionAddMessage(xllm_session* pSession, uint64_t uTurn, const xllm_me
     pEntry = &pSession->pEntries[pSession->iEntryCount];
     memset(pEntry, 0, sizeof(*pEntry));
     if ( !xllm_session__message_clone(&pEntry->tMessage, pMessage) ) { return false; }
-    pEntry->uSequence = pSession->uNextSequence++;
+    pEntry->uSequence = pSession->uNextSequence;
     pEntry->uTurn = uTurn;
     pEntry->uFlags = uFlags;
     pEntry->uEstimatedTokens = xllmEstimateMessageTokens(&pEntry->tMessage);
+    if ( !xllm_session__journal_append_entry(pSession, pEntry) ) {
+        xllmMessageUnit(&pEntry->tMessage);
+        memset(pEntry, 0, sizeof(*pEntry));
+        return false;
+    }
+    ++pSession->uNextSequence;
     ++pSession->iEntryCount;
     return true;
 }
@@ -477,6 +489,8 @@ bool xllmSessionGetStats(const xllm_session* pSession, xllm_session_stats* pStat
     pStats->uCurrentTurn = pSession->uCurrentTurn;
     pStats->uEntryCount = pSession->iEntryCount;
     pStats->uCompactionCount = pSession->uCompactionCount;
+    pStats->uJournalSequence = pSession->uJournalSequence;
+    pStats->bJournalEnabled = pSession->sJournalPath != NULL;
     if ( pSession->tConfig.uContextWindowTokens > uRendered + pSession->tConfig.uSafetyReserveTokens ) {
         uint64_t uAvailable = pSession->tConfig.uContextWindowTokens - uRendered - pSession->tConfig.uSafetyReserveTokens;
         pStats->uNextMaxOutputTokens = uAvailable < pSession->tConfig.uMaxOutputTokens
@@ -763,6 +777,12 @@ bool xllmSessionCommitCompaction(xllm_session* pSession, xllm_compaction* pCompa
     sCopy = xllm_session__strdup(sSummary);
     if ( !sCopy ) {
         xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to store compaction summary");
+        return false;
+    }
+    if ( !xllm_session__journal_append_compaction(pSession, pCompaction->uThroughSequence,
+            pSession->uCompactionCount + 1u, sSummary) ) {
+        free(sCopy);
+        xllm_session__error(pError, XLLM_ERROR_NETWORK, "failed to append compaction to the session journal");
         return false;
     }
     free(pSession->sSummary);
