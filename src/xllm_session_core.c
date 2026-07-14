@@ -391,6 +391,22 @@ bool xllmSessionAddToolResult(xllm_session* pSession, uint64_t uTurn, const char
     return bOk;
 }
 
+bool xllmSessionGetTail(const xllm_session* pSession, xllm_session_tail* pTail)
+{
+    size_t i;
+    if ( !pSession || !pTail ) { return false; }
+    memset(pTail, 0, sizeof(*pTail));
+    for ( i = pSession->iEntryCount; i > 0u; --i ) {
+        const xllm_session_entry* pEntry = &pSession->pEntries[i - 1u];
+        if ( !xllm_session__entry_is_active(pSession, pEntry) ) continue;
+        pTail->uTurn = pEntry->uTurn;
+        pTail->eRole = pEntry->tMessage.eRole;
+        pTail->bHasMessage = true;
+        return true;
+    }
+    return true;
+}
+
 bool xllm_session__entry_is_active(const xllm_session* pSession, const xllm_session_entry* pEntry)
 {
     if ( !pSession || !pEntry ) { return false; }
@@ -426,7 +442,13 @@ static bool xllm_session__tool_resolved(const xllm_session* pSession, size_t iAs
 
 uint32_t xllm_session__pending_tool_calls(const xllm_session* pSession)
 {
-    uint32_t uPending = 0u;
+    size_t iPending = xllmSessionPendingToolCallCount(pSession);
+    return iPending > UINT32_MAX ? UINT32_MAX : (uint32_t)iPending;
+}
+
+size_t xllmSessionPendingToolCallCount(const xllm_session* pSession)
+{
+    size_t iPending = 0u;
     size_t i;
     if ( !pSession ) { return 0u; }
     for ( i = 0u; i < pSession->iEntryCount; ++i ) {
@@ -434,10 +456,34 @@ uint32_t xllm_session__pending_tool_calls(const xllm_session* pSession)
         size_t j;
         if ( !xllm_session__entry_is_active(pSession, pEntry) || pEntry->tMessage.eRole != XLLM_ROLE_ASSISTANT ) continue;
         for ( j = 0u; j < pEntry->tMessage.iToolCallCount; ++j ) {
-            if ( !xllm_session__tool_resolved(pSession, i, pEntry->tMessage.pToolCalls[j].sId) ) { ++uPending; }
+            if ( !xllm_session__tool_resolved(pSession, i, pEntry->tMessage.pToolCalls[j].sId) ) { ++iPending; }
         }
     }
-    return uPending;
+    return iPending;
+}
+
+bool xllmSessionPendingToolCallAt(const xllm_session* pSession, size_t iIndex, xllm_pending_tool_call* pCall)
+{
+    size_t iPending = 0u;
+    size_t i;
+    if ( !pSession || !pCall ) { return false; }
+    memset(pCall, 0, sizeof(*pCall));
+    for ( i = 0u; i < pSession->iEntryCount; ++i ) {
+        const xllm_session_entry* pEntry = &pSession->pEntries[i];
+        size_t j;
+        if ( !xllm_session__entry_is_active(pSession, pEntry) || pEntry->tMessage.eRole != XLLM_ROLE_ASSISTANT ) continue;
+        for ( j = 0u; j < pEntry->tMessage.iToolCallCount; ++j ) {
+            const xllm_tool_call* pToolCall = &pEntry->tMessage.pToolCalls[j];
+            if ( xllm_session__tool_resolved(pSession, i, pToolCall->sId) ) continue;
+            if ( iPending++ != iIndex ) continue;
+            pCall->uTurn = pEntry->uTurn;
+            pCall->sId = pToolCall->sId;
+            pCall->sName = pToolCall->sName;
+            pCall->sArgumentsJson = pToolCall->sArgumentsJson;
+            return true;
+        }
+    }
+    return false;
 }
 
 static uint64_t xllm_session__pruned_entry_tokens(const xllm_session* pSession, const xllm_session_entry* pEntry)

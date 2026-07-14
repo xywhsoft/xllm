@@ -55,6 +55,21 @@ typedef struct xllm_session_stats {
     xllm_session_pressure ePressure;
 } xllm_session_stats;
 
+/* Borrowed view into an unresolved assistant tool call. The strings remain
+ * valid until the session is mutated or destroyed. */
+typedef struct xllm_pending_tool_call {
+    uint64_t uTurn;
+    const char* sId;
+    const char* sName;
+    const char* sArgumentsJson;
+} xllm_pending_tool_call;
+
+typedef struct xllm_session_tail {
+    uint64_t uTurn;
+    xllm_role eRole;
+    bool bHasMessage;
+} xllm_session_tail;
+
 void xllmSessionConfigInit(xllm_session_config* pConfig);
 uint64_t xllmSessionComputeSafetyReserve(uint64_t uContextWindowTokens);
 uint32_t xllmSessionComputeOutputReserve(uint64_t uContextWindowTokens, uint32_t uMaxOutputTokens);
@@ -72,6 +87,9 @@ bool xllmSessionAddMessage(xllm_session* pSession, uint64_t uTurn, const xllm_me
 bool xllmSessionAddText(xllm_session* pSession, uint64_t uTurn, xllm_role eRole, const char* sContent, uint32_t uFlags);
 bool xllmSessionAddAssistantResponse(xllm_session* pSession, uint64_t uTurn, const xllm_response* pResponse);
 bool xllmSessionAddToolResult(xllm_session* pSession, uint64_t uTurn, const char* sToolCallId, const char* sContent);
+bool xllmSessionGetTail(const xllm_session* pSession, xllm_session_tail* pTail);
+size_t xllmSessionPendingToolCallCount(const xllm_session* pSession);
+bool xllmSessionPendingToolCallAt(const xllm_session* pSession, size_t iIndex, xllm_pending_tool_call* pCall);
 
 bool xllmSessionGetStats(const xllm_session* pSession, xllm_session_stats* pStats);
 bool xllmSessionBuildRequest(const xllm_session* pSession, xllm_request* pRequest, xllm_error* pError);

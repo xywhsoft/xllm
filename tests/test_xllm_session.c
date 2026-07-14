@@ -303,6 +303,8 @@ static void test_journal_checkpoint_recovery(void)
     xllm_error tError;
     uint64_t uTurn;
     size_t iCompleteSize;
+    xllm_pending_tool_call tPendingCall;
+    xllm_session_tail tTail;
 
     (void)xrtFileDelete((str)sSnapshotPath);
     (void)xrtFileDelete((str)sJournalPath);
@@ -388,6 +390,48 @@ static void test_journal_checkpoint_recovery(void)
     pStale = NULL;
     SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
         "recovered session establishes a clean checkpoint");
+
+    {
+        xllm_tool_call arrCalls[2];
+        xllm_response tResponse;
+        memset(arrCalls, 0, sizeof(arrCalls));
+        arrCalls[0].sId = "recovered_done";
+        arrCalls[0].sName = "list_files";
+        arrCalls[0].sArgumentsJson = "{\"path\":\".\"}";
+        arrCalls[1].sId = "recovered_pending";
+        arrCalls[1].sName = "exec_command";
+        arrCalls[1].sArgumentsJson = "{\"command\":\"verify\"}";
+        memset(&tResponse, 0, sizeof(tResponse));
+        tResponse.pToolCalls = arrCalls;
+        tResponse.iToolCallCount = 2u;
+        uTurn = xllmSessionBeginTurn(pRecovered);
+        SESSION_CHECK(uTurn &&
+            xllmSessionAddText(pRecovered, uTurn, XLLM_ROLE_USER, "Resume after a tool-batch crash.", 0u) &&
+            xllmSessionAddAssistantResponse(pRecovered, uTurn, &tResponse),
+            "interrupted parallel tool batch is journaled");
+        SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
+            "assistant tool batch is checkpointed before simulated crash");
+        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_done", "listed"),
+            "first tool result is journaled before simulated crash");
+        pStale = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
+        SESSION_CHECK(pStale && xllmSessionPendingToolCallCount(pStale) == 1u &&
+            xllmSessionPendingToolCallAt(pStale, 0u, &tPendingCall) &&
+            tPendingCall.uTurn == uTurn && strcmp(tPendingCall.sId, "recovered_pending") == 0 &&
+            strcmp(tPendingCall.sName, "exec_command") == 0 &&
+            strcmp(tPendingCall.sArgumentsJson, "{\"command\":\"verify\"}") == 0,
+            "recovery exposes only the unresolved tool call with its original turn");
+        SESSION_CHECK(xllmSessionGetTail(pStale, &tTail) && tTail.bHasMessage &&
+            tTail.uTurn == uTurn && tTail.eRole == XLLM_ROLE_TOOL,
+            "lightweight recovered tail identifies the completed tool result without rendering context");
+        SESSION_CHECK(!xllmSessionPendingToolCallAt(pStale, 1u, &tPendingCall),
+            "pending tool view rejects an out-of-range index");
+        xllmSessionDestroy(pStale);
+        pStale = NULL;
+        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_pending", "verified"),
+            "remaining tool call resolves before the recovery fixture closes");
+        SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
+            "tool recovery fixture establishes a clean checkpoint");
+    }
 
     uTurn = xllmSessionBeginTurn(pRecovered);
     SESSION_CHECK(uTurn && xllmSessionAddText(pRecovered, uTurn, XLLM_ROLE_USER,
