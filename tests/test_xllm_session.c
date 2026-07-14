@@ -132,10 +132,13 @@ static void test_default_profile(void)
     xllmSessionConfigInit(&tConfig);
     pSession = xllmSessionCreate(&tConfig, &tError);
     SESSION_CHECK(pSession != NULL, "default GLM-5.1 session profile creates");
-    SESSION_CHECK(tConfig.uContextWindowTokens == 204800u && tConfig.uMaxOutputTokens == 131072u, "current context and maximum-output profile");
-    SESSION_CHECK(xllmSessionComputeSafetyReserve(204800u) == 8000u, "bounded 3 percent safety reserve profile");
+    SESSION_CHECK(tConfig.uContextWindowTokens == XLLM_SESSION_DEFAULT_CONTEXT_WINDOW_TOKENS &&
+        tConfig.uMaxOutputTokens == XLLM_SESSION_DEFAULT_MAX_OUTPUT_TOKENS,
+        "current context and maximum-output profile");
+    SESSION_CHECK(xllmSessionComputeSafetyReserve(XLLM_SESSION_DEFAULT_CONTEXT_WINDOW_TOKENS) == 8000u,
+        "bounded 3 percent safety reserve profile");
     SESSION_CHECK(pSession && xllmSessionGetConfig(pSession, &tEffective) && tEffective.uOutputReserveTokens == 32768u, "dynamic output reserve is distinct from output ceiling");
-    SESSION_CHECK(pSession && xllmSessionGetStats(pSession, &tStats) && tStats.uInputBudgetTokens == 164032u && tStats.uNextMaxOutputTokens == 131072u, "effective input budget preserves full output on short context");
+    SESSION_CHECK(pSession && xllmSessionGetStats(pSession, &tStats) && tStats.uInputBudgetTokens == 164032u && tStats.uNextMaxOutputTokens == 131072u, "effective input budget preserves full output on sparse context");
     sLarge = make_large_output(300000u, 7u);
     uTurn = pSession ? xllmSessionBeginTurn(pSession) : 0u;
     SESSION_CHECK(sLarge && uTurn && xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, sLarge, 0u), "large active input added for dynamic output test");
@@ -222,6 +225,32 @@ static void test_budget_compaction_persistence(void)
     SESSION_CHECK(pLoaded != NULL, "session snapshot loads");
     SESSION_CHECK(pLoaded && xllmSessionGetStats(pLoaded, &tLoaded) && tLoaded.uCompactionCount == 1u && tLoaded.uCompactedThroughSequence == uThrough, "loaded session preserves compaction checkpoint");
     if ( pLoaded ) {
+        xllm_session* pFork = xllmSessionFork(pLoaded, &tError);
+        SESSION_CHECK(pFork != NULL, "loaded compacted session forks");
+        SESSION_CHECK(pFork && xllmSessionGetStats(pFork, &tLoaded) &&
+            tLoaded.uCompactionCount == 1u && tLoaded.uCompactedThroughSequence == uThrough,
+            "fork preserves compaction checkpoint");
+        if ( pFork ) {
+            uint64_t uParentTurn = xllmSessionBeginTurn(pLoaded);
+            uint64_t uForkTurn = xllmSessionBeginTurn(pFork);
+            SESSION_CHECK(xllmSessionAddText(pLoaded, uParentTurn, XLLM_ROLE_USER, "Continue on parent branch.", 0u) &&
+                xllmSessionAddText(pFork, uForkTurn, XLLM_ROLE_USER, "Explore an isolated branch.", 0u),
+                "parent and fork accept divergent turns");
+            xllmRequestInit(&tRequest);
+            SESSION_CHECK(xllmSessionBuildRequest(pLoaded, &tRequest, &tError) &&
+                request_has_text(&tRequest, "Continue on parent branch") &&
+                !request_has_text(&tRequest, "Explore an isolated branch"),
+                "parent request excludes fork-only state");
+            xllmRequestUnit(&tRequest);
+            xllmRequestInit(&tRequest);
+            SESSION_CHECK(xllmSessionBuildRequest(pFork, &tRequest, &tError) &&
+                request_has_text(&tRequest, "Explore an isolated branch") &&
+                !request_has_text(&tRequest, "Continue on parent branch") &&
+                request_has_text(&tRequest, "Completed work: rounds 1-4"),
+                "fork request retains summary and isolates parent state");
+            xllmRequestUnit(&tRequest);
+        }
+        xllmSessionDestroy(pFork);
         uint64_t uTurn = xllmSessionBeginTurn(pLoaded);
         SESSION_CHECK(xllmSessionAddText(pLoaded, uTurn, XLLM_ROLE_USER, "Continue after process restart.", 0u), "loaded session accepts a continuation turn");
         xllmRequestInit(&tRequest);

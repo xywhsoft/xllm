@@ -153,8 +153,8 @@ void xllmSessionConfigInit(xllm_session_config* pConfig)
 {
     if ( !pConfig ) { return; }
     memset(pConfig, 0, sizeof(*pConfig));
-    pConfig->uContextWindowTokens = 204800u;
-    pConfig->uMaxOutputTokens = 131072u;
+    pConfig->uContextWindowTokens = XLLM_SESSION_DEFAULT_CONTEXT_WINDOW_TOKENS;
+    pConfig->uMaxOutputTokens = XLLM_SESSION_DEFAULT_MAX_OUTPUT_TOKENS;
     pConfig->uRecentTurnsToKeep = 4u;
     pConfig->uToolPruneBytes = 64u * 1024u;
     pConfig->uSummaryMaxTokens = 32768u;
@@ -244,6 +244,42 @@ xllm_session* xllmSessionCreate(const xllm_session_config* pConfig, xllm_error* 
     pSession->tConfig = tConfig;
     pSession->uNextSequence = 1u;
     return pSession;
+}
+
+xllm_session* xllmSessionFork(const xllm_session* pSession, xllm_error* pError)
+{
+    xllm_session* pFork;
+    size_t i;
+    if ( pError ) { xllmErrorInit(pError); }
+    if ( !pSession ) {
+        xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "source session is required");
+        return NULL;
+    }
+    pFork = xllmSessionCreate(&pSession->tConfig, pError);
+    if ( !pFork ) { return NULL; }
+    pFork->uCurrentTurn = pSession->uCurrentTurn;
+    if ( pSession->sSummary ) {
+        pFork->sSummary = xllm_session__strdup(pSession->sSummary);
+        if ( !pFork->sSummary ) { goto oom; }
+    }
+    for ( i = 0u; i < pSession->iEntryCount; ++i ) {
+        const xllm_session_entry* pSourceEntry = &pSession->pEntries[i];
+        xllm_session_entry* pForkEntry;
+        if ( !xllmSessionAddMessage(pFork, pSourceEntry->uTurn, &pSourceEntry->tMessage, pSourceEntry->uFlags) ) {
+            goto oom;
+        }
+        pForkEntry = &pFork->pEntries[pFork->iEntryCount - 1u];
+        pForkEntry->uSequence = pSourceEntry->uSequence;
+        pForkEntry->uEstimatedTokens = pSourceEntry->uEstimatedTokens;
+    }
+    pFork->uNextSequence = pSession->uNextSequence;
+    pFork->uCompactedThrough = pSession->uCompactedThrough;
+    pFork->uCompactionCount = pSession->uCompactionCount;
+    return pFork;
+oom:
+    xllmSessionDestroy(pFork);
+    xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to fork session");
+    return NULL;
 }
 
 void xllmSessionDestroy(xllm_session* pSession)

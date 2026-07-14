@@ -13,6 +13,9 @@ typedef struct xllm_compaction xllm_compaction;
 #define XLLM_SESSION_ENTRY_PINNED     0x00000001u
 #define XLLM_SESSION_ENTRY_SYNTHETIC  0x00000002u
 
+#define XLLM_SESSION_DEFAULT_CONTEXT_WINDOW_TOKENS 204800ull
+#define XLLM_SESSION_DEFAULT_MAX_OUTPUT_TOKENS     131072u
+
 typedef struct xllm_session_config {
     uint64_t uContextWindowTokens;
     uint32_t uMaxOutputTokens;
@@ -57,6 +60,7 @@ uint64_t xllmEstimateTextTokens(const char* sText);
 uint64_t xllmEstimateMessageTokens(const xllm_message* pMessage);
 
 xllm_session* xllmSessionCreate(const xllm_session_config* pConfig, xllm_error* pError);
+xllm_session* xllmSessionFork(const xllm_session* pSession, xllm_error* pError);
 void xllmSessionDestroy(xllm_session* pSession);
 bool xllmSessionGetConfig(const xllm_session* pSession, xllm_session_config* pConfig);
 
