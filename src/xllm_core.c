@@ -160,6 +160,29 @@ const char* xllmErrorCodeName(xllm_error_code eCode)
     }
 }
 
+bool xllmErrorRetryable(const xllm_error* pError)
+{
+    int32_t iHttpStatus;
+    if ( !pError || pError->eCode == XLLM_ERROR_NONE ||
+         pError->tDiagnostics.bModelDataDelivered ) {
+        return false;
+    }
+    iHttpStatus = pError->iHttpStatus;
+    if ( iHttpStatus == 408 || iHttpStatus == 409 || iHttpStatus == 425 ||
+         iHttpStatus == 429 || iHttpStatus == 500 || iHttpStatus == 502 ||
+         iHttpStatus == 503 || iHttpStatus == 504 ) {
+        return true;
+    }
+    if ( pError->eCode == XLLM_ERROR_RATE_LIMIT || pError->eCode == XLLM_ERROR_NETWORK ) {
+        return true;
+    }
+    if ( pError->eCode == XLLM_ERROR_TIMEOUT ) {
+        return strcmp(pError->tDiagnostics.sTransportError, "timeout_total") != 0;
+    }
+    return false;
+}
+
+
 bool xllm__contains_ci(const char* sText, const char* sNeedle)
 {
     size_t iNeedle;

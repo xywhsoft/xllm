@@ -1,6 +1,7 @@
 #include "xllm_internal.h"
 
 #define XLLM_MAX_FALLBACK_BODY (64u * 1024u * 1024u)
+#define XLLM_MAX_ATTEMPTS 8u
 
 static char* xllm__normalize_url(const char* sBaseUrl)
 {
@@ -19,6 +20,65 @@ static char* xllm__normalize_url(const char* sBaseUrl)
     return sUrl;
 }
 
+static uint32_t xllm__parse_retry_after_ms(const char* sValue, uint32_t uMultiplier)
+{
+    unsigned long long uValue;
+    char* sEnd = NULL;
+    if ( !sValue || !sValue[0] ) { return 0u; }
+    uValue = strtoull(sValue, &sEnd, 10);
+    if ( sEnd == sValue ) { return 0u; }
+    while ( *sEnd && isspace((unsigned char)*sEnd) ) { ++sEnd; }
+    if ( *sEnd || uValue > (unsigned long long)UINT32_MAX / uMultiplier ) { return 0u; }
+    return (uint32_t)(uValue * uMultiplier);
+}
+
+static void xllm__capture_diagnostics(xllm_call* pCall, xllm_diagnostics* pOut)
+{
+    const xhttpdiagnostics* pHttp;
+    if ( !pOut ) { return; }
+    memset(pOut, 0, sizeof(*pOut));
+    if ( !pCall ) { return; }
+    pHttp = &pCall->tHttpDiagnostics;
+    pOut->uAttemptCount = pCall->uAttempt ? pCall->uAttempt : 1u;
+    pOut->uMaxAttempts = pCall->pClient ? pCall->pClient->uMaxAttempts : 1u;
+    pOut->uRetryAfterMs = pCall->uRetryAfterMs;
+    pOut->bResponseStarted = pCall->uHttpStatus != 0u;
+    pOut->bModelDataDelivered = pCall->bSawEvent || pCall->pResponse != NULL || pCall->bResponseTaken;
+    pOut->bReusedConnection = pHttp->bReusedConnection;
+    pOut->iTransportStatus = (int32_t)pHttp->eTransportStatus;
+    pOut->iSystemError = (int32_t)pHttp->iSystemError;
+    pOut->uStartedMs = pHttp->iStartedMs;
+    pOut->uConnectedMs = pHttp->iConnectedMs;
+    pOut->uRequestSentMs = pHttp->iRequestSentMs;
+    pOut->uFirstByteMs = pHttp->iFirstByteMs;
+    pOut->uHeadersMs = pHttp->iHeadersMs;
+    pOut->uCompletedMs = pHttp->iCompletedMs;
+    pOut->uConnectDurationMs = pHttp->iConnectDurationMs;
+    pOut->uTimeToFirstByteMs = pHttp->iTimeToFirstByteMs;
+    pOut->uTransferDurationMs = pHttp->iTransferDurationMs;
+    pOut->uTotalDurationMs = pHttp->iTotalDurationMs;
+    pOut->uRequestBytes = pHttp->iRequestBytes;
+    pOut->uResponseBodyBytes = pHttp->iResponseBodyBytes;
+    xllm__copy_text(pOut->sTransportError, sizeof(pOut->sTransportError), xrtHttpErrorCodeName(pHttp->eError));
+    xllm__copy_text(pOut->sTransportPhase, sizeof(pOut->sTransportPhase), xrtHttpPhaseName(pHttp->ePhase));
+}
+
+static uint32_t xllm__retry_delay_ms(const xllm_client* pClient, uint32_t uAttempt, uint32_t uRetryAfterMs)
+{
+    uint64_t uDelay;
+    uint32_t i;
+    if ( !pClient ) { return 0u; }
+    uDelay = pClient->uRetryBaseDelayMs;
+    for ( i = 1u; i < uAttempt && uDelay < pClient->uRetryMaxDelayMs; ++i ) {
+        uDelay *= 2u;
+    }
+    if ( uDelay < uRetryAfterMs ) { uDelay = uRetryAfterMs; }
+    if ( pClient->uRetryMaxDelayMs > 0u && uDelay > pClient->uRetryMaxDelayMs ) {
+        uDelay = pClient->uRetryMaxDelayMs;
+    }
+    return uDelay > UINT32_MAX ? UINT32_MAX : (uint32_t)uDelay;
+}
+
 void xllmClientConfigInit(xllm_client_config* pConfig)
 {
     if ( !pConfig ) { return; }
@@ -28,6 +88,9 @@ void xllmClientConfigInit(xllm_client_config* pConfig)
     pConfig->uMaxOutputTokens = 65536u;
     pConfig->uTimeoutMs = 30u * 60u * 1000u;
     pConfig->uIdleTimeoutMs = 5u * 60u * 1000u;
+    pConfig->uMaxAttempts = 3u;
+    pConfig->uRetryBaseDelayMs = 250u;
+    pConfig->uRetryMaxDelayMs = 30000u;
     pConfig->bVerifyPeer = true;
     pConfig->eProvider = XLLM_PROVIDER_OPENAI_COMPAT;
 }
@@ -54,6 +117,10 @@ xllm_client* xllmClientCreate(const xllm_client_config* pConfig, xllm_error* pEr
     pClient->uMaxOutputTokens = pConfig->uMaxOutputTokens;
     pClient->uTimeoutMs = pConfig->uTimeoutMs;
     pClient->uIdleTimeoutMs = pConfig->uIdleTimeoutMs;
+    pClient->uMaxAttempts = pConfig->uMaxAttempts ? pConfig->uMaxAttempts : 1u;
+    if ( pClient->uMaxAttempts > XLLM_MAX_ATTEMPTS ) { pClient->uMaxAttempts = XLLM_MAX_ATTEMPTS; }
+    pClient->uRetryBaseDelayMs = pConfig->uRetryBaseDelayMs;
+    pClient->uRetryMaxDelayMs = pConfig->uRetryMaxDelayMs;
     pClient->bVerifyPeer = pConfig->bVerifyPeer;
     pClient->eProvider = pConfig->eProvider;
     if ( !pClient->sBaseUrl || !pClient->sApiKey || !pClient->sModel ||
@@ -118,6 +185,12 @@ static bool xllm__on_headers(ptr pUserData, const xhttpresponse* pHttpResponse)
     xllm__copy_text(pCall->sRequestId, sizeof(pCall->sRequestId), sHeader);
     sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "content-type") : NULL;
     xllm__copy_text(pCall->sContentType, sizeof(pCall->sContentType), sHeader);
+    sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "retry-after-ms") : NULL;
+    pCall->uRetryAfterMs = xllm__parse_retry_after_ms(sHeader, 1u);
+    if ( pCall->uRetryAfterMs == 0u ) {
+        sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "retry-after") : NULL;
+        pCall->uRetryAfterMs = xllm__parse_retry_after_ms(sHeader, 1000u);
+    }
     pCall->bSse = pCall->uHttpStatus >= 200u && pCall->uHttpStatus < 300u &&
         xllm__contains_ci(pCall->sContentType, "text/event-stream");
     memset(&tEvent, 0, sizeof(tEvent));
@@ -254,6 +327,7 @@ xllm_call* xllmClientStart(
     pCall = (xllm_call*)calloc(1u, sizeof(*pCall));
     if ( !pCall ) goto oom;
     pCall->pClient = pClient;
+    pCall->uAttempt = 1u;
     if ( pCallbacks ) { pCall->tCallbacks = *pCallbacks; }
     xllmErrorInit(&pCall->tError);
     sModel = (pRequest->sModel && pRequest->sModel[0]) ? pRequest->sModel : pClient->sModel;
@@ -284,6 +358,7 @@ xllm_call* xllmClientStart(
     xrtHttpRequestSetTimeout(&tHttpRequest, pClient->uTimeoutMs);
     xrtHttpRequestSetIdleTimeout(&tHttpRequest, pClient->uIdleTimeoutMs);
     xrtHttpRequestSetVerifyPeer(&tHttpRequest, pClient->bVerifyPeer);
+    xrtHttpRequestSetDiagnostics(&tHttpRequest, &pCall->tHttpDiagnostics);
     xrtHttpStreamCallbacksInit(&tHttpCallbacks);
     tHttpCallbacks.pUserData = pCall;
     tHttpCallbacks.OnHeaders = xllm__on_headers;
@@ -291,6 +366,10 @@ xllm_call* xllmClientStart(
     pCall->pFuture = xrtHttpClientExecuteStreamAsync(pClient->pHttpClient, &tHttpRequest, &tHttpCallbacks);
     if ( !pCall->pFuture ) {
         xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to start HTTP request");
+        if ( pError ) {
+            xllm__capture_diagnostics(pCall, &pError->tDiagnostics);
+            pError->iTransportStatus = pError->tDiagnostics.iTransportStatus;
+        }
         goto fail;
     }
     free(sAuth);
@@ -375,6 +454,12 @@ xllm_result xllmCallWait(xllm_call* pCall, xllm_response** ppResponse, xllm_erro
     eResult = XLLM_RESULT_OK;
 
 done:
+    xllm__capture_diagnostics(pCall, &pCall->tError.tDiagnostics);
+    pCall->tError.iTransportStatus = pCall->tError.tDiagnostics.iTransportStatus;
+    pCall->tError.tDiagnostics.bRetryable = xllmErrorRetryable(&pCall->tError);
+    if ( ppResponse && *ppResponse ) {
+        memcpy(&(*ppResponse)->tDiagnostics, &pCall->tError.tDiagnostics, sizeof(xllm_diagnostics));
+    }
     xllm__error_copy(pError, &pCall->tError);
     return eResult;
 }
@@ -417,11 +502,45 @@ xllm_result xllmClientComplete(
 )
 {
     xllm_call* pCall;
-    xllm_result eResult;
+    xllm_error tAttemptError;
+    xllm_result eResult = XLLM_RESULT_ERROR;
+    uint32_t uAttempt;
+    uint32_t uMaxAttempts;
     if ( ppResponse ) { *ppResponse = NULL; }
-    pCall = xllmClientStart(pClient, pRequest, pCallbacks, pError);
-    if ( !pCall ) { return XLLM_RESULT_ERROR; }
-    eResult = xllmCallWait(pCall, ppResponse, pError);
-    xllmCallDestroy(pCall);
+    if ( pError ) { xllmErrorInit(pError); }
+    if ( !pClient || !pRequest || !ppResponse ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "client, request, and response output are required");
+        return XLLM_RESULT_ERROR;
+    }
+    uMaxAttempts = pClient->uMaxAttempts ? pClient->uMaxAttempts : 1u;
+    for ( uAttempt = 1u; uAttempt <= uMaxAttempts; ++uAttempt ) {
+        uint32_t uDelayMs;
+        bool bCanRetry;
+        bool bWillRetry;
+        xllmErrorInit(&tAttemptError);
+        pCall = xllmClientStart(pClient, pRequest, pCallbacks, &tAttemptError);
+        if ( !pCall ) {
+            xllm__error_copy(pError, &tAttemptError);
+            return XLLM_RESULT_ERROR;
+        }
+        pCall->uAttempt = uAttempt;
+        eResult = xllmCallWait(pCall, ppResponse, &tAttemptError);
+        xllmCallDestroy(pCall);
+        if ( eResult == XLLM_RESULT_OK ) {
+            xllm__error_copy(pError, &tAttemptError);
+            return eResult;
+        }
+        bCanRetry = xllmErrorRetryable(&tAttemptError);
+        bWillRetry = bCanRetry && uAttempt < uMaxAttempts;
+        tAttemptError.tDiagnostics.bRetryable = bWillRetry;
+        tAttemptError.tDiagnostics.bRetryExhausted = bCanRetry && !bWillRetry && uAttempt >= uMaxAttempts;
+        if ( !bWillRetry ) {
+            xllm__error_copy(pError, &tAttemptError);
+            return eResult;
+        }
+        uDelayMs = xllm__retry_delay_ms(pClient, uAttempt, tAttemptError.tDiagnostics.uRetryAfterMs);
+        if ( uDelayMs > 0u ) { xrtSleep(uDelayMs); }
+    }
+    xllm__error_copy(pError, &tAttemptError);
     return eResult;
 }

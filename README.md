@@ -17,6 +17,8 @@
 - 非 SSE JSON 响应回退
 - HTTP、认证、限流、超时、取消、协议和解析错误归一化
 - 独立 HTTP keep-alive 连接池
+- 请求级传输阶段、系统错误、连接复用、耗时和字节统计
+- 仅在尚未交付模型事件时执行的有界瞬态重试，并支持 `Retry-After`
 
 `xllm-session` 当前还提供：
 
@@ -56,6 +58,7 @@ config.sApiKey = getenv("XLLM_API_KEY");
 config.sModel = getenv("XLLM_MODEL");
 config.eProvider = XLLM_PROVIDER_GLM;
 config.uMaxOutputTokens = 131072u;
+config.uMaxAttempts = 3u;
 
 client = xllmClientCreate(&config, &error);
 xllmRequestInit(&request);
@@ -78,6 +81,7 @@ API key 只从调用方配置传入；库不会把 key 写入请求 JSON、日�
 - `xllmClientStart()` 会复制并序列化请求；返回后调用方可以释放请求。
 - `xllmCallWait()` 只能调用一次，成功时把 `xllm_response*` 所有权交给调用方。
 - `xllmCallCancel()` 可由控制线程触发；主线程仍应调用 `xllmCallWait()`，之后再销毁 call。
+- `xllmClientStart()` / `xllmCallWait()` 保持单次尝试；同步便捷入口 `xllmClientComplete()` 才执行配置的瞬态重试。
 - `xllm_client` 必须比其创建的全部 call 存活更久。
 - 调用方负责其进程级 `xrtInit()` / `xrtUnit()` 生命周期；`xllmClientCreate()` 会确保 XRT 已初始化，但不会替调用方全局关闭运行时。
 
@@ -89,8 +93,14 @@ build.bat
 
 构建会生成 `release/xllm.o` 与 `release/xllm-session.o`，并运行请求序列化、任意分片 SSE、多工具调用、本地流式 HTTP、非流式回退、错误映射、上下文预算、软裁剪、压缩事务与持久化测试。
 
+## 诊断与重试
+
+成功响应和错误对象尾部都包含 `xllm_diagnostics`。其中保留尝试次数、是否耗尽重试、xrt 传输错误与阶段、系统错误、HTTP 是否已开始、是否已交付模型事件、连接复用、单调时钟里程碑、耗时和字节数。provider request id 仍分别通过 `xllm_response.sRequestId` 与 `xllm_error.sRequestId` 暴露。
+
+`xllmClientComplete()` 默认最多尝试 3 次，使用有上限的指数退避，并识别 HTTP 408/409/425/429/500/502/503/504、限流和瞬态网络错误。只要已经解析并交付任一模型 SSE 事件，就不会自动重试，从而避免重复文本或工具调用。`uMaxAttempts = 1` 可关闭重试；超时仍按每次 HTTP 尝试计算。
+
 ## 当前边界
 
 - 当前输入内容为文本；图片、文件等多模态输入后续扩展。
-- 自动重试暂不在本层隐式执行，避免流事件已经交付后重复输出；重试策略由上层根据幂等性决定。
+- 全局限流、跨任务退避和配额策略仍由 xwork/宿主负责；xllm 只处理单次 provider 调用内的短暂失败。
 - 目前以 chat-completions 兼容协议为首个闭环，后续 provider adapter 不改变上层请求/响应模型。

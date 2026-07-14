@@ -11,6 +11,7 @@ typedef struct test_events {
 
 typedef struct test_server_ctx {
     int iRequests;
+    int iTransientRequests;
     bool bSawAuth;
     bool bSawModel;
     bool bSawTools;
@@ -68,7 +69,18 @@ static bool test_server_request(
     if ( pRequest->pBody && strstr(pRequest->pBody, "\"model\":\"glm-test\"") ) { pCtx->bSawModel = true; }
     if ( pRequest->pBody && strstr(pRequest->pBody, "\"tools\":[") ) { pCtx->bSawTools = true; }
     (void)xrtHttpdResponseSetHeader(pResponse, "X-Request-Id", "request-local-1");
+    if ( strstr(pRequest->sPath, "/transient/") ) {
+        ++pCtx->iTransientRequests;
+        if ( pCtx->iTransientRequests == 1 ) {
+            (void)xrtHttpdResponseSetHeader(pResponse, "Retry-After-Ms", "1");
+            xrtHttpdResponseSetStatus(pResponse, 503u, "Service Unavailable");
+            return xrtHttpdResponseSetBodyCopy(pResponse, sError, sizeof(sError) - 1u, "application/json");
+        }
+        xrtHttpdResponseSetStatus(pResponse, 200u, "OK");
+        return xrtHttpdResponseSetBodyCopy(pResponse, sJson, sizeof(sJson) - 1u, "application/json");
+    }
     if ( strstr(pRequest->sPath, "/error/") ) {
+        (void)xrtHttpdResponseSetHeader(pResponse, "Retry-After-Ms", "1");
         xrtHttpdResponseSetStatus(pResponse, 429u, "Too Many Requests");
         return xrtHttpdResponseSetBodyCopy(pResponse, sError, sizeof(sError) - 1u, "application/json");
     }
@@ -92,6 +104,9 @@ static xllm_client* test_make_client(const char* sBaseUrl, xllm_provider eProvid
     tConfig.uMaxOutputTokens = 131072u;
     tConfig.uTimeoutMs = 5000u;
     tConfig.uIdleTimeoutMs = 2000u;
+    tConfig.uMaxAttempts = 3u;
+    tConfig.uRetryBaseDelayMs = 1u;
+    tConfig.uRetryMaxDelayMs = 5u;
     tConfig.bVerifyPeer = false;
     return xllmClientCreate(&tConfig, &tError);
 }
@@ -126,6 +141,11 @@ static void test_build_json(void)
     CHECK(sJson && strstr(sJson, "\"strict\":true") && strstr(sJson, "\"parallel_tool_calls\":true"), "OpenAI-compatible strict and parallel tool fields retained");
     CHECK(sJson && strstr(sJson, "tool_stream") == NULL, "OpenAI-compatible request omits GLM tool_stream field");
     xllmFree(sJson);
+    xllmErrorInit(&tError);
+    tError.eCode = XLLM_ERROR_NETWORK;
+    CHECK(xllmErrorRetryable(&tError), "network failure without model data is retryable");
+    tError.tDiagnostics.bModelDataDelivered = true;
+    CHECK(!xllmErrorRetryable(&tError), "delivered model data suppresses automatic retry");
     xllmMessageUnit(&tAssistant);
     xllmRequestUnit(&tRequest);
     xllmClientDestroy(pClient);
@@ -194,9 +214,11 @@ static void test_transport(void)
     char sBaseUrl[256];
     char sJsonUrl[256];
     char sErrorUrl[256];
+    char sTransientUrl[256];
     xllm_client* pClient = NULL;
     xllm_client* pJsonClient = NULL;
     xllm_client* pErrorClient = NULL;
+    xllm_client* pTransientClient = NULL;
     xllm_request tRequest;
     xllm_response* pResponse = NULL;
     xllm_error tError;
@@ -219,10 +241,12 @@ static void test_transport(void)
     (void)snprintf(sBaseUrl, sizeof(sBaseUrl), "http://127.0.0.1:%u/v1", (unsigned)xrtHttpdBoundPort(pServer));
     (void)snprintf(sJsonUrl, sizeof(sJsonUrl), "http://127.0.0.1:%u/json/v1", (unsigned)xrtHttpdBoundPort(pServer));
     (void)snprintf(sErrorUrl, sizeof(sErrorUrl), "http://127.0.0.1:%u/error/v1", (unsigned)xrtHttpdBoundPort(pServer));
+    (void)snprintf(sTransientUrl, sizeof(sTransientUrl), "http://127.0.0.1:%u/transient/v1", (unsigned)xrtHttpdBoundPort(pServer));
     pClient = test_make_client(sBaseUrl, XLLM_PROVIDER_GLM);
     pJsonClient = test_make_client(sJsonUrl, XLLM_PROVIDER_OPENAI_COMPAT);
     pErrorClient = test_make_client(sErrorUrl, XLLM_PROVIDER_OPENAI_COMPAT);
-    CHECK(pClient && pJsonClient && pErrorClient, "transport clients created");
+    pTransientClient = test_make_client(sTransientUrl, XLLM_PROVIDER_OPENAI_COMPAT);
+    CHECK(pClient && pJsonClient && pErrorClient && pTransientClient, "transport clients created");
 
     xllmRequestInit(&tRequest);
     (void)xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER, "Use both tools.");
@@ -240,6 +264,10 @@ static void test_transport(void)
     CHECK(pResponse && strcmp(pResponse->pToolCalls[0].sArgumentsJson, "{\"path\":\"main.c\"}") == 0, "transport assembles split tool arguments");
     CHECK(pResponse && pResponse->tUsage.uReasoningTokens == 9u, "transport parses reasoning usage");
     CHECK(pResponse && pResponse->sRequestId && strcmp(pResponse->sRequestId, "request-local-1") == 0, "transport captures request id");
+    CHECK(pResponse && pResponse->tDiagnostics.uAttemptCount == 1u &&
+        strcmp(pResponse->tDiagnostics.sTransportError, "none") == 0 &&
+        strcmp(pResponse->tDiagnostics.sTransportPhase, "complete") == 0,
+        "transport success diagnostics captured");
     CHECK(tEvents.iStarts == 1 && tEvents.iDone == 1, "transport emits lifecycle events");
     xllmResponseDestroy(pResponse);
     pResponse = NULL;
@@ -249,14 +277,31 @@ static void test_transport(void)
     xllmResponseDestroy(pResponse);
     pResponse = NULL;
 
+    eResult = xllmClientComplete(pTransientClient, &tRequest, NULL, &pResponse, &tError);
+    CHECK(eResult == XLLM_RESULT_OK && pResponse && strcmp(pResponse->sContent, "fallback") == 0,
+        "transient provider failure retries to success");
+    CHECK(pResponse && pResponse->tDiagnostics.uAttemptCount == 2u &&
+        pResponse->tDiagnostics.uMaxAttempts == 3u && tServerCtx.iTransientRequests == 2,
+        "successful retry reports final attempt metadata");
+    xllmResponseDestroy(pResponse);
+    pResponse = NULL;
+
     eResult = xllmClientComplete(pErrorClient, &tRequest, NULL, &pResponse, &tError);
     CHECK(eResult == XLLM_RESULT_ERROR && tError.eCode == XLLM_ERROR_RATE_LIMIT, "HTTP rate-limit error normalized");
     CHECK(strcmp(tError.sProviderMessage, "slow down") == 0, "provider error message preserved");
-    CHECK(tServerCtx.iRequests == 3 && tServerCtx.bSawAuth && tServerCtx.bSawModel && tServerCtx.bSawTools, "server observed auth, model, and tools");
+    CHECK(tError.tDiagnostics.uAttemptCount == 3u && tError.tDiagnostics.bRetryExhausted &&
+        !tError.tDiagnostics.bRetryable && xllmErrorRetryable(&tError),
+        "retry exhaustion remains observable and classifiable");
+    CHECK(tError.tDiagnostics.iTransportStatus == XRT_NET_OK &&
+        strcmp(tError.tDiagnostics.sTransportPhase, "complete") == 0 &&
+        tError.tDiagnostics.uRetryAfterMs == 1u,
+        "HTTP failure carries transport and retry-after diagnostics");
+    CHECK(tServerCtx.iRequests == 7 && tServerCtx.bSawAuth && tServerCtx.bSawModel && tServerCtx.bSawTools, "server observed auth, model, tools, and retry attempts");
     xllmRequestUnit(&tRequest);
 
 cleanup:
     xllmResponseDestroy(pResponse);
+    xllmClientDestroy(pTransientClient);
     xllmClientDestroy(pErrorClient);
     xllmClientDestroy(pJsonClient);
     xllmClientDestroy(pClient);

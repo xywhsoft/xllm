@@ -27,6 +27,9 @@ struct xllm_client {
     uint32_t uMaxOutputTokens;
     uint32_t uTimeoutMs;
     uint32_t uIdleTimeoutMs;
+    uint32_t uMaxAttempts;
+    uint32_t uRetryBaseDelayMs;
+    uint32_t uRetryMaxDelayMs;
     bool bVerifyPeer;
     xllm_provider eProvider;
     xhttpclient* pHttpClient;
@@ -38,10 +41,13 @@ struct xllm_call {
     xllm_response* pResponse;
     xllm_stream_callbacks tCallbacks;
     xllm_error tError;
+    xhttpdiagnostics tHttpDiagnostics;
     xllm_buf tLine;
     xllm_buf tEventData;
     xllm_buf tRawBody;
     uint32_t uHttpStatus;
+    uint32_t uAttempt;
+    uint32_t uRetryAfterMs;
     char sRequestId[160];
     char sContentType[160];
     char* sSelectedModel;

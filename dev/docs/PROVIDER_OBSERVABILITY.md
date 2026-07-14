@@ -2,6 +2,12 @@
 
 This document defines how xllm exposes provider request ids, response ids, upstream HTTP status, and retry metadata.
 
+## v2 Current Surface
+
+`xllm_response.tDiagnostics` and `xllm_error.tDiagnostics` carry the final attempt snapshot. The snapshot includes attempt/max-attempt counts, retry-after delay, retry exhaustion, response/model-delivery guards, xrt transport error and phase names, system error, connection reuse, monotonic timing milestones, derived durations, and byte counts.
+
+`xllmClientComplete()` performs bounded transient retries. `xllmClientStart()` plus `xllmCallWait()` remains a single-attempt cancellable primitive. A failed attempt is retried only before any model SSE event has been parsed and delivered. Cross-task rate limiting and account/model quota policy remain host or xwork responsibilities.
+
 ## Field Definitions
 
 - `request_id`: upstream request correlation id returned in response headers or provider error payloads.

@@ -46,6 +46,33 @@ typedef enum xllm_error_code {
     XLLM_ERROR_PARSE
 } xllm_error_code;
 
+typedef struct xllm_diagnostics {
+    uint32_t uAttemptCount;
+    uint32_t uMaxAttempts;
+    uint32_t uRetryAfterMs;
+    bool bRetryable;
+    bool bRetryExhausted;
+    bool bResponseStarted;
+    bool bModelDataDelivered;
+    bool bReusedConnection;
+    int32_t iTransportStatus;
+    int32_t iSystemError;
+    uint64_t uStartedMs;
+    uint64_t uConnectedMs;
+    uint64_t uRequestSentMs;
+    uint64_t uFirstByteMs;
+    uint64_t uHeadersMs;
+    uint64_t uCompletedMs;
+    uint64_t uConnectDurationMs;
+    uint64_t uTimeToFirstByteMs;
+    uint64_t uTransferDurationMs;
+    uint64_t uTotalDurationMs;
+    uint64_t uRequestBytes;
+    uint64_t uResponseBodyBytes;
+    char sTransportError[32];
+    char sTransportPhase[32];
+} xllm_diagnostics;
+
 typedef struct xllm_error {
     xllm_error_code eCode;
     int32_t iTransportStatus;
@@ -53,6 +80,7 @@ typedef struct xllm_error {
     char sMessage[512];
     char sProviderMessage[2048];
     char sRequestId[160];
+    xllm_diagnostics tDiagnostics;
 } xllm_error;
 
 typedef enum xllm_role {
@@ -129,6 +157,7 @@ typedef struct xllm_response {
     size_t iToolCallCap;
     xllm_usage tUsage;
     uint32_t uHttpStatus;
+    xllm_diagnostics tDiagnostics;
 } xllm_response;
 
 typedef enum xllm_event_kind {
@@ -182,12 +211,16 @@ typedef struct xllm_client_config {
     uint32_t uMaxOutputTokens;
     uint32_t uTimeoutMs;
     uint32_t uIdleTimeoutMs;
+    uint32_t uMaxAttempts;
+    uint32_t uRetryBaseDelayMs;
+    uint32_t uRetryMaxDelayMs;
     bool bVerifyPeer;
     xllm_provider eProvider;
 } xllm_client_config;
 
 void xllmErrorInit(xllm_error* pError);
 const char* xllmErrorCodeName(xllm_error_code eCode);
+bool xllmErrorRetryable(const xllm_error* pError);
 
 void xllmMessageInit(xllm_message* pMessage, xllm_role eRole);
 void xllmMessageUnit(xllm_message* pMessage);
