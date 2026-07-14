@@ -106,6 +106,15 @@ API key 只从调用方配置传入；库不会把 key 写入请求 JSON、日�
 build.bat
 ```
 
+Linux/macOS（也可通过 `CC` 指定 Clang 或交叉编译器）：
+
+```sh
+sh build.sh
+```
+
+交叉编译时设置 `RUN_TESTS=0`，并可通过 `XRT_DIR`、`BUILD_DIR`、
+`RELEASE_DIR`、`CFLAGS`、`LDFLAGS` 和 `LIBS` 覆盖默认值。
+
 构建会生成 `release/xllm.o`、`release/xllm-session.o` 与 `release/xllm-memory.o`，并运行 provider、会话预算/恢复、memory 写入/检索/审计与持久化测试。
 
 ## 诊断与重试
