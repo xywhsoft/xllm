@@ -1,0 +1,427 @@
+#include "xllm_internal.h"
+
+#define XLLM_MAX_FALLBACK_BODY (64u * 1024u * 1024u)
+
+static char* xllm__normalize_url(const char* sBaseUrl)
+{
+    static const char sSuffix[] = "/chat/completions";
+    size_t iLen;
+    size_t iSuffixLen = sizeof(sSuffix) - 1u;
+    char* sUrl;
+    if ( !sBaseUrl || !sBaseUrl[0] ) { return NULL; }
+    if ( strstr(sBaseUrl, "/chat/completions") ) { return xllm__strdup(sBaseUrl); }
+    iLen = strlen(sBaseUrl);
+    while ( iLen && sBaseUrl[iLen - 1u] == '/' ) { --iLen; }
+    sUrl = (char*)malloc(iLen + iSuffixLen + 1u);
+    if ( !sUrl ) { return NULL; }
+    memcpy(sUrl, sBaseUrl, iLen);
+    memcpy(sUrl + iLen, sSuffix, iSuffixLen + 1u);
+    return sUrl;
+}
+
+void xllmClientConfigInit(xllm_client_config* pConfig)
+{
+    if ( !pConfig ) { return; }
+    memset(pConfig, 0, sizeof(*pConfig));
+    pConfig->sReasoningEffort = "max";
+    pConfig->sUserAgent = "xllm/2.0";
+    pConfig->uMaxOutputTokens = 65536u;
+    pConfig->uTimeoutMs = 30u * 60u * 1000u;
+    pConfig->uIdleTimeoutMs = 5u * 60u * 1000u;
+    pConfig->bVerifyPeer = true;
+    pConfig->eProvider = XLLM_PROVIDER_OPENAI_COMPAT;
+}
+
+xllm_client* xllmClientCreate(const xllm_client_config* pConfig, xllm_error* pError)
+{
+    xllm_client* pClient = NULL;
+    if ( pError ) { xllmErrorInit(pError); }
+    if ( !pConfig || !pConfig->sBaseUrl || !pConfig->sBaseUrl[0] || !pConfig->sModel || !pConfig->sModel[0] ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "base URL and model are required");
+        return NULL;
+    }
+    if ( !xrtInit() ) {
+        xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to initialize xrt runtime");
+        return NULL;
+    }
+    pClient = (xllm_client*)calloc(1u, sizeof(*pClient));
+    if ( !pClient ) goto oom;
+    pClient->sBaseUrl = xllm__normalize_url(pConfig->sBaseUrl);
+    pClient->sApiKey = xllm__strdup(pConfig->sApiKey ? pConfig->sApiKey : "");
+    pClient->sModel = xllm__strdup(pConfig->sModel);
+    pClient->sReasoningEffort = xllm__strdup(pConfig->sReasoningEffort ? pConfig->sReasoningEffort : "");
+    pClient->sUserAgent = xllm__strdup(pConfig->sUserAgent ? pConfig->sUserAgent : "xllm/2.0");
+    pClient->uMaxOutputTokens = pConfig->uMaxOutputTokens;
+    pClient->uTimeoutMs = pConfig->uTimeoutMs;
+    pClient->uIdleTimeoutMs = pConfig->uIdleTimeoutMs;
+    pClient->bVerifyPeer = pConfig->bVerifyPeer;
+    pClient->eProvider = pConfig->eProvider;
+    if ( !pClient->sBaseUrl || !pClient->sApiKey || !pClient->sModel ||
+         !pClient->sReasoningEffort || !pClient->sUserAgent ) goto oom;
+    pClient->pHttpClient = xrtHttpClientCreate(NULL);
+    if ( !pClient->pHttpClient ) {
+        xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to create HTTP client");
+        xllmClientDestroy(pClient);
+        return NULL;
+    }
+    return pClient;
+oom:
+    xllm__error_set(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to allocate model client");
+    xllmClientDestroy(pClient);
+    return NULL;
+}
+
+void xllmClientDestroy(xllm_client* pClient)
+{
+    size_t i;
+    if ( !pClient ) { return; }
+    if ( pClient->pHttpClient ) { xrtHttpClientDestroy(pClient->pHttpClient); }
+    free(pClient->sBaseUrl);
+    if ( pClient->sApiKey ) {
+        volatile char* pSecret = (volatile char*)pClient->sApiKey;
+        i = strlen(pClient->sApiKey);
+        while ( i-- ) { pSecret[i] = 0; }
+    }
+    free(pClient->sApiKey);
+    free(pClient->sModel);
+    free(pClient->sReasoningEffort);
+    free(pClient->sUserAgent);
+    free(pClient);
+}
+
+static bool xllm__call_enter(xllm_call* pCall)
+{
+    if ( !pCall ) { return false; }
+    (void)xllm__atomic_add(&pCall->iCallbackActive, 1);
+    if ( xllm__atomic_load(&pCall->iClosing) != 0 ) {
+        (void)xllm__atomic_add(&pCall->iCallbackActive, -1);
+        return false;
+    }
+    return true;
+}
+
+static void xllm__call_leave(xllm_call* pCall)
+{
+    (void)xllm__atomic_add(&pCall->iCallbackActive, -1);
+}
+
+static bool xllm__on_headers(ptr pUserData, const xhttpresponse* pHttpResponse)
+{
+    xllm_call* pCall = (xllm_call*)pUserData;
+    const char* sHeader;
+    xllm_event tEvent;
+    bool bOk = true;
+    if ( !xllm__call_enter(pCall) ) { return false; }
+    pCall->uHttpStatus = pHttpResponse ? pHttpResponse->iStatusCode : 0u;
+    sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "x-request-id") : NULL;
+    if ( !sHeader && pHttpResponse ) { sHeader = xrtHttpResponseHeader(pHttpResponse, "request-id"); }
+    xllm__copy_text(pCall->sRequestId, sizeof(pCall->sRequestId), sHeader);
+    sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "content-type") : NULL;
+    xllm__copy_text(pCall->sContentType, sizeof(pCall->sContentType), sHeader);
+    pCall->bSse = pCall->uHttpStatus >= 200u && pCall->uHttpStatus < 300u &&
+        xllm__contains_ci(pCall->sContentType, "text/event-stream");
+    memset(&tEvent, 0, sizeof(tEvent));
+    tEvent.eKind = XLLM_EVENT_RESPONSE_START;
+    tEvent.as.tResponse.uHttpStatus = pCall->uHttpStatus;
+    tEvent.as.tResponse.sRequestId = pCall->sRequestId;
+    bOk = xllm__emit(pCall, &tEvent);
+    xllm__call_leave(pCall);
+    return bOk;
+}
+
+static bool xllm__on_body(ptr pUserData, const void* pData, size_t iLen)
+{
+    xllm_call* pCall = (xllm_call*)pUserData;
+    bool bOk = true;
+    if ( !xllm__call_enter(pCall) ) { return false; }
+    if ( pCall->bSse ) {
+        bOk = xllm__sse_feed(pCall, pData, iLen);
+    } else {
+        if ( pCall->tRawBody.iLen > XLLM_MAX_FALLBACK_BODY || iLen > XLLM_MAX_FALLBACK_BODY - pCall->tRawBody.iLen ) {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "provider response exceeds the fallback body limit");
+            bOk = false;
+        } else {
+            bOk = xllm__buf_append(&pCall->tRawBody, pData, iLen);
+            if ( !bOk ) {
+                xllm__error_set(&pCall->tError, XLLM_ERROR_OUT_OF_MEMORY, "failed to buffer provider response");
+            } else if ( pCall->uHttpStatus >= 200u && pCall->uHttpStatus < 300u &&
+                        pCall->tRawBody.iLen >= 5u && memcmp(pCall->tRawBody.pData, "data:", 5u) == 0 ) {
+                pCall->bSse = true;
+                bOk = xllm__sse_feed(pCall, pCall->tRawBody.pData, pCall->tRawBody.iLen);
+                xllm__buf_reset(&pCall->tRawBody);
+            }
+        }
+    }
+    xllm__call_leave(pCall);
+    return bOk;
+}
+
+static void xllm__map_http_error(xllm_call* pCall)
+{
+    xllm_error_code eCode = XLLM_ERROR_UPSTREAM;
+    const char* sMessage = "provider returned an HTTP error";
+    if ( pCall->uHttpStatus == 401u || pCall->uHttpStatus == 403u ) {
+        eCode = XLLM_ERROR_AUTH;
+        sMessage = "provider authentication failed";
+    } else if ( pCall->uHttpStatus == 404u ) {
+        eCode = XLLM_ERROR_MODEL_NOT_FOUND;
+        sMessage = "provider endpoint or model was not found";
+    } else if ( pCall->uHttpStatus == 429u ) {
+        eCode = XLLM_ERROR_RATE_LIMIT;
+        sMessage = "provider rate limit exceeded";
+    }
+    xllm__error_set(&pCall->tError, eCode, sMessage);
+    pCall->tError.iHttpStatus = (int32_t)pCall->uHttpStatus;
+    xllm__copy_text(pCall->tError.sRequestId, sizeof(pCall->tError.sRequestId), pCall->sRequestId);
+    xllm__parse_error_body(pCall, pCall->tRawBody.pData, pCall->tRawBody.iLen);
+    pCall->tError.eCode = eCode;
+    if ( !pCall->tError.sMessage[0] ) { xllm__copy_text(pCall->tError.sMessage, sizeof(pCall->tError.sMessage), sMessage); }
+}
+
+static bool xllm__finalize_response(xllm_call* pCall)
+{
+    xllm_response* pResponse = xllm__ensure_response(pCall);
+    xllm_event tEvent;
+    size_t i;
+    char sGeneratedId[64];
+    if ( !pResponse ) { return false; }
+    pResponse->uHttpStatus = pCall->uHttpStatus;
+    if ( !pResponse->sRequestId && pCall->sRequestId[0] ) {
+        pResponse->sRequestId = xllm__strdup(pCall->sRequestId);
+        if ( !pResponse->sRequestId ) goto oom;
+    }
+    if ( !pResponse->sModel && pCall->sSelectedModel ) {
+        pResponse->sModel = xllm__strdup(pCall->sSelectedModel);
+        if ( !pResponse->sModel ) goto oom;
+    }
+    if ( !pResponse->sContent ) {
+        pResponse->sContent = xllm__strdup("");
+        if ( !pResponse->sContent ) goto oom;
+    }
+    if ( !pResponse->sFinishReason ) {
+        pResponse->sFinishReason = xllm__strdup(pResponse->iToolCallCount ? "tool_calls" : "stop");
+        if ( !pResponse->sFinishReason ) goto oom;
+    }
+    for ( i = 0u; i < pResponse->iToolCallCount; ++i ) {
+        xllm_tool_call* pTool = &pResponse->pToolCalls[i];
+        if ( !pTool->sId || !pTool->sId[0] ) {
+            (void)snprintf(sGeneratedId, sizeof(sGeneratedId), "call_%u", (unsigned)i);
+            if ( !xllm__replace(&pTool->sId, sGeneratedId) ) goto oom;
+        }
+        if ( !pTool->sName || !pTool->sName[0] ) {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "provider returned a tool call without a function name");
+            return false;
+        }
+        if ( !pTool->sArgumentsJson || !pTool->sArgumentsJson[0] ) {
+            if ( !xllm__replace(&pTool->sArgumentsJson, "{}") ) goto oom;
+        }
+        if ( !xrtJsonValid((str)pTool->sArgumentsJson, strlen(pTool->sArgumentsJson)) ) {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "provider returned invalid tool-call arguments JSON");
+            return false;
+        }
+    }
+    memset(&tEvent, 0, sizeof(tEvent));
+    tEvent.eKind = XLLM_EVENT_RESPONSE_DONE;
+    tEvent.as.tResponse.uHttpStatus = pCall->uHttpStatus;
+    tEvent.as.tResponse.sRequestId = pCall->sRequestId;
+    return xllm__emit(pCall, &tEvent);
+oom:
+    xllm__error_set(&pCall->tError, XLLM_ERROR_OUT_OF_MEMORY, "failed to finalize model response");
+    return false;
+}
+
+xllm_call* xllmClientStart(
+    xllm_client* pClient,
+    const xllm_request* pRequest,
+    const xllm_stream_callbacks* pCallbacks,
+    xllm_error* pError
+)
+{
+    xllm_call* pCall = NULL;
+    xhttprequest tHttpRequest;
+    xhttpstreamcallbacks tHttpCallbacks;
+    char* sBody = NULL;
+    char* sAuth = NULL;
+    const char* sModel;
+    bool bRequestInit = false;
+    if ( pError ) { xllmErrorInit(pError); }
+    if ( !pClient || !pRequest ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "client and request are required");
+        return NULL;
+    }
+    sBody = xllm__build_request_json(pClient, pRequest, pError);
+    if ( !sBody ) { return NULL; }
+    pCall = (xllm_call*)calloc(1u, sizeof(*pCall));
+    if ( !pCall ) goto oom;
+    pCall->pClient = pClient;
+    if ( pCallbacks ) { pCall->tCallbacks = *pCallbacks; }
+    xllmErrorInit(&pCall->tError);
+    sModel = (pRequest->sModel && pRequest->sModel[0]) ? pRequest->sModel : pClient->sModel;
+    pCall->sSelectedModel = xllm__strdup(sModel);
+    if ( !pCall->sSelectedModel ) goto oom;
+
+    xrtHttpRequestInit(&tHttpRequest);
+    bRequestInit = true;
+    if ( !xrtHttpRequestSetMethod(&tHttpRequest, "POST") ||
+         !xrtHttpRequestSetURL(&tHttpRequest, pClient->sBaseUrl) ||
+         !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ||
+         !xrtHttpRequestSetHeader(&tHttpRequest, "User-Agent", pClient->sUserAgent) ||
+         !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "failed to construct HTTP request");
+        goto fail;
+    }
+    if ( pClient->sApiKey && pClient->sApiKey[0] ) {
+        size_t iKeyLen = strlen(pClient->sApiKey);
+        sAuth = (char*)malloc(iKeyLen + 8u);
+        if ( !sAuth ) goto oom;
+        memcpy(sAuth, "Bearer ", 7u);
+        memcpy(sAuth + 7u, pClient->sApiKey, iKeyLen + 1u);
+        if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Authorization", sAuth) ) {
+            xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "authorization header exceeds the HTTP field limit");
+            goto fail;
+        }
+    }
+    xrtHttpRequestSetTimeout(&tHttpRequest, pClient->uTimeoutMs);
+    xrtHttpRequestSetIdleTimeout(&tHttpRequest, pClient->uIdleTimeoutMs);
+    xrtHttpRequestSetVerifyPeer(&tHttpRequest, pClient->bVerifyPeer);
+    xrtHttpStreamCallbacksInit(&tHttpCallbacks);
+    tHttpCallbacks.pUserData = pCall;
+    tHttpCallbacks.OnHeaders = xllm__on_headers;
+    tHttpCallbacks.OnBody = xllm__on_body;
+    pCall->pFuture = xrtHttpClientExecuteStreamAsync(pClient->pHttpClient, &tHttpRequest, &tHttpCallbacks);
+    if ( !pCall->pFuture ) {
+        xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to start HTTP request");
+        goto fail;
+    }
+    free(sAuth);
+    free(sBody);
+    xrtHttpRequestUnit(&tHttpRequest);
+    return pCall;
+oom:
+    xllm__error_set(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to allocate model call");
+fail:
+    free(sAuth);
+    free(sBody);
+    if ( bRequestInit ) { xrtHttpRequestUnit(&tHttpRequest); }
+    xllmCallDestroy(pCall);
+    return NULL;
+}
+
+xllm_result xllmCallWait(xllm_call* pCall, xllm_response** ppResponse, xllm_error* pError)
+{
+    xnet_result iStatus;
+    xhttpresponse* pHttpResponse = NULL;
+    xllm_result eResult = XLLM_RESULT_ERROR;
+    bool bParsed = false;
+    if ( pError ) { xllmErrorInit(pError); }
+    if ( ppResponse ) { *ppResponse = NULL; }
+    if ( !pCall || !ppResponse || !pCall->pFuture || pCall->bWaited ) {
+        xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "call can only be waited once");
+        return XLLM_RESULT_ERROR;
+    }
+    iStatus = xrtNetFutureWait(pCall->pFuture, XNET_WAIT_INFINITE);
+    if ( iStatus == XRT_NET_OK ) { pHttpResponse = (xhttpresponse*)xrtNetFutureValue(pCall->pFuture); }
+    pCall->bWaited = true;
+    if ( pHttpResponse ) {
+        if ( pCall->uHttpStatus == 0u ) { pCall->uHttpStatus = pHttpResponse->iStatusCode; }
+        xrtHttpResponseDestroy(pHttpResponse);
+    }
+    xrtNetFutureDestroy(pCall->pFuture);
+    pCall->pFuture = NULL;
+
+    if ( pCall->bCallbackCancelled ) {
+        eResult = XLLM_RESULT_CANCELLED;
+        goto done;
+    }
+    if ( pCall->tError.eCode != XLLM_ERROR_NONE ) {
+        eResult = pCall->tError.eCode == XLLM_ERROR_CANCELLED ? XLLM_RESULT_CANCELLED : XLLM_RESULT_ERROR;
+        goto done;
+    }
+    if ( iStatus != XRT_NET_OK ) {
+        pCall->tError.iTransportStatus = (int32_t)iStatus;
+        if ( iStatus == XRT_NET_TIMEOUT ) {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_TIMEOUT, "model request timed out");
+            eResult = XLLM_RESULT_TIMEOUT;
+        } else if ( iStatus == XRT_NET_CANCELLED ) {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_CANCELLED, "model request was cancelled");
+            eResult = XLLM_RESULT_CANCELLED;
+        } else {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_NETWORK, "model request failed");
+        }
+        goto done;
+    }
+    if ( pCall->uHttpStatus < 200u || pCall->uHttpStatus >= 300u ) {
+        xllm__map_http_error(pCall);
+        goto done;
+    }
+    if ( pCall->bSse ) {
+        bParsed = xllm__sse_finish(pCall) && (pCall->bSawEvent || pCall->bDone || pCall->pResponse != NULL);
+    } else if ( pCall->tRawBody.iLen ) {
+        bParsed = xllm__parse_json_response(pCall, pCall->tRawBody.pData, pCall->tRawBody.iLen);
+    }
+    if ( !bParsed ) {
+        if ( pCall->tError.eCode == XLLM_ERROR_NONE ) {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "provider returned no usable response payload");
+        }
+        goto done;
+    }
+    if ( !xllm__finalize_response(pCall) ) {
+        eResult = pCall->bCallbackCancelled ? XLLM_RESULT_CANCELLED : XLLM_RESULT_ERROR;
+        goto done;
+    }
+    *ppResponse = pCall->pResponse;
+    pCall->pResponse = NULL;
+    pCall->bResponseTaken = true;
+    eResult = XLLM_RESULT_OK;
+
+done:
+    xllm__error_copy(pError, &pCall->tError);
+    return eResult;
+}
+
+bool xllmCallCancel(xllm_call* pCall)
+{
+    if ( !pCall || !pCall->pFuture ) { return false; }
+    return xrtHttpCancel(pCall->pFuture);
+}
+
+void xllmCallDestroy(xllm_call* pCall)
+{
+    xhttpresponse* pHttpResponse = NULL;
+    if ( !pCall ) { return; }
+    xllm__atomic_store(&pCall->iClosing, 1);
+    if ( pCall->pFuture ) {
+        (void)xrtHttpCancel(pCall->pFuture);
+        if ( xrtNetFutureWait(pCall->pFuture, XNET_WAIT_INFINITE) == XRT_NET_OK ) {
+            pHttpResponse = (xhttpresponse*)xrtNetFutureValue(pCall->pFuture);
+        }
+        if ( pHttpResponse ) { xrtHttpResponseDestroy(pHttpResponse); }
+        xrtNetFutureDestroy(pCall->pFuture);
+        pCall->pFuture = NULL;
+    }
+    while ( xllm__atomic_load(&pCall->iCallbackActive) != 0 ) { xrtSleep(1u); }
+    xllmResponseDestroy(pCall->pResponse);
+    xllm__buf_reset(&pCall->tLine);
+    xllm__buf_reset(&pCall->tEventData);
+    xllm__buf_reset(&pCall->tRawBody);
+    free(pCall->sSelectedModel);
+    free(pCall);
+}
+
+xllm_result xllmClientComplete(
+    xllm_client* pClient,
+    const xllm_request* pRequest,
+    const xllm_stream_callbacks* pCallbacks,
+    xllm_response** ppResponse,
+    xllm_error* pError
+)
+{
+    xllm_call* pCall;
+    xllm_result eResult;
+    if ( ppResponse ) { *ppResponse = NULL; }
+    pCall = xllmClientStart(pClient, pRequest, pCallbacks, pError);
+    if ( !pCall ) { return XLLM_RESULT_ERROR; }
+    eResult = xllmCallWait(pCall, ppResponse, pError);
+    xllmCallDestroy(pCall);
+    return eResult;
+}

@@ -1,0 +1,92 @@
+#ifndef XLLM_SESSION_H
+#define XLLM_SESSION_H
+
+#include "xllm.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct xllm_session xllm_session;
+typedef struct xllm_compaction xllm_compaction;
+
+#define XLLM_SESSION_ENTRY_PINNED     0x00000001u
+#define XLLM_SESSION_ENTRY_SYNTHETIC  0x00000002u
+
+typedef struct xllm_session_config {
+    uint64_t uContextWindowTokens;
+    uint32_t uMaxOutputTokens;
+    /* Minimum output room protected from input growth; 0 selects a dynamic default. */
+    uint32_t uOutputReserveTokens;
+    uint32_t uSafetyReserveTokens;
+    uint32_t uRecentTurnsToKeep;
+    uint32_t uToolPruneBytes;
+    uint32_t uSummaryMaxTokens;
+    double fPruneTrigger;
+    double fCompactTrigger;
+} xllm_session_config;
+
+typedef enum xllm_session_pressure {
+    XLLM_SESSION_PRESSURE_NONE = 0,
+    XLLM_SESSION_PRESSURE_PRUNE,
+    XLLM_SESSION_PRESSURE_COMPACT,
+    XLLM_SESSION_PRESSURE_OVERFLOW
+} xllm_session_pressure;
+
+typedef struct xllm_session_stats {
+    uint64_t uContextWindowTokens;
+    uint64_t uInputBudgetTokens;
+    uint64_t uOutputReserveTokens;
+    uint64_t uRawActiveTokens;
+    uint64_t uRenderedActiveTokens;
+    uint64_t uPruneThresholdTokens;
+    uint64_t uCompactThresholdTokens;
+    uint64_t uCompactedThroughSequence;
+    uint64_t uCurrentTurn;
+    uint64_t uEntryCount;
+    uint64_t uCompactionCount;
+    uint32_t uNextMaxOutputTokens;
+    uint32_t uPendingToolCalls;
+    xllm_session_pressure ePressure;
+} xllm_session_stats;
+
+void xllmSessionConfigInit(xllm_session_config* pConfig);
+uint64_t xllmSessionComputeSafetyReserve(uint64_t uContextWindowTokens);
+uint32_t xllmSessionComputeOutputReserve(uint64_t uContextWindowTokens, uint32_t uMaxOutputTokens);
+uint64_t xllmEstimateTextTokens(const char* sText);
+uint64_t xllmEstimateMessageTokens(const xllm_message* pMessage);
+
+xllm_session* xllmSessionCreate(const xllm_session_config* pConfig, xllm_error* pError);
+void xllmSessionDestroy(xllm_session* pSession);
+bool xllmSessionGetConfig(const xllm_session* pSession, xllm_session_config* pConfig);
+
+uint64_t xllmSessionBeginTurn(xllm_session* pSession);
+uint64_t xllmSessionCurrentTurn(const xllm_session* pSession);
+bool xllmSessionAddMessage(xllm_session* pSession, uint64_t uTurn, const xllm_message* pMessage, uint32_t uFlags);
+bool xllmSessionAddText(xllm_session* pSession, uint64_t uTurn, xllm_role eRole, const char* sContent, uint32_t uFlags);
+bool xllmSessionAddAssistantResponse(xllm_session* pSession, uint64_t uTurn, const xllm_response* pResponse);
+bool xllmSessionAddToolResult(xllm_session* pSession, uint64_t uTurn, const char* sToolCallId, const char* sContent);
+
+bool xllmSessionGetStats(const xllm_session* pSession, xllm_session_stats* pStats);
+bool xllmSessionBuildRequest(const xllm_session* pSession, xllm_request* pRequest, xllm_error* pError);
+
+/*
+ * A compaction object is a transaction: prepare selects a safe prefix and
+ * builds a summarizer prompt; commit advances the checkpoint only after a
+ * valid summary was obtained. Destroying it without commit aborts safely.
+ */
+xllm_compaction* xllmSessionPrepareCompaction(xllm_session* pSession, bool bForce, xllm_error* pError);
+const char* xllmCompactionPrompt(const xllm_compaction* pCompaction);
+uint64_t xllmCompactionThroughSequence(const xllm_compaction* pCompaction);
+uint64_t xllmCompactionEstimatedTokens(const xllm_compaction* pCompaction);
+bool xllmSessionCommitCompaction(xllm_session* pSession, xllm_compaction* pCompaction, const char* sSummary, xllm_error* pError);
+void xllmCompactionDestroy(xllm_compaction* pCompaction);
+
+bool xllmSessionSave(const xllm_session* pSession, const char* sPath, xllm_error* pError);
+xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

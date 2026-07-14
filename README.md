@@ -1,0 +1,96 @@
+# xllm v2
+
+`xllm` 是纯 C 的单次模型调用层。它负责把统一请求转换为提供方请求，通过 xrt HTTP/1.1 客户端传输，增量解析 SSE，并将文本、推理内容、多工具调用和 token usage 归一化。
+
+它不执行工具、不维护会话、不压缩上下文，也不运行 Agent 循环。这些职责分别属于 `xwork` 与 `xllm-session`。
+
+## 当前能力
+
+- OpenAI-compatible 与 GLM 请求方言
+- 流式 HTTP/SSE，支持任意网络分片
+- 文本与推理内容增量事件
+- 多个工具调用交错返回及 arguments 增量拼接
+- GLM `tool_stream` 与保留式思考（完整重放 `reasoning_content`）
+- assistant/tool 历史消息及 `tool_call_id` 关联
+- 并行工具调用、named/auto/required/none tool choice
+- 输入、输出、缓存和推理 token usage
+- 非 SSE JSON 响应回退
+- HTTP、认证、限流、超时、取消、协议和解析错误归一化
+- 独立 HTTP keep-alive 连接池
+
+`xllm-session` 当前还提供：
+
+- GLM-5.1 的 200K context / 128K 单次输出上限默认配置
+- 独立的输出上限与输出预留；短上下文可使用完整输出上限，长上下文动态收缩本轮 `max_tokens`
+- `context - output_reserve - safety_reserve` 输入预算
+- 75% 软裁剪、95% 压缩的默认压力策略
+- 保留工具调用/工具结果关联的旧工具输出裁剪
+- 只在完整 Agent 轮次边界推进的压缩事务
+- 未完成工具调用隔离，禁止压缩不完整轮次
+- 原子 JSON 快照、进程重启加载及摘要连续性
+
+## 模块边界
+
+```text
+xcode CLI
+    -> xwork          Agent 循环、工具执行、审批、循环保护
+        -> xllm-session  上下文账本、预算、裁剪、持久化、压缩
+            -> xllm      一次模型调用、SSE、provider 适配
+                -> xrt   HTTP/1.1、TLS、future、网络运行时
+```
+
+## 最小调用
+
+```c
+#include "xllm.h"
+
+xllm_client_config config;
+xllm_request request;
+xllm_response* response = NULL;
+xllm_error error;
+xllm_client* client;
+
+xllmClientConfigInit(&config);
+config.sBaseUrl = getenv("XLLM_BASE_URL");
+config.sApiKey = getenv("XLLM_API_KEY");
+config.sModel = getenv("XLLM_MODEL");
+config.eProvider = XLLM_PROVIDER_GLM;
+config.uMaxOutputTokens = 131072u;
+
+client = xllmClientCreate(&config, &error);
+xllmRequestInit(&request);
+xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "分析当前项目");
+
+if ( xllmClientComplete(client, &request, NULL, &response, &error) == XLLM_RESULT_OK ) {
+    printf("%s\n", response->sContent);
+}
+
+xllmResponseDestroy(response);
+xllmRequestUnit(&request);
+xllmClientDestroy(client);
+```
+
+API key 只从调用方配置传入；库不会把 key 写入请求 JSON、日志或错误对象。
+
+## 生命周期
+
+- `xllmRequestAddMessage()`、`xllmRequestAddTool()` 会复制输入数据。
+- `xllmClientStart()` 会复制并序列化请求；返回后调用方可以释放请求。
+- `xllmCallWait()` 只能调用一次，成功时把 `xllm_response*` 所有权交给调用方。
+- `xllmCallCancel()` 可由控制线程触发；主线程仍应调用 `xllmCallWait()`，之后再销毁 call。
+- `xllm_client` 必须比其创建的全部 call 存活更久。
+- 调用方负责其进程级 `xrtInit()` / `xrtUnit()` 生命周期；`xllmClientCreate()` 会确保 XRT 已初始化，但不会替调用方全局关闭运行时。
+
+## 构建与测试
+
+```bat
+build.bat
+```
+
+构建会生成 `release/xllm.o` 与 `release/xllm-session.o`，并运行请求序列化、任意分片 SSE、多工具调用、本地流式 HTTP、非流式回退、错误映射、上下文预算、软裁剪、压缩事务与持久化测试。
+
+## 当前边界
+
+- 当前输入内容为文本；图片、文件等多模态输入后续扩展。
+- 自动重试暂不在本层隐式执行，避免流事件已经交付后重复输出；重试策略由上层根据幂等性决定。
+- 目前以 chat-completions 兼容协议为首个闭环，后续 provider adapter 不改变上层请求/响应模型。

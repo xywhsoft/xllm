@@ -1,0 +1,271 @@
+#include "../xllm.c"
+#include "../xllm-session.c"
+
+static int g_iSessionFailures = 0;
+
+#define SESSION_CHECK(expr, name) do { \
+    bool xllm_session_ok__ = !!(expr); \
+    printf("  %-56s %s\n", (name), xllm_session_ok__ ? "PASS" : "FAIL"); \
+    if ( !xllm_session_ok__ ) { ++g_iSessionFailures; } \
+} while (0)
+
+static char* make_large_output(size_t iSize, unsigned iSeed)
+{
+    char* sText = (char*)malloc(iSize + 1u);
+    size_t i;
+    if ( !sText ) { return NULL; }
+    for ( i = 0u; i < iSize; ++i ) {
+        sText[i] = (char)('a' + (int)((i + iSeed) % 26u));
+    }
+    sText[iSize] = '\0';
+    return sText;
+}
+
+static bool add_tool_round(xllm_session* pSession, uint64_t uTurn, unsigned iRound, const char* sOutput)
+{
+    char sUser[128];
+    char sCallId[64];
+    char sArguments[128];
+    xllm_tool_call tCall;
+    xllm_response tResponse;
+    (void)snprintf(sUser, sizeof(sUser), "Round %u: inspect module and continue the implementation.", iRound);
+    (void)snprintf(sCallId, sizeof(sCallId), "call_%u", iRound);
+    (void)snprintf(sArguments, sizeof(sArguments), "{\"path\":\"module_%u.c\"}", iRound);
+    memset(&tCall, 0, sizeof(tCall));
+    tCall.sId = sCallId;
+    tCall.sName = "read_file";
+    tCall.sArgumentsJson = sArguments;
+    memset(&tResponse, 0, sizeof(tResponse));
+    tResponse.sContent = "";
+    tResponse.sReasoningContent = "Inspect the requested source before editing.";
+    tResponse.sFinishReason = "tool_calls";
+    tResponse.pToolCalls = &tCall;
+    tResponse.iToolCallCount = 1u;
+    return xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, sUser, 0u) &&
+        xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
+        xllmSessionAddToolResult(pSession, uTurn, sCallId, sOutput);
+}
+
+static bool request_has_text(const xllm_request* pRequest, const char* sNeedle)
+{
+    size_t i;
+    for ( i = 0u; i < pRequest->iMessageCount; ++i ) {
+        const char* sContent = pRequest->pMessages[i].sContent;
+        if ( sContent && strstr(sContent, sNeedle) ) { return true; }
+    }
+    return false;
+}
+
+static void test_compaction_user_bridge(void)
+{
+    xllm_session_config tConfig;
+    xllm_session* pSession;
+    xllm_compaction* pCompaction;
+    xllm_response tResponse;
+    xllm_tool_call tCall;
+    xllm_request tRequest;
+    xllm_error tError;
+    uint64_t uTurn;
+
+    xllmSessionConfigInit(&tConfig);
+    tConfig.uContextWindowTokens = 8000u;
+    tConfig.uMaxOutputTokens = 1000u;
+    tConfig.uOutputReserveTokens = 1000u;
+    tConfig.uSafetyReserveTokens = 500u;
+    tConfig.uRecentTurnsToKeep = 1u;
+    pSession = xllmSessionCreate(&tConfig, &tError);
+    SESSION_CHECK(pSession != NULL, "compaction bridge session creates");
+    if ( !pSession ) return;
+
+    uTurn = xllmSessionBeginTurn(pSession);
+    SESSION_CHECK(xllmSessionAddText(pSession, uTurn, XLLM_ROLE_SYSTEM, "Pinned coding-agent contract.", XLLM_SESSION_ENTRY_PINNED), "bridge test pins one system message");
+    uTurn = xllmSessionBeginTurn(pSession);
+    SESSION_CHECK(xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, "Implement the requested project.", 0u), "bridge test adds the original user objective");
+
+    memset(&tCall, 0, sizeof(tCall));
+    tCall.sId = "retained_call";
+    tCall.sName = "write_file";
+    tCall.sArgumentsJson = "{\"path\":\"retained.txt\",\"content\":\"ok\"}";
+    memset(&tResponse, 0, sizeof(tResponse));
+    tResponse.sContent = "";
+    tResponse.pToolCalls = &tCall;
+    tResponse.iToolCallCount = 1u;
+    uTurn = xllmSessionBeginTurn(pSession);
+    SESSION_CHECK(xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
+        xllmSessionAddToolResult(pSession, uTurn, tCall.sId, "status: success"),
+        "bridge test retains an assistant/tool-only agent turn");
+
+    pCompaction = xllmSessionPrepareCompaction(pSession, true, &tError);
+    SESSION_CHECK(pCompaction != NULL, "bridge compaction prepares across the original user turn");
+    SESSION_CHECK(pCompaction && xllmSessionCommitCompaction(pSession, pCompaction,
+        "Objective: implement the requested project. Current state: retained tool work must continue.", &tError),
+        "bridge compaction commits a continuation summary");
+    xllmCompactionDestroy(pCompaction);
+
+    xllmRequestInit(&tRequest);
+    SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError), "bridge request renders after compaction");
+    SESSION_CHECK(tRequest.iMessageCount == 4u &&
+        tRequest.pMessages[0].eRole == XLLM_ROLE_SYSTEM &&
+        tRequest.pMessages[1].eRole == XLLM_ROLE_USER &&
+        tRequest.pMessages[2].eRole == XLLM_ROLE_ASSISTANT &&
+        tRequest.pMessages[3].eRole == XLLM_ROLE_TOOL,
+        "compaction summary bridges system to retained assistant/tool suffix as a user turn");
+    SESSION_CHECK(tRequest.iMessageCount == 4u &&
+        tRequest.pMessages[2].iToolCallCount == 1u &&
+        tRequest.pMessages[3].sToolCallId &&
+        strcmp(tRequest.pMessages[3].sToolCallId, "retained_call") == 0,
+        "compaction bridge preserves retained tool-call pairing");
+    xllmRequestUnit(&tRequest);
+    xllmSessionDestroy(pSession);
+}
+
+static void test_default_profile(void)
+{
+    xllm_session_config tConfig;
+    xllm_session_config tEffective;
+    xllm_session* pSession;
+    xllm_session_stats tStats;
+    xllm_request tRequest;
+    xllm_error tError;
+    char* sLarge;
+    uint64_t uTurn;
+    xllmSessionConfigInit(&tConfig);
+    pSession = xllmSessionCreate(&tConfig, &tError);
+    SESSION_CHECK(pSession != NULL, "default GLM-5.1 session profile creates");
+    SESSION_CHECK(tConfig.uContextWindowTokens == 204800u && tConfig.uMaxOutputTokens == 131072u, "current context and maximum-output profile");
+    SESSION_CHECK(xllmSessionComputeSafetyReserve(204800u) == 8000u, "bounded 3 percent safety reserve profile");
+    SESSION_CHECK(pSession && xllmSessionGetConfig(pSession, &tEffective) && tEffective.uOutputReserveTokens == 32768u, "dynamic output reserve is distinct from output ceiling");
+    SESSION_CHECK(pSession && xllmSessionGetStats(pSession, &tStats) && tStats.uInputBudgetTokens == 164032u && tStats.uNextMaxOutputTokens == 131072u, "effective input budget preserves full output on short context");
+    sLarge = make_large_output(300000u, 7u);
+    uTurn = pSession ? xllmSessionBeginTurn(pSession) : 0u;
+    SESSION_CHECK(sLarge && uTurn && xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, sLarge, 0u), "large active input added for dynamic output test");
+    xllmRequestInit(&tRequest);
+    SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError) && tRequest.uMaxOutputTokens < 131072u && tRequest.uMaxOutputTokens > 32768u, "request output ceiling shrinks only as active input grows");
+    xllmRequestUnit(&tRequest);
+    free(sLarge);
+    xllmSessionDestroy(pSession);
+}
+
+static void test_budget_compaction_persistence(void)
+{
+    static const char sStatePath[] = "build/session_state_test.json";
+    static const char sSummary[] =
+        "Objective: continue the code-agent implementation.\n"
+        "Completed work: rounds 1-4 inspected modules and preserved tool outcomes.\n"
+        "Current state: recent rounds remain verbatim.\n"
+        "Exact next actions: continue from the retained messages.";
+    xllm_session_config tConfig;
+    xllm_session* pSession;
+    xllm_session* pLoaded = NULL;
+    xllm_session_stats tBefore;
+    xllm_session_stats tAfter;
+    xllm_session_stats tLoaded;
+    xllm_request tRequest;
+    xllm_compaction* pCompaction = NULL;
+    xllm_error tError;
+    char* psOutputs[6] = {0};
+    unsigned i;
+    uint64_t uThrough = 0u;
+
+    xllmSessionConfigInit(&tConfig);
+    tConfig.uContextWindowTokens = 2600u;
+    tConfig.uMaxOutputTokens = 300u;
+    tConfig.uSafetyReserveTokens = 100u;
+    tConfig.uRecentTurnsToKeep = 2u;
+    tConfig.uToolPruneBytes = 256u;
+    tConfig.uSummaryMaxTokens = 256u;
+    tConfig.fPruneTrigger = 0.25;
+    tConfig.fCompactTrigger = 0.90;
+    pSession = xllmSessionCreate(&tConfig, &tError);
+    SESSION_CHECK(pSession != NULL, "small deterministic session creates");
+    if ( !pSession ) { return; }
+    SESSION_CHECK(xllmSessionAddText(pSession, 0u, XLLM_ROLE_SYSTEM, "Pinned agent contract and repository constraints.", XLLM_SESSION_ENTRY_PINNED), "pinned system contract added");
+    for ( i = 0u; i < 6u; ++i ) {
+        uint64_t uTurn = xllmSessionBeginTurn(pSession);
+        psOutputs[i] = make_large_output(1200u, i);
+        SESSION_CHECK(psOutputs[i] != NULL && add_tool_round(pSession, uTurn, i + 1u, psOutputs[i]), "complete tool round added");
+    }
+    SESSION_CHECK(xllmSessionGetStats(pSession, &tBefore), "session pressure stats available");
+    SESSION_CHECK(tBefore.uPendingToolCalls == 0u, "completed tool rounds have no pending calls");
+    SESSION_CHECK(tBefore.ePressure == XLLM_SESSION_PRESSURE_PRUNE || tBefore.ePressure == XLLM_SESSION_PRESSURE_COMPACT, "large history activates pressure policy");
+    SESSION_CHECK(tBefore.uRenderedActiveTokens < tBefore.uRawActiveTokens, "old large tool outputs are soft-pruned");
+
+    xllmRequestInit(&tRequest);
+    SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError), "active request renders before compaction");
+    SESSION_CHECK(tRequest.uMaxOutputTokens == 300u, "session output budget propagates to model request");
+    SESSION_CHECK(request_has_text(&tRequest, "older tool output pruned"), "rendered request marks pruned tool output");
+    SESSION_CHECK(tRequest.iMessageCount == 19u, "soft pruning preserves message and tool-call structure");
+    xllmRequestUnit(&tRequest);
+
+    pCompaction = xllmSessionPrepareCompaction(pSession, true, &tError);
+    SESSION_CHECK(pCompaction != NULL, "forced compaction transaction prepares");
+    SESSION_CHECK(pCompaction && strstr(xllmCompactionPrompt(pCompaction), "Objective; Constraints") != NULL, "compaction prompt encodes durable summary contract");
+    SESSION_CHECK(pCompaction && xllmCompactionEstimatedTokens(pCompaction) > 0u, "compaction prompt token estimate available");
+    uThrough = xllmCompactionThroughSequence(pCompaction);
+    SESSION_CHECK(uThrough > 0u, "compaction selects a completed prefix");
+    SESSION_CHECK(pCompaction && xllmSessionCommitCompaction(pSession, pCompaction, sSummary, &tError), "compaction summary commits atomically");
+    xllmCompactionDestroy(pCompaction);
+    pCompaction = NULL;
+    SESSION_CHECK(xllmSessionGetStats(pSession, &tAfter), "post-compaction stats available");
+    SESSION_CHECK(tAfter.uCompactionCount == 1u && tAfter.uCompactedThroughSequence == uThrough, "compaction checkpoint advances exactly once");
+    SESSION_CHECK(tAfter.uRawActiveTokens < tBefore.uRawActiveTokens, "compaction reduces active token ledger");
+
+    xllmRequestInit(&tRequest);
+    SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError), "request renders after compaction");
+    SESSION_CHECK(request_has_text(&tRequest, "Compacted session state"), "request contains authoritative summary checkpoint");
+    SESSION_CHECK(request_has_text(&tRequest, "Round 5") && request_has_text(&tRequest, "Round 6"), "recent turns remain verbatim after compaction");
+    SESSION_CHECK(!request_has_text(&tRequest, "Round 1"), "covered old turns leave the active request");
+    xllmRequestUnit(&tRequest);
+
+    SESSION_CHECK(xllmSessionSave(pSession, sStatePath, &tError), "session snapshot writes atomically");
+    pLoaded = xllmSessionLoad(sStatePath, &tError);
+    SESSION_CHECK(pLoaded != NULL, "session snapshot loads");
+    SESSION_CHECK(pLoaded && xllmSessionGetStats(pLoaded, &tLoaded) && tLoaded.uCompactionCount == 1u && tLoaded.uCompactedThroughSequence == uThrough, "loaded session preserves compaction checkpoint");
+    if ( pLoaded ) {
+        uint64_t uTurn = xllmSessionBeginTurn(pLoaded);
+        SESSION_CHECK(xllmSessionAddText(pLoaded, uTurn, XLLM_ROLE_USER, "Continue after process restart.", 0u), "loaded session accepts a continuation turn");
+        xllmRequestInit(&tRequest);
+        SESSION_CHECK(xllmSessionBuildRequest(pLoaded, &tRequest, &tError), "loaded session renders continuation request");
+        SESSION_CHECK(request_has_text(&tRequest, "Completed work: rounds 1-4") && request_has_text(&tRequest, "Continue after process restart"), "summary continuity survives restart");
+        xllmRequestUnit(&tRequest);
+        {
+            xllm_tool_call tPendingCall;
+            xllm_response tPendingResponse;
+            xllm_compaction* pPendingCompaction;
+            uint64_t uPendingTurn = xllmSessionBeginTurn(pLoaded);
+            memset(&tPendingCall, 0, sizeof(tPendingCall));
+            tPendingCall.sId = "pending_call";
+            tPendingCall.sName = "write_file";
+            tPendingCall.sArgumentsJson = "{\"path\":\"pending.c\"}";
+            memset(&tPendingResponse, 0, sizeof(tPendingResponse));
+            tPendingResponse.sContent = "";
+            tPendingResponse.pToolCalls = &tPendingCall;
+            tPendingResponse.iToolCallCount = 1u;
+            SESSION_CHECK(xllmSessionAddAssistantResponse(pLoaded, uPendingTurn, &tPendingResponse), "pending assistant tool call added");
+            SESSION_CHECK(xllmSessionGetStats(pLoaded, &tLoaded) && tLoaded.uPendingToolCalls == 1u, "pending tool call tracked");
+            pPendingCompaction = xllmSessionPrepareCompaction(pLoaded, true, &tError);
+            SESSION_CHECK(pPendingCompaction != NULL && strstr(xllmCompactionPrompt(pPendingCompaction), "pending_call") == NULL, "compaction excludes unresolved tool-call turn");
+            xllmCompactionDestroy(pPendingCompaction);
+        }
+    }
+    for ( i = 0u; i < 6u; ++i ) { free(psOutputs[i]); }
+    xllmSessionDestroy(pLoaded);
+    xllmSessionDestroy(pSession);
+    (void)xrtFileDelete((str)sStatePath);
+}
+
+int main(void)
+{
+    printf("xllm-session v2 tests\n");
+    if ( !xrtInit() ) {
+        fprintf(stderr, "xrtInit failed\n");
+        return 1;
+    }
+    test_default_profile();
+    test_compaction_user_bridge();
+    test_budget_compaction_persistence();
+    xrtNetSyncShutdownHiddenEngine();
+    xrtUnit();
+    printf("xllm-session v2: %s (%d failures)\n", g_iSessionFailures ? "FAIL" : "PASS", g_iSessionFailures);
+    return g_iSessionFailures ? 1 : 0;
+}
