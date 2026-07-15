@@ -8,6 +8,7 @@
 
 - OpenAI-compatible 与 GLM 请求方言
 - 流式 HTTP/SSE，支持任意网络分片
+- provider 边界严格校验 JSON，拒绝宽松解析器可接受的畸形 SSE/非流式响应
 - 文本与推理内容增量事件
 - 多个工具调用交错返回及 arguments 增量拼接
 - GLM `tool_stream` 与保留式思考（完整重放 `reasoning_content`）

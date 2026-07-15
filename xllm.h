@@ -19,7 +19,7 @@ extern "C" {
 
 #define XLLM_VERSION_MAJOR 2
 #define XLLM_VERSION_MINOR 1
-#define XLLM_VERSION_PATCH 0
+#define XLLM_VERSION_PATCH 1
 
 typedef struct xllm_client xllm_client;
 typedef struct xllm_call xllm_call;

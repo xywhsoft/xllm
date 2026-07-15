@@ -263,6 +263,26 @@ static void test_fragmented_parser(void)
     xllmCallDestroy(pCall);
 }
 
+static void test_malformed_parser(void)
+{
+    static const char sMalformed[] =
+        "data: {\"choices\":[{\"unterminated\":\"value}\n\n";
+    xllm_call* pCall = (xllm_call*)calloc(1u, sizeof(*pCall));
+    bool bAccepted;
+    CHECK(pCall != NULL, "malformed parser call allocation");
+    if ( !pCall ) return;
+    pCall->uHttpStatus = 200u;
+    pCall->bSse = true;
+    bAccepted = xllm__sse_feed(pCall, sMalformed, sizeof(sMalformed) - 1u);
+    CHECK(!bAccepted && pCall->tError.eCode == XLLM_ERROR_PARSE &&
+        strcmp(pCall->tError.sMessage,
+            "invalid JSON in provider event stream") == 0,
+        "malformed SSE reports the precise parse failure");
+    CHECK(!pCall->bSawEvent && !pCall->bDone && pCall->pResponse == NULL,
+        "malformed SSE delivers no partial model response");
+    xllmCallDestroy(pCall);
+}
+
 static void test_transport(void)
 {
     xnetengineconfig tEngineConfig;
@@ -413,6 +433,7 @@ int main(void)
     test_model_profiles();
     test_build_json();
     test_fragmented_parser();
+    test_malformed_parser();
     test_transport();
     xrtUnit();
     printf("xllm v2: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);

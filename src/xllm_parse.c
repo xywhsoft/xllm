@@ -136,6 +136,15 @@ void xllm__parse_error_body(xllm_call* pCall, const char* sData, size_t iLen)
 {
     xvalue tRoot;
     if ( !pCall || !sData || iLen == 0u ) { return; }
+    if ( !xrtJsonValid((str)sData, iLen) ) {
+        size_t iCopy = iLen;
+        if ( iCopy >= sizeof(pCall->tError.sProviderMessage) ) {
+            iCopy = sizeof(pCall->tError.sProviderMessage) - 1u;
+        }
+        memcpy(pCall->tError.sProviderMessage, sData, iCopy);
+        pCall->tError.sProviderMessage[iCopy] = '\0';
+        return;
+    }
     tRoot = xrtParseJSON((str)sData, iLen);
     if ( !tRoot ) {
         size_t iCopy = iLen;
@@ -211,6 +220,10 @@ bool xllm__parse_stream_event(xllm_call* pCall, const char* sData, size_t iLen)
     while ( iLen && isspace((unsigned char)sData[iLen - 1u]) ) { --iLen; }
     if ( iLen == 0u ) { return true; }
     if ( iLen == 6u && memcmp(sData, "[DONE]", 6u) == 0 ) { pCall->bDone = true; return true; }
+    if ( !xrtJsonValid((str)sData, iLen) ) {
+        xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
+        return false;
+    }
     tRoot = xrtParseJSON((str)sData, iLen);
     if ( !tRoot ) {
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
@@ -318,6 +331,10 @@ bool xllm__parse_json_response(xllm_call* pCall, const char* sData, size_t iLen)
     const char* sReasoning;
     uint32_t i;
     if ( !pCall || !sData || !iLen ) { return false; }
+    if ( !xrtJsonValid((str)sData, iLen) ) {
+        xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON provider response");
+        return false;
+    }
     tRoot = xrtParseJSON((str)sData, iLen);
     if ( !tRoot ) {
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON provider response");
