@@ -122,11 +122,21 @@ static bool xllm__apply_usage(xllm_call* pCall, xvalue tUsage)
 static void xllm__fill_provider_error(xllm_call* pCall, xvalue tRoot)
 {
     xvalue tError = xllm__json_get(tRoot, "error");
+    xvalue tCode = xllm__json_get(tError, "code");
     const char* sMessage = xllm__json_text(tError, "message");
     const char* sCode = xllm__json_text(tError, "code");
     if ( !sMessage ) { sMessage = xllm__json_text(tRoot, "message"); }
-    if ( !sCode ) { sCode = xllm__json_text(tRoot, "code"); }
+    if ( !sCode ) {
+        if ( !tCode ) { tCode = xllm__json_get(tRoot, "code"); }
+        sCode = xllm__json_text(tRoot, "code");
+    }
     if ( sMessage ) { xllm__copy_text(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage), sMessage); }
+    if ( sCode ) {
+        xllm__copy_text(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode), sCode);
+    } else if ( tCode && xvoIsNumber(tCode) ) {
+        (void)snprintf(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
+            "%lld", (long long)xvoGetInt(tCode));
+    }
     if ( !pCall->tError.sMessage[0] ) {
         xllm__error_set(&pCall->tError, XLLM_ERROR_UPSTREAM, sMessage ? sMessage : (sCode ? sCode : "provider returned an error"));
     }

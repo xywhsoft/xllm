@@ -19,7 +19,7 @@ extern "C" {
 
 #define XLLM_VERSION_MAJOR 2
 #define XLLM_VERSION_MINOR 1
-#define XLLM_VERSION_PATCH 1
+#define XLLM_VERSION_PATCH 2
 
 typedef struct xllm_client xllm_client;
 typedef struct xllm_call xllm_call;
@@ -87,6 +87,7 @@ typedef struct xllm_error {
     int32_t iHttpStatus;
     char sMessage[512];
     char sProviderMessage[2048];
+    char sProviderCode[64];
     char sRequestId[160];
     xllm_diagnostics tDiagnostics;
 } xllm_error;

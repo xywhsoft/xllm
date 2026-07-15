@@ -112,6 +112,7 @@ static bool test_server_request(
     static const char sJson[] =
         "{\"id\":\"resp_json\",\"model\":\"glm-test\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"fallback\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}";
     static const char sError[] = "{\"error\":{\"code\":\"rate_limit\",\"message\":\"slow down\"}}";
+    static const char sPolicyError[] = "{\"error\":{\"code\":1313,\"message\":\"account policy restricted\"}}";
     test_server_ctx* pCtx = (test_server_ctx*)pOwner;
     const char* sAuth;
     (void)pServer;
@@ -143,6 +144,10 @@ static bool test_server_request(
         (void)xrtHttpdResponseSetHeader(pResponse, "Retry-After-Ms", "1");
         xrtHttpdResponseSetStatus(pResponse, 429u, "Too Many Requests");
         return xrtHttpdResponseSetBodyCopy(pResponse, sError, sizeof(sError) - 1u, "application/json");
+    }
+    if ( strstr(pRequest->sPath, "/policy/") ) {
+        xrtHttpdResponseSetStatus(pResponse, 429u, "Too Many Requests");
+        return xrtHttpdResponseSetBodyCopy(pResponse, sPolicyError, sizeof(sPolicyError) - 1u, "application/json");
     }
     if ( strstr(pRequest->sPath, "/json/") ) {
         xrtHttpdResponseSetStatus(pResponse, 200u, "OK");
@@ -294,11 +299,13 @@ static void test_transport(void)
     char sBaseUrl[256];
     char sJsonUrl[256];
     char sErrorUrl[256];
+    char sPolicyUrl[256];
     char sTransientUrl[256];
     char sSlowUrl[256];
     xllm_client* pClient = NULL;
     xllm_client* pJsonClient = NULL;
     xllm_client* pErrorClient = NULL;
+    xllm_client* pPolicyClient = NULL;
     xllm_client* pTransientClient = NULL;
     xllm_client* pSlowClient = NULL;
     xctx* pContext = NULL;
@@ -324,14 +331,16 @@ static void test_transport(void)
     (void)snprintf(sBaseUrl, sizeof(sBaseUrl), "http://127.0.0.1:%u/v1", (unsigned)xrtHttpdBoundPort(pServer));
     (void)snprintf(sJsonUrl, sizeof(sJsonUrl), "http://127.0.0.1:%u/json/v1", (unsigned)xrtHttpdBoundPort(pServer));
     (void)snprintf(sErrorUrl, sizeof(sErrorUrl), "http://127.0.0.1:%u/error/v1", (unsigned)xrtHttpdBoundPort(pServer));
+    (void)snprintf(sPolicyUrl, sizeof(sPolicyUrl), "http://127.0.0.1:%u/policy/v1", (unsigned)xrtHttpdBoundPort(pServer));
     (void)snprintf(sTransientUrl, sizeof(sTransientUrl), "http://127.0.0.1:%u/transient/v1", (unsigned)xrtHttpdBoundPort(pServer));
     (void)snprintf(sSlowUrl, sizeof(sSlowUrl), "http://127.0.0.1:%u/slow/v1", (unsigned)xrtHttpdBoundPort(pServer));
     pClient = test_make_client(sBaseUrl, XLLM_PROVIDER_GLM);
     pJsonClient = test_make_client(sJsonUrl, XLLM_PROVIDER_OPENAI_COMPAT);
     pErrorClient = test_make_client(sErrorUrl, XLLM_PROVIDER_OPENAI_COMPAT);
+    pPolicyClient = test_make_client(sPolicyUrl, XLLM_PROVIDER_OPENAI_COMPAT);
     pTransientClient = test_make_client(sTransientUrl, XLLM_PROVIDER_OPENAI_COMPAT);
     pSlowClient = test_make_client(sSlowUrl, XLLM_PROVIDER_OPENAI_COMPAT);
-    CHECK(pClient && pJsonClient && pErrorClient && pTransientClient && pSlowClient, "transport clients created");
+    CHECK(pClient && pJsonClient && pErrorClient && pPolicyClient && pTransientClient && pSlowClient, "transport clients created");
 
     xllmRequestInit(&tRequest);
     (void)xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER, "Use both tools.");
@@ -382,6 +391,23 @@ static void test_transport(void)
         tError.tDiagnostics.uRetryAfterMs == 1u,
         "HTTP failure carries transport and retry-after diagnostics");
 
+    eResult = xllmClientComplete(pPolicyClient, &tRequest, NULL, &pResponse, &tError);
+    if ( eResult != XLLM_RESULT_ERROR || strcmp(tError.sProviderCode, "1313") != 0 ||
+         strcmp(tError.sProviderMessage, "account policy restricted") != 0 ) {
+        printf("    policy result=%d error=%s http=%d code='%s' provider='%s' attempts=%u\n",
+            (int)eResult, xllmErrorCodeName(tError.eCode), (int)tError.iHttpStatus,
+            tError.sProviderCode, tError.sProviderMessage,
+            (unsigned)tError.tDiagnostics.uAttemptCount);
+    }
+    CHECK(eResult == XLLM_RESULT_ERROR && tError.eCode == XLLM_ERROR_RATE_LIMIT &&
+        strcmp(tError.sProviderCode, "1313") == 0 &&
+        strcmp(tError.sProviderMessage, "account policy restricted") == 0,
+        "numeric provider policy code and message preserved");
+    CHECK(tError.tDiagnostics.uAttemptCount == 1u &&
+        !tError.tDiagnostics.bRetryable && !tError.tDiagnostics.bRetryExhausted &&
+        !xllmErrorRetryable(&tError),
+        "account policy restriction is not retried as a transient 429");
+
     pContext = xrtContextCreate(NULL);
     CHECK(pContext && xrtContextCancel(pContext), "pre-cancelled model context created");
     xllmRequestSetContext(&tRequest, pContext);
@@ -404,7 +430,7 @@ static void test_transport(void)
     xrtContextRelease(pContext);
     pContext = NULL;
     xllmRequestSetContext(&tRequest, NULL);
-    CHECK(tServerCtx.iRequests == 8 && tServerCtx.iSlowRequests == 1 &&
+    CHECK(tServerCtx.iRequests == 9 && tServerCtx.iSlowRequests == 1 &&
         tServerCtx.bSawAuth && tServerCtx.bSawModel && tServerCtx.bSawTools,
         "server observed auth, model, tools, retries, and one deadline request");
     xllmRequestUnit(&tRequest);
@@ -414,6 +440,7 @@ cleanup:
     xllmResponseDestroy(pResponse);
     xllmClientDestroy(pSlowClient);
     xllmClientDestroy(pTransientClient);
+    xllmClientDestroy(pPolicyClient);
     xllmClientDestroy(pErrorClient);
     xllmClientDestroy(pJsonClient);
     xllmClientDestroy(pClient);

@@ -167,6 +167,9 @@ bool xllmErrorRetryable(const xllm_error* pError)
          pError->tDiagnostics.bModelDataDelivered ) {
         return false;
     }
+    /* Provider policy code 1313 requires an explicit account-side review.
+       Retrying it as a transient 429 only creates avoidable traffic. */
+    if ( strcmp(pError->sProviderCode, "1313") == 0 ) { return false; }
     iHttpStatus = pError->iHttpStatus;
     if ( iHttpStatus == 408 || iHttpStatus == 409 || iHttpStatus == 425 ||
          iHttpStatus == 429 || iHttpStatus == 500 || iHttpStatus == 502 ||
