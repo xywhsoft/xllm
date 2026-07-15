@@ -230,12 +230,16 @@ static bool xllm_memory__render_hit(xllm_memory_buf* pBuf, const xllm_memory_hit
     (void)snprintf(sHash, sizeof(sHash), "%016llx", (unsigned long long)pHit->uContentHash);
     return xllm_memory__buf_cstr(pBuf, "{\"record_id\":") &&
         xllm_memory__json_string(pBuf, pHit->sRecordId) &&
+        xllm_memory__buf_cstr(pBuf, ",\"scope\":") && xllm_memory__json_string(pBuf, xllmMemoryScopeName(pHit->eScope)) &&
+        xllm_memory__buf_cstr(pBuf, ",\"title\":") && xllm_memory__json_string(pBuf, pHit->sTitle) &&
         xllm_memory__buf_cstr(pBuf, ",\"source_uri\":") && xllm_memory__json_string(pBuf, pHit->sSourceUri) &&
         xllm_memory__buf_cstr(pBuf, ",\"kind\":") && xllm_memory__json_string(pBuf, xllmMemoryKindName(pHit->eKind)) &&
         xllm_memory__buf_cstr(pBuf, ",\"trust\":") && xllm_memory__json_string(pBuf, xllmMemoryTrustName(pHit->eTrust)) &&
         xllm_memory__buf_cstr(pBuf, ",\"sensitivity\":") && xllm_memory__json_string(pBuf, xllmMemorySensitivityName(pHit->eSensitivity)) &&
         xllm_memory__buf_cstr(pBuf, ",\"record_revision\":") && xllm_memory__buf_u64(pBuf, pHit->uRecordRevision) &&
         xllm_memory__buf_cstr(pBuf, ",\"content_hash\":") && xllm_memory__json_string(pBuf, sHash) &&
+        xllm_memory__buf_cstr(pBuf, ",\"actor\":") && xllm_memory__json_string(pBuf, pHit->sActor) &&
+        xllm_memory__buf_cstr(pBuf, ",\"reason\":") && xllm_memory__json_string(pBuf, pHit->sReason) &&
         xllm_memory__buf_cstr(pBuf, ",\"score\":") && xllm_memory__buf_double(pBuf, pHit->fScore) &&
         xllm_memory__buf_cstr(pBuf, ",\"text\":") && xllm_memory__json_string(pBuf, pHit->sText) &&
         xllm_memory__buf_cstr(pBuf, "}\n");
