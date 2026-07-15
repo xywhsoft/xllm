@@ -2,7 +2,7 @@
 #define XLLM_INTERNAL_H
 
 #include "../xllm.h"
-#include "../../xrt/xrt.h"
+#include <xrt.h>
 
 #include <ctype.h>
 #include <stdio.h>
