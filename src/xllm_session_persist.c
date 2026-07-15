@@ -74,6 +74,10 @@ bool xllmSessionSave(const xllm_session* pSession, const char* sPath, xllm_error
          !xllm_session__buf_u64(&tJson, pSession->tConfig.uToolPruneBytes) ||
          !xllm_session__buf_cstr(&tJson, ",\"summary_max_tokens\":") ||
          !xllm_session__buf_u64(&tJson, pSession->tConfig.uSummaryMaxTokens) ||
+         !xllm_session__buf_cstr(&tJson, ",\"summary_min_tokens\":") ||
+         !xllm_session__buf_u64(&tJson, pSession->tConfig.uSummaryMinTokens) ||
+         !xllm_session__buf_cstr(&tJson, ",\"compaction_required_sections\":") ||
+         !xllm_session__buf_u64(&tJson, pSession->tConfig.uCompactionRequiredSections) ||
          !xllm_session__buf_cstr(&tJson, ",\"prune_trigger\":") ||
          !xllm_session__buf_double(&tJson, pSession->tConfig.fPruneTrigger) ||
          !xllm_session__buf_cstr(&tJson, ",\"compact_trigger\":") ||
@@ -208,6 +212,9 @@ xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError)
     tSessionConfig.uRecentTurnsToKeep = (uint32_t)xllm_session__json_u64(tConfig, "recent_turns_to_keep", tSessionConfig.uRecentTurnsToKeep);
     tSessionConfig.uToolPruneBytes = (uint32_t)xllm_session__json_u64(tConfig, "tool_prune_bytes", tSessionConfig.uToolPruneBytes);
     tSessionConfig.uSummaryMaxTokens = (uint32_t)xllm_session__json_u64(tConfig, "summary_max_tokens", tSessionConfig.uSummaryMaxTokens);
+    tSessionConfig.uSummaryMinTokens = (uint32_t)xllm_session__json_u64(tConfig, "summary_min_tokens", tSessionConfig.uSummaryMinTokens);
+    tSessionConfig.uCompactionRequiredSections = (uint32_t)xllm_session__json_u64(tConfig,
+        "compaction_required_sections", tSessionConfig.uCompactionRequiredSections);
     tSessionConfig.fPruneTrigger = xllm_session__json_double(tConfig, "prune_trigger", tSessionConfig.fPruneTrigger);
     tSessionConfig.fCompactTrigger = xllm_session__json_double(tConfig, "compact_trigger", tSessionConfig.fCompactTrigger);
     pSession = xllmSessionCreate(&tSessionConfig, pError);

@@ -158,6 +158,8 @@ void xllmSessionConfigInit(xllm_session_config* pConfig)
     pConfig->uRecentTurnsToKeep = 4u;
     pConfig->uToolPruneBytes = 64u * 1024u;
     pConfig->uSummaryMaxTokens = 32768u;
+    pConfig->uSummaryMinTokens = 64u;
+    pConfig->uCompactionRequiredSections = XLLM_COMPACTION_SECTION_ALL;
     pConfig->fPruneTrigger = 0.75;
     pConfig->fCompactTrigger = 0.95;
 }
@@ -236,6 +238,12 @@ xllm_session* xllmSessionCreate(const xllm_session_config* pConfig, xllm_error* 
     if ( tConfig.uRecentTurnsToKeep == 0u ) { tConfig.uRecentTurnsToKeep = 1u; }
     if ( tConfig.uToolPruneBytes < 256u ) { tConfig.uToolPruneBytes = 256u; }
     if ( tConfig.uSummaryMaxTokens == 0u ) { tConfig.uSummaryMaxTokens = 32768u; }
+    if ( tConfig.uSummaryMinTokens == 0u ) { tConfig.uSummaryMinTokens = 64u; }
+    if ( tConfig.uSummaryMinTokens > tConfig.uSummaryMaxTokens ||
+         (tConfig.uCompactionRequiredSections & ~XLLM_COMPACTION_SECTION_ALL) != 0u ) {
+        xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "invalid compaction quality policy");
+        return NULL;
+    }
     pSession = (xllm_session*)calloc(1u, sizeof(*pSession));
     if ( !pSession ) {
         xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to allocate session");
@@ -807,17 +815,87 @@ uint64_t xllmCompactionEstimatedTokens(const xllm_compaction* pCompaction)
     return pCompaction ? pCompaction->uEstimatedTokens : 0u;
 }
 
+static bool xllm_session__heading_at_line(const char* sText, const char* sHeading)
+{
+    const char* p = sText;
+    size_t iHeading = strlen(sHeading);
+    while ( p && *p ) {
+        const char* q = p;
+        size_t i;
+        while ( *q == ' ' || *q == '\t' || *q == '#' || *q == '*' ) ++q;
+        for ( i = 0u; i < iHeading; ++i ) {
+            if ( !q[i] || tolower((unsigned char)q[i]) != tolower((unsigned char)sHeading[i]) ) break;
+        }
+        if ( i == iHeading ) {
+            q += iHeading;
+            while ( *q == ' ' || *q == '\t' ) ++q;
+            if ( *q == ':' || *q == ';' || *q == '\r' || *q == '\n' || *q == '\0' ) return true;
+        }
+        p = strchr(p, '\n');
+        if ( p ) ++p;
+    }
+    return false;
+}
+
+bool xllmCompactionEvaluateSummary(const xllm_compaction* pCompaction, const char* sSummary,
+    xllm_compaction_quality* pQuality, xllm_error* pError)
+{
+    static const struct { uint32_t uFlag; const char* sHeading; } aSections[] = {
+        { XLLM_COMPACTION_SECTION_OBJECTIVE, "Objective" },
+        { XLLM_COMPACTION_SECTION_CONSTRAINTS, "Constraints" },
+        { XLLM_COMPACTION_SECTION_ARCHITECTURE, "Architecture and decisions" },
+        { XLLM_COMPACTION_SECTION_COMPLETED, "Completed work" },
+        { XLLM_COMPACTION_SECTION_REPOSITORY_STATE, "Current repository state" },
+        { XLLM_COMPACTION_SECTION_VERIFICATION, "Verification evidence" },
+        { XLLM_COMPACTION_SECTION_OPEN_ISSUES, "Open issues and risks" },
+        { XLLM_COMPACTION_SECTION_NEXT_ACTIONS, "Exact next actions" }
+    };
+    xllm_compaction_quality tQuality;
+    const xllm_session_config* pConfig;
+    size_t i;
+    if ( pError ) xllmErrorInit(pError);
+    if ( !pCompaction || !pCompaction->pSession || !pQuality || !sSummary ) {
+        xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "compaction, summary, and quality report are required");
+        return false;
+    }
+    memset(&tQuality, 0, sizeof(tQuality));
+    pConfig = &pCompaction->pSession->tConfig;
+    tQuality.uRequiredSections = pConfig->uCompactionRequiredSections;
+    tQuality.uMinimumSummaryTokens = pConfig->uSummaryMinTokens;
+    if ( pCompaction->uEstimatedTokens >= 16384u && tQuality.uMinimumSummaryTokens < 256u ) {
+        tQuality.uMinimumSummaryTokens = 256u;
+    } else if ( pCompaction->uEstimatedTokens >= 4096u && tQuality.uMinimumSummaryTokens < 128u ) {
+        tQuality.uMinimumSummaryTokens = 128u;
+    }
+    tQuality.uMaximumSummaryTokens = pConfig->uSummaryMaxTokens;
+    tQuality.uSourceTokens = pCompaction->uEstimatedTokens;
+    tQuality.uSummaryTokens = xllmEstimateTextTokens(sSummary);
+    for ( i = 0u; i < sizeof(aSections) / sizeof(aSections[0]); ++i ) {
+        if ( xllm_session__heading_at_line(sSummary, aSections[i].sHeading) ) {
+            tQuality.uPresentSections |= aSections[i].uFlag;
+        }
+    }
+    tQuality.uMissingSections = tQuality.uRequiredSections & ~tQuality.uPresentSections;
+    tQuality.bAccepted = sSummary[0] != '\0' && tQuality.uMissingSections == 0u &&
+        tQuality.uSummaryTokens >= tQuality.uMinimumSummaryTokens &&
+        tQuality.uSummaryTokens <= tQuality.uMaximumSummaryTokens;
+    *pQuality = tQuality;
+    return true;
+}
+
 bool xllmSessionCommitCompaction(xllm_session* pSession, xllm_compaction* pCompaction, const char* sSummary, xllm_error* pError)
 {
     char* sCopy;
+    xllm_compaction_quality tQuality;
     if ( pError ) { xllmErrorInit(pError); }
     if ( !pSession || !pCompaction || pCompaction->pSession != pSession || pCompaction->bCommitted ||
          !sSummary || !sSummary[0] || pSession->uCompactedThrough != pCompaction->uBaseCompactedThrough ) {
         xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "invalid or stale compaction transaction");
         return false;
     }
-    if ( xllmEstimateTextTokens(sSummary) > pSession->tConfig.uSummaryMaxTokens ) {
-        xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "compaction summary exceeds the configured token budget");
+    if ( !xllmCompactionEvaluateSummary(pCompaction, sSummary, &tQuality, pError) ) return false;
+    if ( !tQuality.bAccepted ) {
+        xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "compaction summary failed the configured quality policy");
         return false;
     }
     sCopy = xllm_session__strdup(sSummary);

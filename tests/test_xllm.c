@@ -26,6 +26,59 @@ static int g_iFailures = 0;
     if ( !xllm_test_ok__ ) { ++g_iFailures; } \
 } while (0)
 
+static void test_model_profiles(void)
+{
+    const xllm_model_profile* pProfile = xllmModelProfileBuiltin("glm-5.2");
+    xllm_model_profile tSnapshot;
+    xllm_model_profile tInvalid;
+    xllm_client_config tClientConfig;
+    xllm_client* pClient;
+    xllm_request tRequest;
+    xllm_error tError;
+    CHECK(pProfile && pProfile == xllmModelProfileBuiltin("glm-5.2-coding") &&
+        pProfile->uContextWindowTokens == 1000000ull &&
+        pProfile->uMaxOutputTokens == 131072u,
+        "built-in GLM-5.2 capability profile resolves");
+    CHECK(pProfile && xllmModelProfileValidate(pProfile, &tError) &&
+        xllmModelProfileSupports(pProfile, XLLM_CAP_TOOL_CALL_OUT | XLLM_CAP_REASONING_CONTROL),
+        "built-in model profile validates agent capabilities");
+    xllmRequestInit(&tRequest);
+    tRequest.bParallelToolCalls = true;
+    tRequest.uMaxOutputTokens = 131072u;
+    CHECK(xllmRequestSetReasoningEffort(&tRequest, "max") &&
+        xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER, "Inspect this project.") &&
+        xllmRequestAddTool(&tRequest, "read_file", "Read a file", "{\"type\":\"object\"}", true) &&
+        xllmModelProfileValidateRequest(pProfile, &tRequest, &tError),
+        "profile accepts a declared coding-agent request");
+    tRequest.uMaxOutputTokens = 131073u;
+    CHECK(!xllmModelProfileValidateRequest(pProfile, &tRequest, &tError) &&
+        tError.eCode == XLLM_ERROR_INVALID_ARGUMENT,
+        "profile rejects output beyond the declared model limit");
+    xllmRequestUnit(&tRequest);
+
+    xllmModelProfileInit(&tInvalid);
+    tInvalid.sId = "invalid";
+    tInvalid.sModel = "invalid";
+    tInvalid.uContextWindowTokens = 1000u;
+    tInvalid.uMaxInputTokens = 900u;
+    tInvalid.uMaxOutputTokens = 200u;
+    CHECK(!xllmModelProfileValidate(&tInvalid, &tError),
+        "invalid shared-window profile is rejected");
+
+    xllmClientConfigInit(&tClientConfig);
+    tClientConfig.sBaseUrl = "http://127.0.0.1:1/v1/chat/completions";
+    tClientConfig.sModel = NULL;
+    tClientConfig.pModelProfile = pProfile;
+    tClientConfig.uMaxOutputTokens = 131072u;
+    tClientConfig.bVerifyPeer = false;
+    pClient = xllmClientCreate(&tClientConfig, &tError);
+    CHECK(pClient && xllmClientGetModelProfile(pClient, &tSnapshot) &&
+        strcmp(tSnapshot.sId, "glm-5.2-coding") == 0 &&
+        strcmp(tSnapshot.sModel, "glm-5.2") == 0,
+        "client retains an owned model-profile snapshot");
+    xllmClientDestroy(pClient);
+}
+
 static bool test_on_event(void* pUserData, const xllm_event* pEvent)
 {
     test_events* pEvents = (test_events*)pUserData;
@@ -357,6 +410,7 @@ int main(void)
         fprintf(stderr, "xrtInit failed\n");
         return 1;
     }
+    test_model_profiles();
     test_build_json();
     test_fragmented_parser();
     test_transport();

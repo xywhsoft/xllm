@@ -65,6 +65,7 @@ static void test_compaction_user_bridge(void)
     xllm_tool_call tCall;
     xllm_request tRequest;
     xllm_error tError;
+    xllm_compaction_quality tQuality;
     uint64_t uTurn;
 
     xllmSessionConfigInit(&tConfig);
@@ -97,8 +98,19 @@ static void test_compaction_user_bridge(void)
 
     pCompaction = xllmSessionPrepareCompaction(pSession, true, &tError);
     SESSION_CHECK(pCompaction != NULL, "bridge compaction prepares across the original user turn");
+    SESSION_CHECK(pCompaction && xllmCompactionEvaluateSummary(pCompaction,
+        "Objective: too little continuity.", &tQuality, &tError) &&
+        !tQuality.bAccepted && tQuality.uMissingSections != 0u,
+        "quality report rejects an incomplete compaction summary");
     SESSION_CHECK(pCompaction && xllmSessionCommitCompaction(pSession, pCompaction,
-        "Objective: implement the requested project. Current state: retained tool work must continue.", &tError),
+        "Objective: implement the requested project and preserve tool continuity.\n"
+        "Constraints: retain the pinned coding-agent contract and exact tool pairing.\n"
+        "Architecture and decisions: use the durable session checkpoint as the history bridge.\n"
+        "Completed work: the original user objective and prior tool outcome were captured.\n"
+        "Current repository state: the retained write call remains in the verbatim suffix.\n"
+        "Verification evidence: the safe prefix excludes the retained assistant/tool turn.\n"
+        "Open issues and risks: subsequent work must not lose the retained tool correlation.\n"
+        "Exact next actions: continue from the retained tool result and verify the project.", &tError),
         "bridge compaction commits a continuation summary");
     xllmCompactionDestroy(pCompaction);
 
@@ -154,8 +166,12 @@ static void test_budget_compaction_persistence(void)
     static const char sStatePath[] = "build/session_state_test.json";
     static const char sSummary[] =
         "Objective: continue the code-agent implementation.\n"
+        "Constraints: preserve the pinned contract, exact paths, and completed tool outcomes.\n"
+        "Architecture and decisions: compact only a safe completed prefix and retain recent turns verbatim.\n"
         "Completed work: rounds 1-4 inspected modules and preserved tool outcomes.\n"
-        "Current state: recent rounds remain verbatim.\n"
+        "Current repository state: recent rounds 5-6 remain verbatim and are ready to continue.\n"
+        "Verification evidence: every compacted round has a paired successful tool result.\n"
+        "Open issues and risks: no unresolved failures; avoid dropping retained tool-call structure.\n"
         "Exact next actions: continue from the retained messages.";
     xllm_session_config tConfig;
     xllm_session* pSession;
@@ -289,8 +305,12 @@ static void test_journal_checkpoint_recovery(void)
     static const char sJournalPath[] = "build/session_recovery_test.ndjson";
     static const char sSummary[] =
         "Objective: preserve a crash-safe coding session.\n"
+        "Constraints: journal acknowledged mutations before exposing them to callers.\n"
+        "Architecture and decisions: recover from the snapshot plus a valid journal prefix.\n"
         "Completed work: the initial journaled turns were recovered.\n"
-        "Current state: the latest branch remains verbatim.\n"
+        "Current repository state: the latest branch remains verbatim.\n"
+        "Verification evidence: journal sequence and recovered turns were checked.\n"
+        "Open issues and risks: ignore a torn tail but reject complete corrupt records.\n"
         "Exact next actions: continue from the recovered checkpoint.";
     xllm_session_config tConfig;
     xllm_session* pSession = NULL;

@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 #define XLLM_VERSION_MAJOR 2
-#define XLLM_VERSION_MINOR 0
+#define XLLM_VERSION_MINOR 1
 #define XLLM_VERSION_PATCH 0
 
 typedef struct xllm_client xllm_client;
@@ -212,6 +212,40 @@ typedef enum xllm_provider {
     XLLM_PROVIDER_GLM
 } xllm_provider;
 
+typedef uint64_t xllm_capability_flags;
+
+#define XLLM_CAP_TEXT_IN              (1ull << 0)
+#define XLLM_CAP_TOOL_RESULT_IN       (1ull << 1)
+#define XLLM_CAP_TEXT_OUT             (1ull << 2)
+#define XLLM_CAP_JSON_OUT             (1ull << 3)
+#define XLLM_CAP_TOOL_CALL_OUT        (1ull << 4)
+#define XLLM_CAP_REASONING_OUT        (1ull << 5)
+#define XLLM_CAP_STREAM               (1ull << 6)
+#define XLLM_CAP_REASONING_CONTROL    (1ull << 7)
+#define XLLM_CAP_PARALLEL_TOOL_CALL   (1ull << 8)
+
+typedef enum xllm_window_mode {
+    XLLM_WINDOW_UNSPECIFIED = 0,
+    XLLM_WINDOW_SHARED_CONTEXT,
+    XLLM_WINDOW_SPLIT_INPUT_OUTPUT
+} xllm_window_mode;
+
+/* A model profile is a non-secret, inspectable capability contract. Connection
+ * URLs and credentials remain client configuration. Built-in profiles are
+ * immutable snapshots; hosts may provide an explicit custom profile instead. */
+typedef struct xllm_model_profile {
+    const char* sId;
+    const char* sModel;
+    xllm_provider eProvider;
+    xllm_capability_flags uCapabilities;
+    xllm_window_mode eWindowMode;
+    uint64_t uContextWindowTokens;
+    uint64_t uMaxInputTokens;
+    uint32_t uMaxOutputTokens;
+    uint32_t uRecommendedOutputReserveTokens;
+    uint32_t uRecommendedSummaryTokens;
+} xllm_model_profile;
+
 typedef struct xllm_client_config {
     const char* sBaseUrl;
     const char* sApiKey;
@@ -226,7 +260,17 @@ typedef struct xllm_client_config {
     uint32_t uRetryMaxDelayMs;
     bool bVerifyPeer;
     xllm_provider eProvider;
+    /* Optional borrowed profile. When present, model/provider/limits are
+     * validated and the client retains an owned snapshot. */
+    const xllm_model_profile* pModelProfile;
 } xllm_client_config;
+
+void xllmModelProfileInit(xllm_model_profile* pProfile);
+const xllm_model_profile* xllmModelProfileBuiltin(const char* sIdOrModel);
+bool xllmModelProfileValidate(const xllm_model_profile* pProfile, xllm_error* pError);
+bool xllmModelProfileSupports(const xllm_model_profile* pProfile, xllm_capability_flags uRequired);
+bool xllmModelProfileValidateRequest(const xllm_model_profile* pProfile,
+    const xllm_request* pRequest, xllm_error* pError);
 
 void xllmErrorInit(xllm_error* pError);
 const char* xllmErrorCodeName(xllm_error_code eCode);
@@ -255,6 +299,7 @@ void xllmResponseDestroy(xllm_response* pResponse);
 void xllmClientConfigInit(xllm_client_config* pConfig);
 xllm_client* xllmClientCreate(const xllm_client_config* pConfig, xllm_error* pError);
 void xllmClientDestroy(xllm_client* pClient);
+bool xllmClientGetModelProfile(const xllm_client* pClient, xllm_model_profile* pProfile);
 
 xllm_call* xllmClientStart(
     xllm_client* pClient,

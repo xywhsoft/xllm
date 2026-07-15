@@ -16,6 +16,16 @@ typedef struct xllm_compaction xllm_compaction;
 #define XLLM_SESSION_DEFAULT_CONTEXT_WINDOW_TOKENS 204800ull
 #define XLLM_SESSION_DEFAULT_MAX_OUTPUT_TOKENS     131072u
 
+#define XLLM_COMPACTION_SECTION_OBJECTIVE          (1u << 0)
+#define XLLM_COMPACTION_SECTION_CONSTRAINTS        (1u << 1)
+#define XLLM_COMPACTION_SECTION_ARCHITECTURE       (1u << 2)
+#define XLLM_COMPACTION_SECTION_COMPLETED          (1u << 3)
+#define XLLM_COMPACTION_SECTION_REPOSITORY_STATE   (1u << 4)
+#define XLLM_COMPACTION_SECTION_VERIFICATION       (1u << 5)
+#define XLLM_COMPACTION_SECTION_OPEN_ISSUES        (1u << 6)
+#define XLLM_COMPACTION_SECTION_NEXT_ACTIONS       (1u << 7)
+#define XLLM_COMPACTION_SECTION_ALL                0x000000ffu
+
 typedef struct xllm_session_config {
     uint64_t uContextWindowTokens;
     uint32_t uMaxOutputTokens;
@@ -25,6 +35,8 @@ typedef struct xllm_session_config {
     uint32_t uRecentTurnsToKeep;
     uint32_t uToolPruneBytes;
     uint32_t uSummaryMaxTokens;
+    uint32_t uSummaryMinTokens;
+    uint32_t uCompactionRequiredSections;
     double fPruneTrigger;
     double fCompactTrigger;
 } xllm_session_config;
@@ -54,6 +66,17 @@ typedef struct xllm_session_stats {
     bool bJournalEnabled;
     xllm_session_pressure ePressure;
 } xllm_session_stats;
+
+typedef struct xllm_compaction_quality {
+    uint32_t uRequiredSections;
+    uint32_t uPresentSections;
+    uint32_t uMissingSections;
+    uint32_t uMinimumSummaryTokens;
+    uint32_t uMaximumSummaryTokens;
+    uint64_t uSourceTokens;
+    uint64_t uSummaryTokens;
+    bool bAccepted;
+} xllm_compaction_quality;
 
 /* Borrowed view into an unresolved assistant tool call. The strings remain
  * valid until the session is mutated or destroyed. */
@@ -103,6 +126,8 @@ xllm_compaction* xllmSessionPrepareCompaction(xllm_session* pSession, bool bForc
 const char* xllmCompactionPrompt(const xllm_compaction* pCompaction);
 uint64_t xllmCompactionThroughSequence(const xllm_compaction* pCompaction);
 uint64_t xllmCompactionEstimatedTokens(const xllm_compaction* pCompaction);
+bool xllmCompactionEvaluateSummary(const xllm_compaction* pCompaction, const char* sSummary,
+    xllm_compaction_quality* pQuality, xllm_error* pError);
 bool xllmSessionCommitCompaction(xllm_session* pSession, xllm_compaction* pCompaction, const char* sSummary, xllm_error* pError);
 void xllmCompactionDestroy(xllm_compaction* pCompaction);
 

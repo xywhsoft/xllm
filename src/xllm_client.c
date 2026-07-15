@@ -149,10 +149,27 @@ void xllmClientConfigInit(xllm_client_config* pConfig)
 xllm_client* xllmClientCreate(const xllm_client_config* pConfig, xllm_error* pError)
 {
     xllm_client* pClient = NULL;
+    const xllm_model_profile* pProfile;
+    const char* sModel;
     if ( pError ) { xllmErrorInit(pError); }
-    if ( !pConfig || !pConfig->sBaseUrl || !pConfig->sBaseUrl[0] || !pConfig->sModel || !pConfig->sModel[0] ) {
+    pProfile = pConfig ? pConfig->pModelProfile : NULL;
+    sModel = pConfig && pConfig->sModel && pConfig->sModel[0]
+        ? pConfig->sModel : (pProfile ? pProfile->sModel : NULL);
+    if ( !pConfig || !pConfig->sBaseUrl || !pConfig->sBaseUrl[0] || !sModel || !sModel[0] ) {
         xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "base URL and model are required");
         return NULL;
+    }
+    if ( pProfile ) {
+        if ( !xllmModelProfileValidate(pProfile, pError) ) return NULL;
+        if ( pConfig->sModel && pConfig->sModel[0] &&
+             strcmp(pConfig->sModel, pProfile->sModel) != 0 ) {
+            xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "client model does not match the model profile");
+            return NULL;
+        }
+        if ( pConfig->uMaxOutputTokens > pProfile->uMaxOutputTokens ) {
+            xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "client output limit exceeds the model profile");
+            return NULL;
+        }
     }
     if ( !xrtInit() ) {
         xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to initialize xrt runtime");
@@ -162,10 +179,11 @@ xllm_client* xllmClientCreate(const xllm_client_config* pConfig, xllm_error* pEr
     if ( !pClient ) goto oom;
     pClient->sBaseUrl = xllm__normalize_url(pConfig->sBaseUrl);
     pClient->sApiKey = xllm__strdup(pConfig->sApiKey ? pConfig->sApiKey : "");
-    pClient->sModel = xllm__strdup(pConfig->sModel);
+    pClient->sModel = xllm__strdup(sModel);
     pClient->sReasoningEffort = xllm__strdup(pConfig->sReasoningEffort ? pConfig->sReasoningEffort : "");
     pClient->sUserAgent = xllm__strdup(pConfig->sUserAgent ? pConfig->sUserAgent : "xllm/2.0");
-    pClient->uMaxOutputTokens = pConfig->uMaxOutputTokens;
+    pClient->uMaxOutputTokens = pConfig->uMaxOutputTokens
+        ? pConfig->uMaxOutputTokens : (pProfile ? pProfile->uMaxOutputTokens : 65536u);
     pClient->uTimeoutMs = pConfig->uTimeoutMs;
     pClient->uIdleTimeoutMs = pConfig->uIdleTimeoutMs;
     pClient->uMaxAttempts = pConfig->uMaxAttempts ? pConfig->uMaxAttempts : 1u;
@@ -173,9 +191,16 @@ xllm_client* xllmClientCreate(const xllm_client_config* pConfig, xllm_error* pEr
     pClient->uRetryBaseDelayMs = pConfig->uRetryBaseDelayMs;
     pClient->uRetryMaxDelayMs = pConfig->uRetryMaxDelayMs;
     pClient->bVerifyPeer = pConfig->bVerifyPeer;
-    pClient->eProvider = pConfig->eProvider;
+    pClient->eProvider = pProfile ? pProfile->eProvider : pConfig->eProvider;
+    if ( pProfile ) {
+        pClient->sProfileId = xllm__strdup(pProfile->sId);
+        pClient->tModelProfile = *pProfile;
+        pClient->tModelProfile.sId = pClient->sProfileId;
+        pClient->tModelProfile.sModel = pClient->sModel;
+        pClient->bHasModelProfile = true;
+    }
     if ( !pClient->sBaseUrl || !pClient->sApiKey || !pClient->sModel ||
-         !pClient->sReasoningEffort || !pClient->sUserAgent ) goto oom;
+         !pClient->sReasoningEffort || !pClient->sUserAgent || (pProfile && !pClient->sProfileId) ) goto oom;
     pClient->pHttpClient = xrtHttpClientCreate(NULL);
     if ( !pClient->pHttpClient ) {
         xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to create HTTP client");
@@ -204,7 +229,15 @@ void xllmClientDestroy(xllm_client* pClient)
     free(pClient->sModel);
     free(pClient->sReasoningEffort);
     free(pClient->sUserAgent);
+    free(pClient->sProfileId);
     free(pClient);
+}
+
+bool xllmClientGetModelProfile(const xllm_client* pClient, xllm_model_profile* pProfile)
+{
+    if ( !pClient || !pProfile || !pClient->bHasModelProfile ) return false;
+    *pProfile = pClient->tModelProfile;
+    return true;
 }
 
 static bool xllm__call_enter(xllm_call* pCall)
@@ -373,6 +406,8 @@ xllm_call* xllmClientStart(
         xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "client and request are required");
         return NULL;
     }
+    if ( pClient->bHasModelProfile &&
+         !xllmModelProfileValidateRequest(&pClient->tModelProfile, pRequest, pError) ) return NULL;
     sBody = xllm__build_request_json(pClient, pRequest, pError);
     if ( !sBody ) { return NULL; }
     pCall = (xllm_call*)calloc(1u, sizeof(*pCall));

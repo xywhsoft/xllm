@@ -32,6 +32,9 @@ struct xllm_client {
     uint32_t uRetryMaxDelayMs;
     bool bVerifyPeer;
     xllm_provider eProvider;
+    xllm_model_profile tModelProfile;
+    char* sProfileId;
+    bool bHasModelProfile;
     xhttpclient* pHttpClient;
 };
 
