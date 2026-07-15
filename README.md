@@ -18,6 +18,7 @@
 - HTTP、认证、限流、超时、取消、协议和解析错误归一化
 - 独立 HTTP keep-alive 连接池
 - 请求级传输阶段、系统错误、连接复用、耗时和字节统计
+- 借用式 `xctx` 操作作用域，贯通取消、单调 deadline 与可中断重试退避
 - 仅在尚未交付模型事件时执行的有界瞬态重试，并支持 `Retry-After`
 
 `xllm-session` 当前还提供：
@@ -118,6 +119,15 @@ sh build.sh
 构建会生成 `release/xllm.o`、`release/xllm-session.o` 与 `release/xllm-memory.o`，并运行 provider、会话预算/恢复、memory 写入/检索/审计与持久化测试。
 
 ## 诊断与重试
+
+调用方可通过 `xllmRequestSetContext()` 为一次完整调用（包括重试退避）绑定借用式 `xctx`。上下文必须存活到 `xllmClientComplete()` 返回，或异步 call 完成并销毁。取消返回 `XLLM_RESULT_CANCELLED`；deadline 返回 `XLLM_RESULT_TIMEOUT`，不会继续自动重试。
+
+```c
+xctx* operation = xrtContextCreateTimeout(NULL, 120000u);
+xllmRequestSetContext(&request, operation);
+result = xllmClientComplete(client, &request, NULL, &response, &error);
+xrtContextRelease(operation);
+```
 
 成功响应和错误对象尾部都包含 `xllm_diagnostics`。其中保留尝试次数、是否耗尽重试、xrt 传输错误与阶段、系统错误、HTTP 是否已开始、是否已交付模型事件、连接复用、单调时钟里程碑、耗时和字节数。provider request id 仍分别通过 `xllm_response.sRequestId` 与 `xllm_error.sRequestId` 暴露。
 

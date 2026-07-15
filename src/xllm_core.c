@@ -177,7 +177,8 @@ bool xllmErrorRetryable(const xllm_error* pError)
         return true;
     }
     if ( pError->eCode == XLLM_ERROR_TIMEOUT ) {
-        return strcmp(pError->tDiagnostics.sTransportError, "timeout_total") != 0;
+        return strcmp(pError->tDiagnostics.sTransportError, "timeout_total") != 0 &&
+            strcmp(pError->tDiagnostics.sTransportError, "deadline_exceeded") != 0;
     }
     return false;
 }
@@ -340,6 +341,11 @@ bool xllmRequestSetModel(xllm_request* pRequest, const char* sModel)
 bool xllmRequestSetReasoningEffort(xllm_request* pRequest, const char* sEffort)
 {
     return pRequest && xllm__replace(&pRequest->sReasoningEffort, sEffort);
+}
+
+void xllmRequestSetContext(xllm_request* pRequest, xctx* pContext)
+{
+    if ( pRequest ) { pRequest->pContext = pContext; }
 }
 
 bool xllmRequestSetToolChoice(xllm_request* pRequest, xllm_tool_choice eChoice, const char* sNamedTool)

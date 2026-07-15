@@ -23,6 +23,10 @@ extern "C" {
 
 typedef struct xllm_client xllm_client;
 typedef struct xllm_call xllm_call;
+#ifndef XRT_CONTEXT_TYPE_DEFINED
+#define XRT_CONTEXT_TYPE_DEFINED 1
+typedef struct xrt_context xctx;
+#endif
 
 typedef enum xllm_result {
     XLLM_RESULT_OK = 0,
@@ -55,6 +59,7 @@ typedef struct xllm_diagnostics {
     bool bResponseStarted;
     bool bModelDataDelivered;
     bool bReusedConnection;
+    bool bContextAttached;
     int32_t iTransportStatus;
     int32_t iSystemError;
     uint64_t uStartedMs;
@@ -69,8 +74,11 @@ typedef struct xllm_diagnostics {
     uint64_t uTotalDurationMs;
     uint64_t uRequestBytes;
     uint64_t uResponseBodyBytes;
+    uint64_t uContextDeadlineMs;
+    uint64_t uEffectiveTimeoutMs;
     char sTransportError[32];
     char sTransportPhase[32];
+    char sContextStatus[32];
 } xllm_diagnostics;
 
 typedef struct xllm_error {
@@ -135,6 +143,8 @@ typedef struct xllm_request {
     bool bHasTemperature;
     bool bParallelToolCalls;
     xllm_tool_choice eToolChoice;
+    /* Borrowed operation scope; it must outlive this request's model call. */
+    xctx* pContext;
 } xllm_request;
 
 typedef struct xllm_usage {
@@ -233,6 +243,7 @@ void xllmRequestInit(xllm_request* pRequest);
 void xllmRequestUnit(xllm_request* pRequest);
 bool xllmRequestSetModel(xllm_request* pRequest, const char* sModel);
 bool xllmRequestSetReasoningEffort(xllm_request* pRequest, const char* sEffort);
+void xllmRequestSetContext(xllm_request* pRequest, xctx* pContext);
 bool xllmRequestSetToolChoice(xllm_request* pRequest, xllm_tool_choice eChoice, const char* sNamedTool);
 bool xllmRequestAddMessage(xllm_request* pRequest, const xllm_message* pMessage);
 bool xllmRequestAddTextMessage(xllm_request* pRequest, xllm_role eRole, const char* sContent);

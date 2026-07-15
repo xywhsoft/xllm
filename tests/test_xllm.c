@@ -12,6 +12,7 @@ typedef struct test_events {
 typedef struct test_server_ctx {
     int iRequests;
     int iTransientRequests;
+    int iSlowRequests;
     bool bSawAuth;
     bool bSawModel;
     bool bSawTools;
@@ -76,6 +77,12 @@ static bool test_server_request(
             xrtHttpdResponseSetStatus(pResponse, 503u, "Service Unavailable");
             return xrtHttpdResponseSetBodyCopy(pResponse, sError, sizeof(sError) - 1u, "application/json");
         }
+        xrtHttpdResponseSetStatus(pResponse, 200u, "OK");
+        return xrtHttpdResponseSetBodyCopy(pResponse, sJson, sizeof(sJson) - 1u, "application/json");
+    }
+    if ( strstr(pRequest->sPath, "/slow/") ) {
+        ++pCtx->iSlowRequests;
+        xrtSleep(250u);
         xrtHttpdResponseSetStatus(pResponse, 200u, "OK");
         return xrtHttpdResponseSetBodyCopy(pResponse, sJson, sizeof(sJson) - 1u, "application/json");
     }
@@ -215,10 +222,13 @@ static void test_transport(void)
     char sJsonUrl[256];
     char sErrorUrl[256];
     char sTransientUrl[256];
+    char sSlowUrl[256];
     xllm_client* pClient = NULL;
     xllm_client* pJsonClient = NULL;
     xllm_client* pErrorClient = NULL;
     xllm_client* pTransientClient = NULL;
+    xllm_client* pSlowClient = NULL;
+    xctx* pContext = NULL;
     xllm_request tRequest;
     xllm_response* pResponse = NULL;
     xllm_error tError;
@@ -242,11 +252,13 @@ static void test_transport(void)
     (void)snprintf(sJsonUrl, sizeof(sJsonUrl), "http://127.0.0.1:%u/json/v1", (unsigned)xrtHttpdBoundPort(pServer));
     (void)snprintf(sErrorUrl, sizeof(sErrorUrl), "http://127.0.0.1:%u/error/v1", (unsigned)xrtHttpdBoundPort(pServer));
     (void)snprintf(sTransientUrl, sizeof(sTransientUrl), "http://127.0.0.1:%u/transient/v1", (unsigned)xrtHttpdBoundPort(pServer));
+    (void)snprintf(sSlowUrl, sizeof(sSlowUrl), "http://127.0.0.1:%u/slow/v1", (unsigned)xrtHttpdBoundPort(pServer));
     pClient = test_make_client(sBaseUrl, XLLM_PROVIDER_GLM);
     pJsonClient = test_make_client(sJsonUrl, XLLM_PROVIDER_OPENAI_COMPAT);
     pErrorClient = test_make_client(sErrorUrl, XLLM_PROVIDER_OPENAI_COMPAT);
     pTransientClient = test_make_client(sTransientUrl, XLLM_PROVIDER_OPENAI_COMPAT);
-    CHECK(pClient && pJsonClient && pErrorClient && pTransientClient, "transport clients created");
+    pSlowClient = test_make_client(sSlowUrl, XLLM_PROVIDER_OPENAI_COMPAT);
+    CHECK(pClient && pJsonClient && pErrorClient && pTransientClient && pSlowClient, "transport clients created");
 
     xllmRequestInit(&tRequest);
     (void)xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER, "Use both tools.");
@@ -296,16 +308,43 @@ static void test_transport(void)
         strcmp(tError.tDiagnostics.sTransportPhase, "complete") == 0 &&
         tError.tDiagnostics.uRetryAfterMs == 1u,
         "HTTP failure carries transport and retry-after diagnostics");
-    CHECK(tServerCtx.iRequests == 7 && tServerCtx.bSawAuth && tServerCtx.bSawModel && tServerCtx.bSawTools, "server observed auth, model, tools, and retry attempts");
+
+    pContext = xrtContextCreate(NULL);
+    CHECK(pContext && xrtContextCancel(pContext), "pre-cancelled model context created");
+    xllmRequestSetContext(&tRequest, pContext);
+    eResult = xllmClientComplete(pClient, &tRequest, NULL, &pResponse, &tError);
+    CHECK(eResult == XLLM_RESULT_CANCELLED && tError.eCode == XLLM_ERROR_CANCELLED &&
+        tError.tDiagnostics.bContextAttached &&
+        strcmp(tError.tDiagnostics.sContextStatus, "cancelled") == 0 &&
+        strcmp(tError.tDiagnostics.sTransportError, "cancelled") == 0,
+        "pre-cancelled context stops before transport");
+    xrtContextRelease(pContext);
+    pContext = xrtContextCreateTimeout(NULL, 50u);
+    xllmRequestSetContext(&tRequest, pContext);
+    eResult = xllmClientComplete(pSlowClient, &tRequest, NULL, &pResponse, &tError);
+    CHECK(eResult == XLLM_RESULT_TIMEOUT && tError.eCode == XLLM_ERROR_TIMEOUT &&
+        tError.tDiagnostics.bContextAttached &&
+        strcmp(tError.tDiagnostics.sContextStatus, "deadline_exceeded") == 0 &&
+        strcmp(tError.tDiagnostics.sTransportError, "deadline_exceeded") == 0 &&
+        tError.tDiagnostics.uEffectiveTimeoutMs > 0u,
+        "live model deadline propagates structured diagnostics");
+    xrtContextRelease(pContext);
+    pContext = NULL;
+    xllmRequestSetContext(&tRequest, NULL);
+    CHECK(tServerCtx.iRequests == 8 && tServerCtx.iSlowRequests == 1 &&
+        tServerCtx.bSawAuth && tServerCtx.bSawModel && tServerCtx.bSawTools,
+        "server observed auth, model, tools, retries, and one deadline request");
     xllmRequestUnit(&tRequest);
 
 cleanup:
+    xrtContextRelease(pContext);
     xllmResponseDestroy(pResponse);
+    xllmClientDestroy(pSlowClient);
     xllmClientDestroy(pTransientClient);
     xllmClientDestroy(pErrorClient);
     xllmClientDestroy(pJsonClient);
     xllmClientDestroy(pClient);
-    xrtSleep(20u);
+    xrtSleep(300u);
     if ( pServer ) { xrtHttpdStop(pServer); xrtHttpdDestroy(pServer); }
     if ( pEngine ) { xrtNetEngineStop(pEngine); xrtNetEngineDestroy(pEngine); }
     xrtNetSyncShutdownHiddenEngine();
