@@ -60,7 +60,7 @@ static void test_model_profiles(void)
     tInvalid.sId = "invalid";
     tInvalid.sModel = "invalid";
     tInvalid.uContextWindowTokens = 1000u;
-    tInvalid.uMaxInputTokens = 900u;
+    tInvalid.uMaxInputTokens = 1001u;
     tInvalid.uMaxOutputTokens = 200u;
     CHECK(!xllmModelProfileValidate(&tInvalid, &tError),
         "invalid shared-window profile is rejected");

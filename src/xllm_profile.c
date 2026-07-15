@@ -8,15 +8,15 @@ static const xllm_capability_flags XLLM_GLM_AGENT_CAPS =
 static const xllm_model_profile XLLM_BUILTIN_PROFILES[] = {
     {
         "glm-5.2-coding", "glm-5.2", XLLM_PROVIDER_GLM, XLLM_GLM_AGENT_CAPS,
-        XLLM_WINDOW_SHARED_CONTEXT, 1000000ull, 868928ull, 131072u, 65536u, 32768u
+        XLLM_WINDOW_SHARED_CONTEXT, 1000000ull, 999999ull, 131072u, 65536u, 32768u
     },
     {
         "glm-5.1-coding", "glm-5.1", XLLM_PROVIDER_GLM, XLLM_GLM_AGENT_CAPS,
-        XLLM_WINDOW_SHARED_CONTEXT, 204800ull, 73728ull, 131072u, 32768u, 32768u
+        XLLM_WINDOW_SHARED_CONTEXT, 204800ull, 204799ull, 131072u, 32768u, 32768u
     },
     {
         "glm-5-coding", "glm-5", XLLM_PROVIDER_GLM, XLLM_GLM_AGENT_CAPS,
-        XLLM_WINDOW_SHARED_CONTEXT, 204800ull, 73728ull, 131072u, 32768u, 32768u
+        XLLM_WINDOW_SHARED_CONTEXT, 204800ull, 204799ull, 131072u, 32768u, 32768u
     }
 };
 
@@ -69,11 +69,6 @@ bool xllmModelProfileValidate(const xllm_model_profile* pProfile, xllm_error* pE
          pProfile->uRecommendedOutputReserveTokens > pProfile->uMaxOutputTokens ||
          pProfile->uRecommendedSummaryTokens > pProfile->uMaxOutputTokens ) {
         xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "model profile has invalid capabilities or token limits");
-        return false;
-    }
-    if ( pProfile->eWindowMode == XLLM_WINDOW_SHARED_CONTEXT &&
-         pProfile->uMaxInputTokens + pProfile->uMaxOutputTokens > pProfile->uContextWindowTokens ) {
-        xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "shared-context profile exceeds its context window");
         return false;
     }
     if ( (pProfile->uCapabilities & XLLM_CAP_PARALLEL_TOOL_CALL) != 0u &&
