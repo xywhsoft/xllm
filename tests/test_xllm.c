@@ -10,6 +10,11 @@ typedef struct test_events {
 } test_events;
 
 typedef struct test_server_ctx {
+    xnetengine* pEngine;
+    xnetlistener* pListener;
+    xthread* pThread;
+    xcancel* pCancel;
+    uint16_t uPort;
     int iRequests;
     int iTransientRequests;
     int iSlowRequests;
@@ -95,13 +100,101 @@ static bool test_on_event(void* pUserData, const xllm_event* pEvent)
     return true;
 }
 
-static bool test_server_request(
-    ptr pOwner,
-    xhttpdserver* pServer,
-    xhttpdconn* pConn,
-    const xhttpdrequest* pRequest,
-    xhttpdresponse* pResponse
-)
+static bool test_view_equal(xstrview tView, const char* sText)
+{
+    size_t iLength = strlen(sText);
+    return tView.Size == iLength && memcmp(tView.Data, sText, iLength) == 0;
+}
+
+static bool test_view_contains(xstrview tView, const char* sText)
+{
+    size_t i;
+    size_t iLength = strlen(sText);
+    if ( iLength > tView.Size ) return false;
+    for ( i = 0u; i + iLength <= tView.Size; ++i ) {
+        if ( memcmp(tView.Data + i, sText, iLength) == 0 ) return true;
+    }
+    return false;
+}
+
+static bool test_server_send_all(xnetstream* pStream, const void* pData, size_t iSize)
+{
+    const uint8_t* pBytes = (const uint8_t*)pData;
+    size_t iOffset = 0u;
+    while ( iOffset < iSize ) {
+        size_t iChunk = iSize - iOffset;
+        xnetresult eResult;
+        if ( iChunk > 64u * 1024u ) iChunk = 64u * 1024u;
+        eResult = xrtNetStreamSend(pStream, pBytes + iOffset, iChunk);
+        if ( eResult == XNET_RESULT_AGAIN ) {
+            if ( !xrtNetStreamWait(pStream, XNET_STREAM_WAIT_WRITE,
+                    xrtDeadlineAfter(UINT64_C(1000000)), NULL) ) return false;
+            continue;
+        }
+        if ( eResult != XNET_RESULT_OK ) return false;
+        iOffset += iChunk;
+    }
+    return true;
+}
+
+static bool test_server_write_response(xnetstream* pStream, uint16_t uStatus,
+    const char* sReason, const char* sContentType, const char* sBody,
+    const char* sRetryAfter, bool bChunked)
+{
+    xhttpfield tFields[5];
+    size_t iFieldCount = 0u;
+    size_t iHeaderSize = 0u;
+    size_t iBodySize = strlen(sBody);
+    char sLength[32];
+    uint8_t* pHeader = NULL;
+    bool bOk = false;
+    (void)snprintf(sLength, sizeof(sLength), "%llu", (unsigned long long)iBodySize);
+    tFields[iFieldCount++] = (xhttpfield){ xllm__sv("Content-Type"), xllm__sv(sContentType) };
+    tFields[iFieldCount++] = (xhttpfield){ xllm__sv("X-Request-Id"), xllm__sv("request-local-1") };
+    tFields[iFieldCount++] = (xhttpfield){ xllm__sv("Connection"), xllm__sv("close") };
+    if ( bChunked ) {
+        tFields[iFieldCount++] = (xhttpfield){ xllm__sv("Transfer-Encoding"), xllm__sv("chunked") };
+    } else {
+        tFields[iFieldCount++] = (xhttpfield){ xllm__sv("Content-Length"), xllm__sv(sLength) };
+    }
+    if ( sRetryAfter ) {
+        tFields[iFieldCount++] = (xhttpfield){ xllm__sv("Retry-After-Ms"), xllm__sv(sRetryAfter) };
+    }
+    if ( !xrtHttp1ResponseWrite(XHTTP_VERSION_1_1, uStatus, xllm__sv(sReason),
+            tFields, iFieldCount, NULL, 0u, &iHeaderSize) ) goto done;
+    pHeader = (uint8_t*)malloc(iHeaderSize);
+    if ( !pHeader || !xrtHttp1ResponseWrite(XHTTP_VERSION_1_1, uStatus,
+            xllm__sv(sReason), tFields, iFieldCount, pHeader, iHeaderSize,
+            &iHeaderSize) || !test_server_send_all(pStream, pHeader, iHeaderSize) ) goto done;
+    if ( bChunked ) {
+        size_t iOffset = 0u;
+        while ( iOffset < iBodySize ) {
+            uint8_t sChunk[257];
+            size_t iPayload = iBodySize - iOffset;
+            size_t iChunkSize = 0u;
+            if ( iPayload > 239u ) iPayload = 239u;
+            if ( !xrtHttp1ChunkWrite(xllm__bv(sBody + iOffset, iPayload),
+                    sChunk, sizeof(sChunk), &iChunkSize) ||
+                 !test_server_send_all(pStream, sChunk, iChunkSize) ) goto done;
+            iOffset += iPayload;
+        }
+        {
+            uint8_t sEnd[16];
+            size_t iEndSize = 0u;
+            if ( !xrtHttp1ChunkEndWrite(NULL, 0u, sEnd, sizeof(sEnd), &iEndSize) ||
+                 !test_server_send_all(pStream, sEnd, iEndSize) ) goto done;
+        }
+    } else if ( iBodySize && !test_server_send_all(pStream, sBody, iBodySize) ) {
+        goto done;
+    }
+    bOk = true;
+done:
+    free(pHeader);
+    return bOk;
+}
+
+static bool test_server_route(test_server_ctx* pCtx, xnetstream* pStream,
+    const xhttp1head* pRequest, xstrview tBody)
 {
     static const char sStream[] =
         "data: {\"id\":\"resp_live\",\"model\":\"glm-test\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"inspect \"},\"finish_reason\":null}]}\n\n"
@@ -113,48 +206,146 @@ static bool test_server_request(
         "{\"id\":\"resp_json\",\"model\":\"glm-test\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"fallback\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}";
     static const char sError[] = "{\"error\":{\"code\":\"rate_limit\",\"message\":\"slow down\"}}";
     static const char sPolicyError[] = "{\"error\":{\"code\":1313,\"message\":\"account policy restricted\"}}";
-    test_server_ctx* pCtx = (test_server_ctx*)pOwner;
-    const char* sAuth;
-    (void)pServer;
-    (void)pConn;
-    if ( !pCtx || !pRequest || !pResponse ) { return false; }
+    const xhttpfield* pAuth;
+    if ( !pCtx || !pStream || !pRequest ) return false;
     ++pCtx->iRequests;
-    sAuth = xrtHttpdRequestHeader(pRequest, "Authorization");
-    if ( sAuth && strcmp(sAuth, "Bearer test-key") == 0 ) { pCtx->bSawAuth = true; }
-    if ( pRequest->pBody && strstr(pRequest->pBody, "\"model\":\"glm-test\"") ) { pCtx->bSawModel = true; }
-    if ( pRequest->pBody && strstr(pRequest->pBody, "\"tools\":[") ) { pCtx->bSawTools = true; }
-    (void)xrtHttpdResponseSetHeader(pResponse, "X-Request-Id", "request-local-1");
-    if ( strstr(pRequest->sPath, "/transient/") ) {
+    pAuth = xrtHttp1Field(pRequest, xllm__sv("Authorization"));
+    if ( pAuth && test_view_equal(pAuth->Value, "Bearer test-key") ) pCtx->bSawAuth = true;
+    if ( test_view_contains(tBody, "\"model\":\"glm-test\"") ) pCtx->bSawModel = true;
+    if ( test_view_contains(tBody, "\"tools\":[") ) pCtx->bSawTools = true;
+    if ( test_view_contains(pRequest->Target, "/transient/") ) {
         ++pCtx->iTransientRequests;
         if ( pCtx->iTransientRequests == 1 ) {
-            (void)xrtHttpdResponseSetHeader(pResponse, "Retry-After-Ms", "1");
-            xrtHttpdResponseSetStatus(pResponse, 503u, "Service Unavailable");
-            return xrtHttpdResponseSetBodyCopy(pResponse, sError, sizeof(sError) - 1u, "application/json");
+            return test_server_write_response(pStream, 503u, "Service Unavailable",
+                "application/json", sError, "1", false);
         }
-        xrtHttpdResponseSetStatus(pResponse, 200u, "OK");
-        return xrtHttpdResponseSetBodyCopy(pResponse, sJson, sizeof(sJson) - 1u, "application/json");
+        return test_server_write_response(pStream, 200u, "OK",
+            "application/json", sJson, NULL, false);
     }
-    if ( strstr(pRequest->sPath, "/slow/") ) {
+    if ( test_view_contains(pRequest->Target, "/slow/") ) {
         ++pCtx->iSlowRequests;
         xrtSleep(250u);
-        xrtHttpdResponseSetStatus(pResponse, 200u, "OK");
-        return xrtHttpdResponseSetBodyCopy(pResponse, sJson, sizeof(sJson) - 1u, "application/json");
+        return test_server_write_response(pStream, 200u, "OK",
+            "application/json", sJson, NULL, false);
     }
-    if ( strstr(pRequest->sPath, "/error/") ) {
-        (void)xrtHttpdResponseSetHeader(pResponse, "Retry-After-Ms", "1");
-        xrtHttpdResponseSetStatus(pResponse, 429u, "Too Many Requests");
-        return xrtHttpdResponseSetBodyCopy(pResponse, sError, sizeof(sError) - 1u, "application/json");
+    if ( test_view_contains(pRequest->Target, "/error/") ) {
+        return test_server_write_response(pStream, 429u, "Too Many Requests",
+            "application/json", sError, "1", false);
     }
-    if ( strstr(pRequest->sPath, "/policy/") ) {
-        xrtHttpdResponseSetStatus(pResponse, 429u, "Too Many Requests");
-        return xrtHttpdResponseSetBodyCopy(pResponse, sPolicyError, sizeof(sPolicyError) - 1u, "application/json");
+    if ( test_view_contains(pRequest->Target, "/policy/") ) {
+        return test_server_write_response(pStream, 429u, "Too Many Requests",
+            "application/json", sPolicyError, NULL, false);
     }
-    if ( strstr(pRequest->sPath, "/json/") ) {
-        xrtHttpdResponseSetStatus(pResponse, 200u, "OK");
-        return xrtHttpdResponseSetBodyCopy(pResponse, sJson, sizeof(sJson) - 1u, "application/json");
+    if ( test_view_contains(pRequest->Target, "/json/") ) {
+        return test_server_write_response(pStream, 200u, "OK",
+            "application/json", sJson, NULL, false);
     }
-    xrtHttpdResponseSetStatus(pResponse, 200u, "OK");
-    return xrtHttpdResponseSetBodyCopy(pResponse, sStream, sizeof(sStream) - 1u, "text/event-stream");
+    return test_server_write_response(pStream, 200u, "OK",
+        "text/event-stream", sStream, NULL, true);
+}
+
+static void test_server_connection(test_server_ctx* pCtx, xnetstream* pStream)
+{
+    xllm_buf tWire = {0};
+    xhttpfield tFields[64];
+    xhttp1head tHead;
+    xhttp1limits tLimits;
+    xhttp1bodyplan tPlan;
+    xhttp1errorinfo tError;
+    size_t iMessageSize = 0u;
+    bool bReady = false;
+    xrtHttp1LimitsInit(&tLimits);
+    tLimits.MaxFields = 64u;
+    tLimits.MaxHead = 64u * 1024u;
+    while ( !xrtCancelRequested(pCtx->pCancel) ) {
+        xnetbytes* pBytes = xrtNetStreamRecv(pStream, 64u * 1024u,
+            xrtDeadlineAfter(UINT64_C(2000000)), pCtx->pCancel);
+        xbytesview tBytes;
+        xhttp1status eStatus;
+        if ( !pBytes ) break;
+        tBytes = xrtNetBytesView(pBytes);
+        if ( !xllm__buf_append(&tWire, tBytes.Data, tBytes.Size) ) {
+            xrtNetBytesDestroy(pBytes);
+            break;
+        }
+        xrtNetBytesDestroy(pBytes);
+        xrtHttp1HeadInit(&tHead, tFields, 64u);
+        memset(&tError, 0, sizeof(tError));
+        eStatus = xrtHttp1RequestParse(xllm__bv(tWire.pData, tWire.iLen),
+            &tHead, &tLimits, &tError);
+        if ( eStatus == XHTTP1_READY ) {
+            if ( !xrtHttp1RequestBodyPlan(&tHead, &tPlan) ||
+                 tPlan.Mode != XHTTP1_BODY_FIXED ||
+                 tPlan.Length > UINT64_C(1024) * UINT64_C(1024) ) break;
+            iMessageSize = tHead.Bytes + (size_t)tPlan.Length;
+            if ( tWire.iLen >= iMessageSize ) { bReady = true; break; }
+        } else if ( eStatus != XHTTP1_MORE ) {
+            break;
+        }
+    }
+    if ( bReady ) {
+        xrtHttp1HeadInit(&tHead, tFields, 64u);
+        memset(&tError, 0, sizeof(tError));
+        if ( xrtHttp1RequestParse(xllm__bv(tWire.pData, iMessageSize),
+                &tHead, &tLimits, &tError) == XHTTP1_READY ) {
+            (void)test_server_route(pCtx, pStream, &tHead,
+                (xstrview){ (const char*)tWire.pData + tHead.Bytes,
+                    iMessageSize - tHead.Bytes });
+        }
+    }
+    (void)xrtNetStreamClose(pStream);
+    (void)xrtNetStreamWait(pStream, XNET_STREAM_WAIT_CLOSE,
+        xrtDeadlineAfter(UINT64_C(1000000)), NULL);
+    xrtNetStreamDestroy(pStream);
+    xllm__buf_reset(&tWire);
+}
+
+static int32 test_server_thread(ptr pData)
+{
+    test_server_ctx* pCtx = (test_server_ctx*)pData;
+    while ( !xrtCancelRequested(pCtx->pCancel) ) {
+        xnetstream* pStream = xrtNetListenerAcceptWait(pCtx->pListener,
+            XRT_DEADLINE_NEVER, pCtx->pCancel);
+        if ( !pStream ) break;
+        test_server_connection(pCtx, pStream);
+    }
+    return 0;
+}
+
+static bool test_server_start(test_server_ctx* pCtx)
+{
+    xnetengineconfig tEngine;
+    xnetlistenconfig tListen;
+    xnetaddr tLocal;
+    memset(pCtx, 0, sizeof(*pCtx));
+    pCtx->pCancel = xrtCancelCreate();
+    xrtNetEngineConfigInit(&tEngine);
+    pCtx->pEngine = xrtNetEngineCreate(&tEngine);
+    if ( !pCtx->pCancel || !pCtx->pEngine || !xrtNetEngineStart(pCtx->pEngine) ) return false;
+    xrtNetListenConfigInit(&tListen);
+    if ( !xrtNetAddrParse(&tListen.Address, "127.0.0.1", 0u) ) return false;
+    pCtx->pListener = xrtNetListen(pCtx->pEngine, &tListen, NULL, NULL, NULL);
+    if ( !pCtx->pListener || !xrtNetListenerLocal(pCtx->pListener, &tLocal) ) return false;
+    pCtx->uPort = tLocal.Port;
+    pCtx->pThread = xrtThreadCreate(test_server_thread, pCtx, 0u);
+    return pCtx->pThread != NULL;
+}
+
+static void test_server_stop(test_server_ctx* pCtx)
+{
+    if ( !pCtx ) return;
+    if ( pCtx->pCancel ) (void)xrtCancelRequest(pCtx->pCancel);
+    if ( pCtx->pListener ) (void)xrtNetListenerClose(pCtx->pListener);
+    if ( pCtx->pThread ) {
+        (void)xrtThreadWait(pCtx->pThread);
+        xrtThreadDestroy(pCtx->pThread);
+    }
+    if ( pCtx->pListener ) xrtNetListenerDestroy(pCtx->pListener);
+    if ( pCtx->pEngine ) {
+        (void)xrtNetEngineStop(pCtx->pEngine);
+        (void)xrtNetEngineDestroy(pCtx->pEngine);
+    }
+    xrtCancelDestroy(pCtx->pCancel);
 }
 
 static xllm_client* test_make_client(const char* sBaseUrl, xllm_provider eProvider)
@@ -195,7 +386,7 @@ static void test_build_json(void)
     CHECK(xllmRequestAddToolResult(&tRequest, "call_old", "file contents"), "add tool result");
     CHECK(xllmRequestAddTool(&tRequest, "read_file", "Read one file", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}", true), "add strict tool schema");
     sJson = xllmClientBuildRequestJson(pClient, &tRequest, &tError);
-    CHECK(sJson != NULL && xrtJsonValid((str)sJson, strlen(sJson)), "request JSON is valid");
+    CHECK(sJson != NULL && xrtJsonValid(xllm__sv(sJson)), "request JSON is valid");
     CHECK(sJson && strstr(sJson, "\"max_tokens\":131072"), "configured output token budget serialized");
     CHECK(sJson && strstr(sJson, "\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}"), "GLM preserved thinking control serialized");
     CHECK(sJson && strstr(sJson, "\"tool_stream\":true"), "GLM streaming function calls enabled");
@@ -290,11 +481,6 @@ static void test_malformed_parser(void)
 
 static void test_transport(void)
 {
-    xnetengineconfig tEngineConfig;
-    xhttpdconfig tServerConfig;
-    xhttpdevents tHttpEvents;
-    xnetengine* pEngine = NULL;
-    xhttpdserver* pServer = NULL;
     test_server_ctx tServerCtx = {0};
     char sBaseUrl[256];
     char sJsonUrl[256];
@@ -308,7 +494,7 @@ static void test_transport(void)
     xllm_client* pPolicyClient = NULL;
     xllm_client* pTransientClient = NULL;
     xllm_client* pSlowClient = NULL;
-    xctx* pContext = NULL;
+    xcancel* pCancel = NULL;
     xllm_request tRequest;
     xllm_response* pResponse = NULL;
     xllm_error tError;
@@ -316,24 +502,14 @@ static void test_transport(void)
     test_events tEvents = {0};
     xllm_result eResult;
 
-    xrtNetEngineConfigInit(&tEngineConfig);
-    tEngineConfig.iWorkerCount = 1u;
-    pEngine = xrtNetEngineCreate(&tEngineConfig);
-    CHECK(pEngine != NULL && xrtNetEngineStart(pEngine) == XRT_NET_OK, "local provider engine starts");
-    memset(&tHttpEvents, 0, sizeof(tHttpEvents));
-    tHttpEvents.OnRequest = test_server_request;
-    xrtHttpdConfigInit(&tServerConfig);
-    tServerConfig.iBodyLimit = 1024u * 1024u;
-    (void)xrtNetAddrParse(&tServerConfig.tBindAddr, "127.0.0.1", 0u);
-    pServer = pEngine ? xrtHttpdCreate(pEngine, &tServerConfig, &tHttpEvents, &tServerCtx) : NULL;
-    CHECK(pServer != NULL && xrtHttpdStart(pServer) == XRT_NET_OK, "local provider HTTP server starts");
-    if ( !pServer ) { goto cleanup; }
-    (void)snprintf(sBaseUrl, sizeof(sBaseUrl), "http://127.0.0.1:%u/v1", (unsigned)xrtHttpdBoundPort(pServer));
-    (void)snprintf(sJsonUrl, sizeof(sJsonUrl), "http://127.0.0.1:%u/json/v1", (unsigned)xrtHttpdBoundPort(pServer));
-    (void)snprintf(sErrorUrl, sizeof(sErrorUrl), "http://127.0.0.1:%u/error/v1", (unsigned)xrtHttpdBoundPort(pServer));
-    (void)snprintf(sPolicyUrl, sizeof(sPolicyUrl), "http://127.0.0.1:%u/policy/v1", (unsigned)xrtHttpdBoundPort(pServer));
-    (void)snprintf(sTransientUrl, sizeof(sTransientUrl), "http://127.0.0.1:%u/transient/v1", (unsigned)xrtHttpdBoundPort(pServer));
-    (void)snprintf(sSlowUrl, sizeof(sSlowUrl), "http://127.0.0.1:%u/slow/v1", (unsigned)xrtHttpdBoundPort(pServer));
+    CHECK(test_server_start(&tServerCtx), "local core HTTP/1 provider server starts");
+    if ( !tServerCtx.pListener ) goto cleanup;
+    (void)snprintf(sBaseUrl, sizeof(sBaseUrl), "http://127.0.0.1:%u/v1", (unsigned)tServerCtx.uPort);
+    (void)snprintf(sJsonUrl, sizeof(sJsonUrl), "http://127.0.0.1:%u/json/v1", (unsigned)tServerCtx.uPort);
+    (void)snprintf(sErrorUrl, sizeof(sErrorUrl), "http://127.0.0.1:%u/error/v1", (unsigned)tServerCtx.uPort);
+    (void)snprintf(sPolicyUrl, sizeof(sPolicyUrl), "http://127.0.0.1:%u/policy/v1", (unsigned)tServerCtx.uPort);
+    (void)snprintf(sTransientUrl, sizeof(sTransientUrl), "http://127.0.0.1:%u/transient/v1", (unsigned)tServerCtx.uPort);
+    (void)snprintf(sSlowUrl, sizeof(sSlowUrl), "http://127.0.0.1:%u/slow/v1", (unsigned)tServerCtx.uPort);
     pClient = test_make_client(sBaseUrl, XLLM_PROVIDER_GLM);
     pJsonClient = test_make_client(sJsonUrl, XLLM_PROVIDER_OPENAI_COMPAT);
     pErrorClient = test_make_client(sErrorUrl, XLLM_PROVIDER_OPENAI_COMPAT);
@@ -386,7 +562,7 @@ static void test_transport(void)
     CHECK(tError.tDiagnostics.uAttemptCount == 3u && tError.tDiagnostics.bRetryExhausted &&
         !tError.tDiagnostics.bRetryable && xllmErrorRetryable(&tError),
         "retry exhaustion remains observable and classifiable");
-    CHECK(tError.tDiagnostics.iTransportStatus == XRT_NET_OK &&
+    CHECK(tError.tDiagnostics.iTransportStatus == XLLM_TRANSPORT_OK &&
         strcmp(tError.tDiagnostics.sTransportPhase, "complete") == 0 &&
         tError.tDiagnostics.uRetryAfterMs == 1u,
         "HTTP failure carries transport and retry-after diagnostics");
@@ -408,35 +584,45 @@ static void test_transport(void)
         !xllmErrorRetryable(&tError),
         "account policy restriction is not retried as a transient 429");
 
-    pContext = xrtContextCreate(NULL);
-    CHECK(pContext && xrtContextCancel(pContext), "pre-cancelled model context created");
-    xllmRequestSetContext(&tRequest, pContext);
+    pCancel = xrtCancelCreate();
+    CHECK(pCancel && xrtCancelRequest(pCancel), "pre-cancelled model token created");
+    xllmRequestSetCancel(&tRequest, pCancel);
     eResult = xllmClientComplete(pClient, &tRequest, NULL, &pResponse, &tError);
     CHECK(eResult == XLLM_RESULT_CANCELLED && tError.eCode == XLLM_ERROR_CANCELLED &&
         tError.tDiagnostics.bContextAttached &&
         strcmp(tError.tDiagnostics.sContextStatus, "cancelled") == 0 &&
         strcmp(tError.tDiagnostics.sTransportError, "cancelled") == 0,
         "pre-cancelled context stops before transport");
-    xrtContextRelease(pContext);
-    pContext = xrtContextCreateTimeout(NULL, 50u);
-    xllmRequestSetContext(&tRequest, pContext);
+    xrtCancelDestroy(pCancel);
+    pCancel = NULL;
+    xllmRequestSetCancel(&tRequest, NULL);
+    xllmRequestSetDeadline(&tRequest, xrtDeadlineAfter(UINT64_C(50000)));
     eResult = xllmClientComplete(pSlowClient, &tRequest, NULL, &pResponse, &tError);
+    if ( !(eResult == XLLM_RESULT_TIMEOUT && tError.eCode == XLLM_ERROR_TIMEOUT &&
+            tError.tDiagnostics.bContextAttached &&
+            strcmp(tError.tDiagnostics.sContextStatus, "deadline_exceeded") == 0 &&
+            strcmp(tError.tDiagnostics.sTransportError, "deadline_exceeded") == 0 &&
+            tError.tDiagnostics.uEffectiveTimeoutMs > 0u) ) {
+        printf("    deadline result=%d error=%s transport=%s phase=%s context=%s attached=%d effective=%llu\n",
+            (int)eResult, xllmErrorCodeName(tError.eCode),
+            tError.tDiagnostics.sTransportError, tError.tDiagnostics.sTransportPhase,
+            tError.tDiagnostics.sContextStatus, tError.tDiagnostics.bContextAttached ? 1 : 0,
+            (unsigned long long)tError.tDiagnostics.uEffectiveTimeoutMs);
+    }
     CHECK(eResult == XLLM_RESULT_TIMEOUT && tError.eCode == XLLM_ERROR_TIMEOUT &&
         tError.tDiagnostics.bContextAttached &&
         strcmp(tError.tDiagnostics.sContextStatus, "deadline_exceeded") == 0 &&
         strcmp(tError.tDiagnostics.sTransportError, "deadline_exceeded") == 0 &&
         tError.tDiagnostics.uEffectiveTimeoutMs > 0u,
         "live model deadline propagates structured diagnostics");
-    xrtContextRelease(pContext);
-    pContext = NULL;
-    xllmRequestSetContext(&tRequest, NULL);
+    xllmRequestSetDeadline(&tRequest, XRT_DEADLINE_NEVER);
     CHECK(tServerCtx.iRequests == 9 && tServerCtx.iSlowRequests == 1 &&
         tServerCtx.bSawAuth && tServerCtx.bSawModel && tServerCtx.bSawTools,
         "server observed auth, model, tools, retries, and one deadline request");
     xllmRequestUnit(&tRequest);
 
 cleanup:
-    xrtContextRelease(pContext);
+    xrtCancelDestroy(pCancel);
     xllmResponseDestroy(pResponse);
     xllmClientDestroy(pSlowClient);
     xllmClientDestroy(pTransientClient);
@@ -444,25 +630,17 @@ cleanup:
     xllmClientDestroy(pErrorClient);
     xllmClientDestroy(pJsonClient);
     xllmClientDestroy(pClient);
-    xrtSleep(300u);
-    if ( pServer ) { xrtHttpdStop(pServer); xrtHttpdDestroy(pServer); }
-    if ( pEngine ) { xrtNetEngineStop(pEngine); xrtNetEngineDestroy(pEngine); }
-    xrtNetSyncShutdownHiddenEngine();
+    test_server_stop(&tServerCtx);
 }
 
 int main(void)
 {
     printf("xllm v2 tests\n");
-    if ( !xrtInit() ) {
-        fprintf(stderr, "xrtInit failed\n");
-        return 1;
-    }
     test_model_profiles();
     test_build_json();
     test_fragmented_parser();
     test_malformed_parser();
     test_transport();
-    xrtUnit();
     printf("xllm v2: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

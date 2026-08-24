@@ -2,7 +2,7 @@
 #define XLLM_INTERNAL_H
 
 #include "../xllm.h"
-#include <xrt.h>
+#include "../xllm-xrt.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -12,11 +12,39 @@
 #include <intrin.h>
 #endif
 
+#define XLLM_MAX_FALLBACK_BODY (64u * 1024u * 1024u)
+
 typedef struct xllm_buf {
     char* pData;
     size_t iLen;
     size_t iCap;
 } xllm_buf;
+
+typedef enum xllm_transport_result {
+    XLLM_TRANSPORT_OK = 0,
+    XLLM_TRANSPORT_ERROR,
+    XLLM_TRANSPORT_TIMEOUT,
+    XLLM_TRANSPORT_CANCELLED
+} xllm_transport_result;
+
+typedef struct xllm_transport_diagnostics {
+    xllm_transport_result eResult;
+    int32_t iSystemError;
+    uint64_t uStartedMs;
+    uint64_t uConnectedMs;
+    uint64_t uRequestSentMs;
+    uint64_t uFirstByteMs;
+    uint64_t uHeadersMs;
+    uint64_t uCompletedMs;
+    uint64_t uRequestBytes;
+    uint64_t uResponseBodyBytes;
+    uint64_t uEffectiveTimeoutMs;
+    bool bReusedConnection;
+    char sError[32];
+    char sPhase[32];
+} xllm_transport_diagnostics;
+
+typedef struct xllm_connection xllm_connection;
 
 struct xllm_client {
     char* sBaseUrl;
@@ -35,16 +63,31 @@ struct xllm_client {
     xllm_model_profile tModelProfile;
     char* sProfileId;
     bool bHasModelProfile;
-    xhttpclient* pHttpClient;
+    bool bTls;
+    char* sHost;
+    char* sTarget;
+    char* sHostHeader;
+    uint16_t uPort;
+    xnetengine* pNetEngine;
+    xnetresolver* pResolver;
+    xtlsverifier* pVerifier;
+    xmutex* pConnectionMutex;
+    xllm_connection* pIdleConnection;
 };
 
 struct xllm_call {
     xllm_client* pClient;
-    xnetfuture* pFuture;
+    xthread* pThread;
+    xcancel* pCancel;
+    char* sRequestBody;
+    uint64_t uDeadline;
+    uint64_t uScopeDeadline;
+    bool bScopeAttached;
+    xllm_transport_result eTransportResult;
     xllm_response* pResponse;
     xllm_stream_callbacks tCallbacks;
     xllm_error tError;
-    xhttpdiagnostics tHttpDiagnostics;
+    xllm_transport_diagnostics tHttpDiagnostics;
     xllm_buf tLine;
     xllm_buf tEventData;
     xllm_buf tRawBody;
@@ -76,6 +119,7 @@ bool xllm__json_string(xllm_buf* pBuf, const char* sText);
 void xllm__error_set(xllm_error* pError, xllm_error_code eCode, const char* sMessage);
 void xllm__error_copy(xllm_error* pDst, const xllm_error* pSrc);
 void xllm__copy_text(char* sDst, size_t iCap, const char* sSrc);
+void xllm__copy_view(char* sDst, size_t iCap, xstrview tValue);
 bool xllm__contains_ci(const char* sText, const char* sNeedle);
 
 bool xllm__tool_call_clone(xllm_tool_call* pDst, const xllm_tool_call* pSrc);
@@ -95,6 +139,11 @@ bool xllm__parse_json_response(xllm_call* pCall, const char* sData, size_t iLen)
 void xllm__parse_error_body(xllm_call* pCall, const char* sData, size_t iLen);
 
 bool xllm__emit(xllm_call* pCall, const xllm_event* pEvent);
+bool xllm__transport_headers(xllm_call* pCall, const xhttp1head* pHead);
+bool xllm__transport_body(xllm_call* pCall, const void* pData, size_t iLen);
+bool xllm__transport_client_init(xllm_client* pClient, xllm_error* pError);
+void xllm__transport_client_unit(xllm_client* pClient);
+xllm_transport_result xllm__transport_execute(xllm_call* pCall);
 
 static inline long xllm__atomic_add(volatile long* pValue, long iDelta)
 {

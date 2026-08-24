@@ -3,6 +3,12 @@
 
 static int g_iSessionFailures = 0;
 
+static uint64_t test_path_size(const char* sPath)
+{
+    xfileinfo tInfo;
+    return xrtPathStat(sPath, true, &tInfo) ? tInfo.Size : 0u;
+}
+
 #define SESSION_CHECK(expr, name) do { \
     bool xllm_session_ok__ = !!(expr); \
     printf("  %-56s %s\n", (name), xllm_session_ok__ ? "PASS" : "FAIL"); \
@@ -384,12 +390,13 @@ static void test_journal_checkpoint_recovery(void)
     xllmCompactionDestroy(pCompaction);
     pCompaction = NULL;
 
-    iCompleteSize = xrtFileGetSize((str)sJournalPath);
-    SESSION_CHECK(xrtFileAppend((str)sJournalPath, (str)"{\"partial\":", 11u, 65001) == 11,
+    iCompleteSize = (size_t)test_path_size(sJournalPath);
+    SESSION_CHECK(xrtFileAppend(sJournalPath,
+        (xbytesview){ (const uint8*)"{\"partial\":", 11u }),
         "test simulates a torn final journal record");
     pStale = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
     SESSION_CHECK(pStale != NULL, "snapshot plus journal recovery ignores torn tail");
-    SESSION_CHECK(xrtFileGetSize((str)sJournalPath) == iCompleteSize,
+    SESSION_CHECK(test_path_size(sJournalPath) == (uint64_t)iCompleteSize,
         "recovery truncates torn tail before resuming writes");
     xllmRequestInit(&tRequest);
     SESSION_CHECK(pStale && xllmSessionBuildRequest(pStale, &tRequest, &tError) &&
@@ -456,7 +463,8 @@ static void test_journal_checkpoint_recovery(void)
     uTurn = xllmSessionBeginTurn(pRecovered);
     SESSION_CHECK(uTurn && xllmSessionAddText(pRecovered, uTurn, XLLM_ROLE_USER,
         "This valid record precedes corruption.", 0u), "valid delta precedes corrupt record");
-    SESSION_CHECK(xrtFileAppend((str)sJournalPath, (str)"not-json\n", 9u, 65001) == 9,
+    SESSION_CHECK(xrtFileAppend(sJournalPath,
+        (xbytesview){ (const uint8*)"not-json\n", 9u }),
         "test appends one complete corrupt record");
     pCorrupt = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
     SESSION_CHECK(pCorrupt == NULL && tError.eCode == XLLM_ERROR_PARSE,
@@ -475,16 +483,10 @@ done:
 int main(void)
 {
     printf("xllm-session v2 tests\n");
-    if ( !xrtInit() ) {
-        fprintf(stderr, "xrtInit failed\n");
-        return 1;
-    }
     test_default_profile();
     test_compaction_user_bridge();
     test_budget_compaction_persistence();
     test_journal_checkpoint_recovery();
-    xrtNetSyncShutdownHiddenEngine();
-    xrtUnit();
     printf("xllm-session v2: %s (%d failures)\n", g_iSessionFailures ? "FAIL" : "PASS", g_iSessionFailures);
     return g_iSessionFailures ? 1 : 0;
 }

@@ -4,6 +4,7 @@ set -eu
 
 CC=${CC:-cc}
 XRT_DIR=${XRT_DIR:-../xrt}
+XRT_INCLUDE=${XRT_INCLUDE:-$XRT_DIR/single}
 BUILD_DIR=${BUILD_DIR:-build}
 RELEASE_DIR=${RELEASE_DIR:-release}
 RUN_TESTS=${RUN_TESTS:-1}
@@ -14,14 +15,14 @@ LIBS=${LIBS:-"-pthread -ldl -lm"}
 
 mkdir -p "$BUILD_DIR" "$RELEASE_DIR"
 
-$CC $CFLAGS -I. -I"$XRT_DIR" -c xllm.c -o "$RELEASE_DIR/xllm.o"
-$CC $CFLAGS -I. -I"$XRT_DIR" -c xllm-session.c -o "$RELEASE_DIR/xllm-session.o"
-$CC $CFLAGS -I. -I"$XRT_DIR" -c xllm-memory.c -o "$RELEASE_DIR/xllm-memory.o"
-$CC $XRT_CFLAGS -I"$XRT_DIR" -c "$XRT_DIR/xrt.c" -o "$BUILD_DIR/xrt.o"
+$CC $CFLAGS -I. -I"$XRT_INCLUDE" -c xllm.c -o "$RELEASE_DIR/xllm.o"
+$CC $CFLAGS -I. -I"$XRT_INCLUDE" -c xllm-session.c -o "$RELEASE_DIR/xllm-session.o"
+$CC $CFLAGS -I. -I"$XRT_INCLUDE" -c xllm-memory.c -o "$RELEASE_DIR/xllm-memory.o"
+$CC $XRT_CFLAGS -I. -I"$XRT_INCLUDE" -c xllm-xrt.c -o "$RELEASE_DIR/xllm-xrt.o"
 
-$CC $XRT_CFLAGS $LDFLAGS -I. -I"$XRT_DIR" tests/test_xllm.c "$BUILD_DIR/xrt.o" $LIBS -o "$BUILD_DIR/test_xllm"
-$CC $XRT_CFLAGS $LDFLAGS -I. -I"$XRT_DIR" tests/test_xllm_session.c "$BUILD_DIR/xrt.o" $LIBS -o "$BUILD_DIR/test_xllm_session"
-$CC $XRT_CFLAGS $LDFLAGS -I. -I"$XRT_DIR" tests/test_xllm_memory.c "$BUILD_DIR/xrt.o" $LIBS -o "$BUILD_DIR/test_xllm_memory"
+$CC $XRT_CFLAGS $LDFLAGS -I. -I"$XRT_INCLUDE" tests/test_xllm.c "$RELEASE_DIR/xllm-xrt.o" $LIBS -o "$BUILD_DIR/test_xllm"
+$CC $XRT_CFLAGS $LDFLAGS -I. -I"$XRT_INCLUDE" tests/test_xllm_session.c "$RELEASE_DIR/xllm-xrt.o" $LIBS -o "$BUILD_DIR/test_xllm_session"
+$CC $XRT_CFLAGS $LDFLAGS -I. -I"$XRT_INCLUDE" tests/test_xllm_memory.c "$RELEASE_DIR/xllm-xrt.o" $LIBS -o "$BUILD_DIR/test_xllm_memory"
 
 if [ "$RUN_TESTS" = "1" ]; then
     "$BUILD_DIR/test_xllm"

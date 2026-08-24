@@ -320,6 +320,7 @@ void xllmRequestInit(xllm_request* pRequest)
     memset(pRequest, 0, sizeof(*pRequest));
     pRequest->bParallelToolCalls = true;
     pRequest->eToolChoice = XLLM_TOOL_CHOICE_AUTO;
+    pRequest->uDeadline = UINT64_MAX;
 }
 
 void xllmRequestUnit(xllm_request* pRequest)
@@ -346,9 +347,14 @@ bool xllmRequestSetReasoningEffort(xllm_request* pRequest, const char* sEffort)
     return pRequest && xllm__replace(&pRequest->sReasoningEffort, sEffort);
 }
 
-void xllmRequestSetContext(xllm_request* pRequest, xctx* pContext)
+void xllmRequestSetCancel(xllm_request* pRequest, xcancel* pCancel)
 {
-    if ( pRequest ) { pRequest->pContext = pContext; }
+    if ( pRequest ) { pRequest->pCancel = pCancel; }
+}
+
+void xllmRequestSetDeadline(xllm_request* pRequest, uint64_t uDeadline)
+{
+    if ( pRequest ) { pRequest->uDeadline = uDeadline; }
 }
 
 bool xllmRequestSetToolChoice(xllm_request* pRequest, xllm_tool_choice eChoice, const char* sNamedTool)

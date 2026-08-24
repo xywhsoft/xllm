@@ -17,9 +17,9 @@
 - 输入、输出、缓存和推理 token usage
 - 非 SSE JSON 响应回退
 - HTTP、认证、限流、超时、取消、协议和解析错误归一化
-- 独立 HTTP keep-alive 连接池
+- 基于 XRT 核心 TCP/TLS 与 HTTP/1 wire API 的独立 keep-alive 连接
 - 请求级传输阶段、系统错误、连接复用、耗时和字节统计
-- 借用式 `xctx` 操作作用域，贯通取消、单调 deadline 与可中断重试退避
+- 借用式 `xcancel` 与绝对单调 deadline，贯通取消和可中断重试退避
 - 仅在尚未交付模型事件时执行的有界瞬态重试，并支持 `Retry-After`
 
 `xllm-session` 当前还提供：
@@ -55,7 +55,7 @@ xcode CLI
         -> xllm-session  上下文账本、预算、裁剪、持久化、压缩
         -> xllm-memory   显式长期记录、来源、检索、审计回执
         -> xllm          一次模型调用、SSE、provider 适配
-            -> xrt       HTTP/1.1、TLS、future、网络运行时
+            -> xrt       核心 HTTP/1.1 wire、TLS、future、网络运行时
 ```
 
 ## 最小调用
@@ -100,7 +100,7 @@ API key 只从调用方配置传入；库不会把 key 写入请求 JSON、日�
 - `xllmCallCancel()` 可由控制线程触发；主线程仍应调用 `xllmCallWait()`，之后再销毁 call。
 - `xllmClientStart()` / `xllmCallWait()` 保持单次尝试；同步便捷入口 `xllmClientComplete()` 才执行配置的瞬态重试。
 - `xllm_client` 必须比其创建的全部 call 存活更久。
-- 调用方负责其进程级 `xrtInit()` / `xrtUnit()` 生命周期；`xllmClientCreate()` 会确保 XRT 已初始化，但不会替调用方全局关闭运行时。
+- XRT2 不需要进程级初始化；每个 `xllm_client` 持有自己的网络引擎、解析器、TLS verifier 与一条空闲连接。
 
 ## 构建与测试
 
@@ -121,13 +121,14 @@ sh build.sh
 
 ## 诊断与重试
 
-调用方可通过 `xllmRequestSetContext()` 为一次完整调用（包括重试退避）绑定借用式 `xctx`。上下文必须存活到 `xllmClientComplete()` 返回，或异步 call 完成并销毁。取消返回 `XLLM_RESULT_CANCELLED`；deadline 返回 `XLLM_RESULT_TIMEOUT`，不会继续自动重试。
+调用方可通过 `xllmRequestSetCancel()` 与 `xllmRequestSetDeadline()` 为一次完整调用（包括重试退避）绑定借用式取消令牌和绝对 `xrtClock()` 截止时间。取消令牌必须存活到 `xllmClientComplete()` 返回，或异步 call 完成并销毁。取消返回 `XLLM_RESULT_CANCELLED`；deadline 返回 `XLLM_RESULT_TIMEOUT`，不会继续自动重试。
 
 ```c
-xctx* operation = xrtContextCreateTimeout(NULL, 120000u);
-xllmRequestSetContext(&request, operation);
+xcancel* operation = xrtCancelCreate();
+xllmRequestSetCancel(&request, operation);
+xllmRequestSetDeadline(&request, xrtDeadlineAfter(UINT64_C(120000000)));
 result = xllmClientComplete(client, &request, NULL, &response, &error);
-xrtContextRelease(operation);
+xrtCancelDestroy(operation);
 ```
 
 成功响应和错误对象尾部都包含 `xllm_diagnostics`。其中保留尝试次数、是否耗尽重试、xrt 传输错误与阶段、系统错误、HTTP 是否已开始、是否已交付模型事件、连接复用、单调时钟里程碑、耗时和字节数。provider request id 仍分别通过 `xllm_response.sRequestId` 与 `xllm_error.sRequestId` 暴露。

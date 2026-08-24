@@ -2,7 +2,7 @@
 #define XLLM_MEMORY_INTERNAL_H
 
 #include "../xllm-memory.h"
-#include <xrt.h>
+#include "../xllm-xrt.h"
 
 #include <ctype.h>
 #include <limits.h>

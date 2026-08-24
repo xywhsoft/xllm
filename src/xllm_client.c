@@ -1,6 +1,5 @@
 #include "xllm_internal.h"
 
-#define XLLM_MAX_FALLBACK_BODY (64u * 1024u * 1024u)
 #define XLLM_MAX_ATTEMPTS 8u
 
 static char* xllm__normalize_url(const char* sBaseUrl)
@@ -32,9 +31,23 @@ static uint32_t xllm__parse_retry_after_ms(const char* sValue, uint32_t uMultipl
     return (uint32_t)(uValue * uMultiplier);
 }
 
+void xllm__copy_view(char* sDst, size_t iCap, xstrview tValue)
+{
+    size_t iCopy;
+    if ( !sDst || !iCap ) return;
+    iCopy = tValue.Size < iCap - 1u ? tValue.Size : iCap - 1u;
+    if ( iCopy ) memcpy(sDst, tValue.Data, iCopy);
+    sDst[iCopy] = 0;
+}
+
+static const xhttpfield* xllm__header(const xhttp1head* pHead, const char* sName)
+{
+    return pHead ? xrtHttp1Field(pHead, (xstrview){ sName, strlen(sName) }) : NULL;
+}
+
 static void xllm__capture_diagnostics(xllm_call* pCall, xllm_diagnostics* pOut)
 {
-    const xhttpdiagnostics* pHttp;
+    const xllm_transport_diagnostics* pHttp;
     if ( !pOut ) { return; }
     memset(pOut, 0, sizeof(*pOut));
     if ( !pCall ) { return; }
@@ -45,50 +58,58 @@ static void xllm__capture_diagnostics(xllm_call* pCall, xllm_diagnostics* pOut)
     pOut->bResponseStarted = pCall->uHttpStatus != 0u;
     pOut->bModelDataDelivered = pCall->bSawEvent || pCall->pResponse != NULL || pCall->bResponseTaken;
     pOut->bReusedConnection = pHttp->bReusedConnection;
-    pOut->bContextAttached = pHttp->bContextAttached;
-    pOut->iTransportStatus = (int32_t)pHttp->eTransportStatus;
-    pOut->iSystemError = (int32_t)pHttp->iSystemError;
-    pOut->uStartedMs = pHttp->iStartedMs;
-    pOut->uConnectedMs = pHttp->iConnectedMs;
-    pOut->uRequestSentMs = pHttp->iRequestSentMs;
-    pOut->uFirstByteMs = pHttp->iFirstByteMs;
-    pOut->uHeadersMs = pHttp->iHeadersMs;
-    pOut->uCompletedMs = pHttp->iCompletedMs;
-    pOut->uConnectDurationMs = pHttp->iConnectDurationMs;
-    pOut->uTimeToFirstByteMs = pHttp->iTimeToFirstByteMs;
-    pOut->uTransferDurationMs = pHttp->iTransferDurationMs;
-    pOut->uTotalDurationMs = pHttp->iTotalDurationMs;
-    pOut->uRequestBytes = pHttp->iRequestBytes;
-    pOut->uResponseBodyBytes = pHttp->iResponseBodyBytes;
-    pOut->uContextDeadlineMs = pHttp->iContextDeadlineMs;
-    pOut->uEffectiveTimeoutMs = pHttp->iEffectiveTimeoutMs;
-    xllm__copy_text(pOut->sTransportError, sizeof(pOut->sTransportError), xrtHttpErrorCodeName(pHttp->eError));
-    xllm__copy_text(pOut->sTransportPhase, sizeof(pOut->sTransportPhase), xrtHttpPhaseName(pHttp->ePhase));
-    xllm__copy_text(pOut->sContextStatus, sizeof(pOut->sContextStatus), xrtContextStatusName(pHttp->eContextStatus));
+    pOut->bContextAttached = pCall->bScopeAttached;
+    pOut->iTransportStatus = (int32_t)pHttp->eResult;
+    pOut->iSystemError = pHttp->iSystemError;
+    pOut->uStartedMs = pHttp->uStartedMs;
+    pOut->uConnectedMs = pHttp->uConnectedMs;
+    pOut->uRequestSentMs = pHttp->uRequestSentMs;
+    pOut->uFirstByteMs = pHttp->uFirstByteMs;
+    pOut->uHeadersMs = pHttp->uHeadersMs;
+    pOut->uCompletedMs = pHttp->uCompletedMs;
+    pOut->uConnectDurationMs = pHttp->uConnectedMs > pHttp->uStartedMs ? pHttp->uConnectedMs - pHttp->uStartedMs : 0u;
+    pOut->uTimeToFirstByteMs = pHttp->uFirstByteMs > pHttp->uStartedMs ? pHttp->uFirstByteMs - pHttp->uStartedMs : 0u;
+    pOut->uTransferDurationMs = pHttp->uCompletedMs > pHttp->uHeadersMs ? pHttp->uCompletedMs - pHttp->uHeadersMs : 0u;
+    pOut->uTotalDurationMs = pHttp->uCompletedMs > pHttp->uStartedMs ? pHttp->uCompletedMs - pHttp->uStartedMs : 0u;
+    pOut->uRequestBytes = pHttp->uRequestBytes;
+    pOut->uResponseBodyBytes = pHttp->uResponseBodyBytes;
+    pOut->uContextDeadlineMs = pCall->uScopeDeadline == XRT_DEADLINE_NEVER ? 0u : pCall->uScopeDeadline / UINT64_C(1000);
+    pOut->uEffectiveTimeoutMs = pHttp->uEffectiveTimeoutMs;
+    xllm__copy_text(pOut->sTransportError, sizeof(pOut->sTransportError), pHttp->sError);
+    if ( pCall->bScopeAttached && pHttp->eResult == XLLM_TRANSPORT_TIMEOUT ) {
+        xllm__copy_text(pOut->sTransportError,
+            sizeof(pOut->sTransportError), "deadline_exceeded");
+    }
+    xllm__copy_text(pOut->sTransportPhase, sizeof(pOut->sTransportPhase), pHttp->sPhase);
+    xllm__copy_text(pOut->sContextStatus, sizeof(pOut->sContextStatus),
+        !pCall->bScopeAttached ? "none" :
+        (pHttp->eResult == XLLM_TRANSPORT_CANCELLED ? "cancelled" :
+        (pHttp->eResult == XLLM_TRANSPORT_TIMEOUT ? "deadline_exceeded" : "active")));
 }
 
-static xllm_result xllm__context_result(xctx* pContext, xllm_error* pError)
+static xllm_result xllm__scope_result(xcancel* pCancel, uint64_t uDeadline, xllm_error* pError)
 {
-    xctx_status eStatus = xrtContextStatus(pContext);
-    if ( pError && pContext ) {
+    if ( pError && (pCancel || uDeadline != XRT_DEADLINE_NEVER) ) {
         pError->tDiagnostics.bContextAttached = true;
-        pError->tDiagnostics.uContextDeadlineMs = xrtContextDeadlineMs(pContext);
-        xllm__copy_text(pError->tDiagnostics.sContextStatus,
-            sizeof(pError->tDiagnostics.sContextStatus), xrtContextStatusName(eStatus));
+        pError->tDiagnostics.uContextDeadlineMs = uDeadline == XRT_DEADLINE_NEVER ? 0u : uDeadline / UINT64_C(1000);
         xllm__copy_text(pError->tDiagnostics.sTransportPhase,
             sizeof(pError->tDiagnostics.sTransportPhase), "prepare");
     }
-    if ( eStatus == XCTX_CANCELLED ) {
-        xllm__error_set(pError, XLLM_ERROR_CANCELLED, "model operation context was cancelled");
+    if ( pCancel && xrtCancelRequested(pCancel) ) {
+        xllm__error_set(pError, XLLM_ERROR_CANCELLED, "model operation was cancelled");
         if ( pError ) {
+            xllm__copy_text(pError->tDiagnostics.sContextStatus,
+                sizeof(pError->tDiagnostics.sContextStatus), "cancelled");
             xllm__copy_text(pError->tDiagnostics.sTransportError,
                 sizeof(pError->tDiagnostics.sTransportError), "cancelled");
         }
         return XLLM_RESULT_CANCELLED;
     }
-    if ( eStatus == XCTX_DEADLINE_EXCEEDED ) {
+    if ( uDeadline != XRT_DEADLINE_NEVER && xrtDeadlineExpired(uDeadline) ) {
         xllm__error_set(pError, XLLM_ERROR_TIMEOUT, "model operation deadline was exceeded");
         if ( pError ) {
+            xllm__copy_text(pError->tDiagnostics.sContextStatus,
+                sizeof(pError->tDiagnostics.sContextStatus), "deadline_exceeded");
             xllm__copy_text(pError->tDiagnostics.sTransportError,
                 sizeof(pError->tDiagnostics.sTransportError), "deadline_exceeded");
         }
@@ -97,18 +118,19 @@ static xllm_result xllm__context_result(xctx* pContext, xllm_error* pError)
     return XLLM_RESULT_OK;
 }
 
-static bool xllm__context_sleep(xctx* pContext, uint32_t uDelayMs)
+static bool xllm__scope_sleep(xcancel* pCancel, uint64_t uDeadline, uint32_t uDelayMs)
 {
-    uint64_t uEnd = xrtMonotonicMs() + (uint64_t)uDelayMs;
+    uint64_t uEnd = xrtClock() + (uint64_t)uDelayMs * UINT64_C(1000);
+    if ( uDeadline != XRT_DEADLINE_NEVER && uEnd > uDeadline ) uEnd = uDeadline;
     for ( ;; ) {
         uint64_t uNow;
         uint64_t uRemaining;
         uint32_t uSlice;
-        if ( pContext && xrtContextDone(pContext) ) { return false; }
-        uNow = xrtMonotonicMs();
+        if ( pCancel && xrtCancelRequested(pCancel) ) return false;
+        uNow = xrtClock();
         if ( uNow >= uEnd ) { return true; }
         uRemaining = uEnd - uNow;
-        uSlice = uRemaining > 20u ? 20u : (uint32_t)uRemaining;
+        uSlice = uRemaining > UINT64_C(20000) ? 20u : (uint32_t)((uRemaining + 999u) / 1000u);
         if ( !uSlice ) { uSlice = 1u; }
         xrtSleep(uSlice);
     }
@@ -171,10 +193,6 @@ xllm_client* xllmClientCreate(const xllm_client_config* pConfig, xllm_error* pEr
             return NULL;
         }
     }
-    if ( !xrtInit() ) {
-        xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to initialize xrt runtime");
-        return NULL;
-    }
     pClient = (xllm_client*)calloc(1u, sizeof(*pClient));
     if ( !pClient ) goto oom;
     pClient->sBaseUrl = xllm__normalize_url(pConfig->sBaseUrl);
@@ -201,9 +219,7 @@ xllm_client* xllmClientCreate(const xllm_client_config* pConfig, xllm_error* pEr
     }
     if ( !pClient->sBaseUrl || !pClient->sApiKey || !pClient->sModel ||
          !pClient->sReasoningEffort || !pClient->sUserAgent || (pProfile && !pClient->sProfileId) ) goto oom;
-    pClient->pHttpClient = xrtHttpClientCreate(NULL);
-    if ( !pClient->pHttpClient ) {
-        xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to create HTTP client");
+    if ( !xllm__transport_client_init(pClient, pError) ) {
         xllmClientDestroy(pClient);
         return NULL;
     }
@@ -218,7 +234,7 @@ void xllmClientDestroy(xllm_client* pClient)
 {
     size_t i;
     if ( !pClient ) { return; }
-    if ( pClient->pHttpClient ) { xrtHttpClientDestroy(pClient->pHttpClient); }
+    xllm__transport_client_unit(pClient);
     free(pClient->sBaseUrl);
     if ( pClient->sApiKey ) {
         volatile char* pSecret = (volatile char*)pClient->sApiKey;
@@ -230,6 +246,9 @@ void xllmClientDestroy(xllm_client* pClient)
     free(pClient->sReasoningEffort);
     free(pClient->sUserAgent);
     free(pClient->sProfileId);
+    free(pClient->sHost);
+    free(pClient->sTarget);
+    free(pClient->sHostHeader);
     free(pClient);
 }
 
@@ -256,24 +275,28 @@ static void xllm__call_leave(xllm_call* pCall)
     (void)xllm__atomic_add(&pCall->iCallbackActive, -1);
 }
 
-static bool xllm__on_headers(ptr pUserData, const xhttpresponse* pHttpResponse)
+bool xllm__transport_headers(xllm_call* pCall, const xhttp1head* pHead)
 {
-    xllm_call* pCall = (xllm_call*)pUserData;
-    const char* sHeader;
+    const xhttpfield* pHeader;
+    char sRetryAfter[64];
     xllm_event tEvent;
     bool bOk = true;
     if ( !xllm__call_enter(pCall) ) { return false; }
-    pCall->uHttpStatus = pHttpResponse ? pHttpResponse->iStatusCode : 0u;
-    sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "x-request-id") : NULL;
-    if ( !sHeader && pHttpResponse ) { sHeader = xrtHttpResponseHeader(pHttpResponse, "request-id"); }
-    xllm__copy_text(pCall->sRequestId, sizeof(pCall->sRequestId), sHeader);
-    sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "content-type") : NULL;
-    xllm__copy_text(pCall->sContentType, sizeof(pCall->sContentType), sHeader);
-    sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "retry-after-ms") : NULL;
-    pCall->uRetryAfterMs = xllm__parse_retry_after_ms(sHeader, 1u);
+    pCall->uHttpStatus = pHead ? pHead->Status : 0u;
+    pHeader = xllm__header(pHead, "x-request-id");
+    if ( !pHeader ) pHeader = xllm__header(pHead, "request-id");
+    if ( pHeader ) xllm__copy_view(pCall->sRequestId, sizeof(pCall->sRequestId), pHeader->Value);
+    pHeader = xllm__header(pHead, "content-type");
+    if ( pHeader ) xllm__copy_view(pCall->sContentType, sizeof(pCall->sContentType), pHeader->Value);
+    pHeader = xllm__header(pHead, "retry-after-ms");
+    sRetryAfter[0] = 0;
+    if ( pHeader ) xllm__copy_view(sRetryAfter, sizeof(sRetryAfter), pHeader->Value);
+    pCall->uRetryAfterMs = xllm__parse_retry_after_ms(sRetryAfter, 1u);
     if ( pCall->uRetryAfterMs == 0u ) {
-        sHeader = pHttpResponse ? xrtHttpResponseHeader(pHttpResponse, "retry-after") : NULL;
-        pCall->uRetryAfterMs = xllm__parse_retry_after_ms(sHeader, 1000u);
+        pHeader = xllm__header(pHead, "retry-after");
+        sRetryAfter[0] = 0;
+        if ( pHeader ) xllm__copy_view(sRetryAfter, sizeof(sRetryAfter), pHeader->Value);
+        pCall->uRetryAfterMs = xllm__parse_retry_after_ms(sRetryAfter, 1000u);
     }
     pCall->bSse = pCall->uHttpStatus >= 200u && pCall->uHttpStatus < 300u &&
         xllm__contains_ci(pCall->sContentType, "text/event-stream");
@@ -286,9 +309,8 @@ static bool xllm__on_headers(ptr pUserData, const xhttpresponse* pHttpResponse)
     return bOk;
 }
 
-static bool xllm__on_body(ptr pUserData, const void* pData, size_t iLen)
+bool xllm__transport_body(xllm_call* pCall, const void* pData, size_t iLen)
 {
-    xllm_call* pCall = (xllm_call*)pUserData;
     bool bOk = true;
     if ( !xllm__call_enter(pCall) ) { return false; }
     if ( pCall->bSse ) {
@@ -372,7 +394,7 @@ static bool xllm__finalize_response(xllm_call* pCall)
         if ( !pTool->sArgumentsJson || !pTool->sArgumentsJson[0] ) {
             if ( !xllm__replace(&pTool->sArgumentsJson, "{}") ) goto oom;
         }
-        if ( !xrtJsonValid((str)pTool->sArgumentsJson, strlen(pTool->sArgumentsJson)) ) {
+        if ( !xrtJsonValid((xstrview){ pTool->sArgumentsJson, strlen(pTool->sArgumentsJson) }) ) {
             xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "provider returned invalid tool-call arguments JSON");
             return false;
         }
@@ -387,6 +409,13 @@ oom:
     return false;
 }
 
+static int32 xllm__call_thread(ptr pData)
+{
+    xllm_call* pCall = (xllm_call*)pData;
+    pCall->eTransportResult = xllm__transport_execute(pCall);
+    return (int32)pCall->eTransportResult;
+}
+
 xllm_call* xllmClientStart(
     xllm_client* pClient,
     const xllm_request* pRequest,
@@ -395,12 +424,9 @@ xllm_call* xllmClientStart(
 )
 {
     xllm_call* pCall = NULL;
-    xhttprequest tHttpRequest;
-    xhttpstreamcallbacks tHttpCallbacks;
     char* sBody = NULL;
-    char* sAuth = NULL;
     const char* sModel;
-    bool bRequestInit = false;
+    xdeadline tTimeout = XRT_DEADLINE_NEVER;
     if ( pError ) { xllmErrorInit(pError); }
     if ( !pClient || !pRequest ) {
         xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "client and request are required");
@@ -418,82 +444,53 @@ xllm_call* xllmClientStart(
     xllmErrorInit(&pCall->tError);
     sModel = (pRequest->sModel && pRequest->sModel[0]) ? pRequest->sModel : pClient->sModel;
     pCall->sSelectedModel = xllm__strdup(sModel);
-    if ( !pCall->sSelectedModel ) goto oom;
-
-    xrtHttpRequestInit(&tHttpRequest);
-    bRequestInit = true;
-    if ( !xrtHttpRequestSetMethod(&tHttpRequest, "POST") ||
-         !xrtHttpRequestSetURL(&tHttpRequest, pClient->sBaseUrl) ||
-         !xrtHttpRequestSetHeader(&tHttpRequest, "Accept", "text/event-stream") ||
-         !xrtHttpRequestSetHeader(&tHttpRequest, "User-Agent", pClient->sUserAgent) ||
-         !xrtHttpRequestSetBodyCopy(&tHttpRequest, sBody, strlen(sBody), "application/json") ) {
-        xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "failed to construct HTTP request");
-        goto fail;
+    pCall->sRequestBody = sBody;
+    sBody = NULL;
+    pCall->uScopeDeadline = pRequest->uDeadline;
+    pCall->bScopeAttached = pRequest->pCancel != NULL ||
+        pRequest->uDeadline != XRT_DEADLINE_NEVER;
+    pCall->pCancel = xrtCancelChild(pRequest->pCancel);
+    if ( pClient->uTimeoutMs ) {
+        tTimeout = xrtDeadlineAfter((uint64)pClient->uTimeoutMs * UINT64_C(1000));
     }
-    if ( pClient->sApiKey && pClient->sApiKey[0] ) {
-        size_t iKeyLen = strlen(pClient->sApiKey);
-        sAuth = (char*)malloc(iKeyLen + 8u);
-        if ( !sAuth ) goto oom;
-        memcpy(sAuth, "Bearer ", 7u);
-        memcpy(sAuth + 7u, pClient->sApiKey, iKeyLen + 1u);
-        if ( !xrtHttpRequestSetHeader(&tHttpRequest, "Authorization", sAuth) ) {
-            xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "authorization header exceeds the HTTP field limit");
-            goto fail;
-        }
+    pCall->uDeadline = pRequest->uDeadline;
+    if ( tTimeout != XRT_DEADLINE_NEVER &&
+         (pCall->uDeadline == XRT_DEADLINE_NEVER || tTimeout < pCall->uDeadline) ) {
+        pCall->uDeadline = tTimeout;
     }
-    xrtHttpRequestSetTimeout(&tHttpRequest, pClient->uTimeoutMs);
-    xrtHttpRequestSetIdleTimeout(&tHttpRequest, pClient->uIdleTimeoutMs);
-    xrtHttpRequestSetContext(&tHttpRequest, pRequest->pContext);
-    xrtHttpRequestSetVerifyPeer(&tHttpRequest, pClient->bVerifyPeer);
-    xrtHttpRequestSetDiagnostics(&tHttpRequest, &pCall->tHttpDiagnostics);
-    xrtHttpStreamCallbacksInit(&tHttpCallbacks);
-    tHttpCallbacks.pUserData = pCall;
-    tHttpCallbacks.OnHeaders = xllm__on_headers;
-    tHttpCallbacks.OnBody = xllm__on_body;
-    pCall->pFuture = xrtHttpClientExecuteStreamAsync(pClient->pHttpClient, &tHttpRequest, &tHttpCallbacks);
-    if ( !pCall->pFuture ) {
+    if ( pCall->uDeadline != XRT_DEADLINE_NEVER ) {
+        pCall->tHttpDiagnostics.uEffectiveTimeoutMs = xrtDeadlineRemaining(pCall->uDeadline) / UINT64_C(1000);
+    }
+    if ( !pCall->sSelectedModel || !pCall->pCancel ) goto oom;
+    pCall->pThread = xrtThreadCreate(xllm__call_thread, pCall, 0u);
+    if ( !pCall->pThread ) {
         xllm__error_set(pError, XLLM_ERROR_NETWORK, "failed to start HTTP request");
-        if ( pError ) {
-            xllm__capture_diagnostics(pCall, &pError->tDiagnostics);
-            pError->iTransportStatus = pError->tDiagnostics.iTransportStatus;
-        }
         goto fail;
     }
-    free(sAuth);
     free(sBody);
-    xrtHttpRequestUnit(&tHttpRequest);
     return pCall;
 oom:
     xllm__error_set(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to allocate model call");
 fail:
-    free(sAuth);
     free(sBody);
-    if ( bRequestInit ) { xrtHttpRequestUnit(&tHttpRequest); }
     xllmCallDestroy(pCall);
     return NULL;
 }
 
 xllm_result xllmCallWait(xllm_call* pCall, xllm_response** ppResponse, xllm_error* pError)
 {
-    xnet_result iStatus;
-    xhttpresponse* pHttpResponse = NULL;
     xllm_result eResult = XLLM_RESULT_ERROR;
     bool bParsed = false;
     if ( pError ) { xllmErrorInit(pError); }
     if ( ppResponse ) { *ppResponse = NULL; }
-    if ( !pCall || !ppResponse || !pCall->pFuture || pCall->bWaited ) {
+    if ( !pCall || !ppResponse || !pCall->pThread || pCall->bWaited ) {
         xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "call can only be waited once");
         return XLLM_RESULT_ERROR;
     }
-    iStatus = xrtNetFutureWait(pCall->pFuture, XNET_WAIT_INFINITE);
-    if ( iStatus == XRT_NET_OK ) { pHttpResponse = (xhttpresponse*)xrtNetFutureValue(pCall->pFuture); }
+    (void)xrtThreadWait(pCall->pThread);
+    xrtThreadDestroy(pCall->pThread);
+    pCall->pThread = NULL;
     pCall->bWaited = true;
-    if ( pHttpResponse ) {
-        if ( pCall->uHttpStatus == 0u ) { pCall->uHttpStatus = pHttpResponse->iStatusCode; }
-        xrtHttpResponseDestroy(pHttpResponse);
-    }
-    xrtNetFutureDestroy(pCall->pFuture);
-    pCall->pFuture = NULL;
 
     if ( pCall->bCallbackCancelled ) {
         eResult = XLLM_RESULT_CANCELLED;
@@ -503,14 +500,12 @@ xllm_result xllmCallWait(xllm_call* pCall, xllm_response** ppResponse, xllm_erro
         eResult = pCall->tError.eCode == XLLM_ERROR_CANCELLED ? XLLM_RESULT_CANCELLED : XLLM_RESULT_ERROR;
         goto done;
     }
-    if ( iStatus != XRT_NET_OK ) {
-        pCall->tError.iTransportStatus = (int32_t)iStatus;
-        if ( iStatus == XRT_NET_TIMEOUT ) {
-            xllm__error_set(&pCall->tError, XLLM_ERROR_TIMEOUT,
-                pCall->tHttpDiagnostics.eError == XHTTP_ERROR_DEADLINE_EXCEEDED
-                    ? "model operation deadline was exceeded" : "model request timed out");
+    if ( pCall->eTransportResult != XLLM_TRANSPORT_OK ) {
+        pCall->tError.iTransportStatus = (int32_t)pCall->eTransportResult;
+        if ( pCall->eTransportResult == XLLM_TRANSPORT_TIMEOUT ) {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_TIMEOUT, "model request timed out");
             eResult = XLLM_RESULT_TIMEOUT;
-        } else if ( iStatus == XRT_NET_CANCELLED ) {
+        } else if ( pCall->eTransportResult == XLLM_TRANSPORT_CANCELLED ) {
             xllm__error_set(&pCall->tError, XLLM_ERROR_CANCELLED, "model request was cancelled");
             eResult = XLLM_RESULT_CANCELLED;
         } else {
@@ -555,29 +550,27 @@ done:
 
 bool xllmCallCancel(xllm_call* pCall)
 {
-    if ( !pCall || !pCall->pFuture ) { return false; }
-    return xrtHttpCancel(pCall->pFuture);
+    if ( !pCall || !pCall->pCancel || !pCall->pThread ) { return false; }
+    return xrtCancelRequest(pCall->pCancel);
 }
 
 void xllmCallDestroy(xllm_call* pCall)
 {
-    xhttpresponse* pHttpResponse = NULL;
     if ( !pCall ) { return; }
     xllm__atomic_store(&pCall->iClosing, 1);
-    if ( pCall->pFuture ) {
-        (void)xrtHttpCancel(pCall->pFuture);
-        if ( xrtNetFutureWait(pCall->pFuture, XNET_WAIT_INFINITE) == XRT_NET_OK ) {
-            pHttpResponse = (xhttpresponse*)xrtNetFutureValue(pCall->pFuture);
-        }
-        if ( pHttpResponse ) { xrtHttpResponseDestroy(pHttpResponse); }
-        xrtNetFutureDestroy(pCall->pFuture);
-        pCall->pFuture = NULL;
+    if ( pCall->pThread ) {
+        (void)xrtCancelRequest(pCall->pCancel);
+        (void)xrtThreadWait(pCall->pThread);
+        xrtThreadDestroy(pCall->pThread);
+        pCall->pThread = NULL;
     }
     while ( xllm__atomic_load(&pCall->iCallbackActive) != 0 ) { xrtSleep(1u); }
     xllmResponseDestroy(pCall->pResponse);
     xllm__buf_reset(&pCall->tLine);
     xllm__buf_reset(&pCall->tEventData);
     xllm__buf_reset(&pCall->tRawBody);
+    xrtCancelDestroy(pCall->pCancel);
+    free(pCall->sRequestBody);
     free(pCall->sSelectedModel);
     free(pCall);
 }
@@ -607,7 +600,7 @@ xllm_result xllmClientComplete(
         bool bCanRetry;
         bool bWillRetry;
         xllmErrorInit(&tAttemptError);
-        if ( pRequest->pContext && xllm__context_result(pRequest->pContext, &tAttemptError) != XLLM_RESULT_OK ) {
+        if ( xllm__scope_result(pRequest->pCancel, pRequest->uDeadline, &tAttemptError) != XLLM_RESULT_OK ) {
             xllm__error_copy(pError, &tAttemptError);
             return tAttemptError.eCode == XLLM_ERROR_CANCELLED ? XLLM_RESULT_CANCELLED : XLLM_RESULT_TIMEOUT;
         }
@@ -623,6 +616,21 @@ xllm_result xllmClientComplete(
             xllm__error_copy(pError, &tAttemptError);
             return eResult;
         }
+        if ( (pRequest->pCancel && xrtCancelRequested(pRequest->pCancel)) ||
+             (pRequest->uDeadline != XRT_DEADLINE_NEVER &&
+              xrtDeadlineExpired(pRequest->uDeadline)) ) {
+            tAttemptError.tDiagnostics.bContextAttached = true;
+            tAttemptError.tDiagnostics.uContextDeadlineMs =
+                pRequest->uDeadline == XRT_DEADLINE_NEVER ? 0u :
+                pRequest->uDeadline / UINT64_C(1000);
+            xllm__copy_text(tAttemptError.tDiagnostics.sContextStatus,
+                sizeof(tAttemptError.tDiagnostics.sContextStatus),
+                pRequest->pCancel && xrtCancelRequested(pRequest->pCancel) ?
+                    "cancelled" : "deadline_exceeded");
+            xllm__error_copy(pError, &tAttemptError);
+            return pRequest->pCancel && xrtCancelRequested(pRequest->pCancel) ?
+                XLLM_RESULT_CANCELLED : XLLM_RESULT_TIMEOUT;
+        }
         bCanRetry = xllmErrorRetryable(&tAttemptError);
         bWillRetry = bCanRetry && uAttempt < uMaxAttempts;
         tAttemptError.tDiagnostics.bRetryable = bWillRetry;
@@ -632,8 +640,8 @@ xllm_result xllmClientComplete(
             return eResult;
         }
         uDelayMs = xllm__retry_delay_ms(pClient, uAttempt, tAttemptError.tDiagnostics.uRetryAfterMs);
-        if ( uDelayMs > 0u && !xllm__context_sleep(pRequest->pContext, uDelayMs) ) {
-            eResult = xllm__context_result(pRequest->pContext, &tAttemptError);
+        if ( uDelayMs > 0u && !xllm__scope_sleep(pRequest->pCancel, pRequest->uDeadline, uDelayMs) ) {
+            eResult = xllm__scope_result(pRequest->pCancel, pRequest->uDeadline, &tAttemptError);
             xllm__error_copy(pError, &tAttemptError);
             return eResult;
         }

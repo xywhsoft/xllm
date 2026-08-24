@@ -1,28 +1,39 @@
 #include "xllm_internal.h"
 
-static xvalue xllm__json_get(xvalue tObject, const char* sKey)
+static xvalue* xllm__json_get(xvalue* pObject, const char* sKey)
 {
-    xvalue tValue = (tObject && xvoIsTable(tObject)) ? xvoTableGetValue(tObject, sKey, 0u) : NULL;
-    return (tValue && !xvoIsNull(tValue)) ? tValue : NULL;
+    xvalue* pValue = (pObject && xrtValueType(pObject) == XVALUE_OBJECT)
+        ? xrtValueObjectGet(pObject, (xstrview){ sKey, strlen(sKey) }) : NULL;
+    return (pValue && xrtValueType(pValue) != XVALUE_NULL) ? pValue : NULL;
 }
 
-static const char* xllm__json_text(xvalue tObject, const char* sKey)
+static xstrview xllm__json_text(xvalue* pObject, const char* sKey)
 {
-    xvalue tValue = xllm__json_get(tObject, sKey);
-    return (tValue && xvoIsText(tValue)) ? (const char*)xvoGetText(tValue) : NULL;
+    xvalue* pValue = xllm__json_get(pObject, sKey);
+    xstrview tText = {0};
+    if ( pValue ) (void)xrtValueGetString(pValue, &tText);
+    return tText;
 }
 
-static uint64_t xllm__json_u64(xvalue tObject, const char* sKey)
+static uint64_t xllm__json_u64(xvalue* pObject, const char* sKey)
 {
-    xvalue tValue = xllm__json_get(tObject, sKey);
-    if ( !tValue || !xvoIsNumber(tValue) ) { return 0u; }
-    return (uint64_t)xvoGetInt(tValue);
+    xvalue* pValue = xllm__json_get(pObject, sKey);
+    int64 iValue = 0;
+    if ( !pValue || !xrtValueGetInt(pValue, &iValue) || iValue < 0 ) return 0u;
+    return (uint64_t)iValue;
 }
 
-static bool xllm__response_replace(char** ppDst, const char* sText)
+static bool xllm__response_replace_view(char** ppDst, xstrview tText)
 {
-    if ( !sText ) { return true; }
-    return xllm__replace(ppDst, sText);
+    char* sCopy;
+    if ( !tText.Data ) return true;
+    sCopy = (char*)malloc(tText.Size + 1u);
+    if ( !sCopy ) return false;
+    if ( tText.Size ) memcpy(sCopy, tText.Data, tText.Size);
+    sCopy[tText.Size] = 0;
+    free(*ppDst);
+    *ppDst = sCopy;
+    return true;
 }
 
 xllm_response* xllm__ensure_response(xllm_call* pCall)
@@ -55,23 +66,23 @@ bool xllm__emit(xllm_call* pCall, const xllm_event* pEvent)
     return false;
 }
 
-static bool xllm__emit_text(xllm_call* pCall, xllm_event_kind eKind, const char* sText)
+static bool xllm__emit_text(xllm_call* pCall, xllm_event_kind eKind, xstrview tText)
 {
     xllm_event tEvent;
-    if ( !sText || !sText[0] ) { return true; }
+    if ( !tText.Data || !tText.Size ) return true;
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = eKind;
-    tEvent.as.tText.sData = sText;
-    tEvent.as.tText.iLen = strlen(sText);
+    tEvent.as.tText.sData = tText.Data;
+    tEvent.as.tText.iLen = tText.Size;
     return xllm__emit(pCall, &tEvent);
 }
 
 static bool xllm__append_tool_delta(
     xllm_call* pCall,
     size_t iIndex,
-    const char* sId,
-    const char* sName,
-    const char* sArguments
+    xstrview tId,
+    xstrview tName,
+    xstrview tArguments
 )
 {
     xllm_response* pResponse = xllm__ensure_response(pCall);
@@ -79,39 +90,39 @@ static bool xllm__append_tool_delta(
     xllm_event tEvent;
     if ( !pResponse || !xllm__response_ensure_tool(pResponse, iIndex) ) goto oom;
     pCallOut = &pResponse->pToolCalls[iIndex];
-    if ( sId && sId[0] && !xllm__response_append_text(&pCallOut->sId, sId, strlen(sId)) ) goto oom;
-    if ( sName && sName[0] && !xllm__response_append_text(&pCallOut->sName, sName, strlen(sName)) ) goto oom;
-    if ( sArguments && sArguments[0] && !xllm__response_append_text(&pCallOut->sArgumentsJson, sArguments, strlen(sArguments)) ) goto oom;
+    if ( tId.Size && !xllm__response_append_text(&pCallOut->sId, tId.Data, tId.Size) ) goto oom;
+    if ( tName.Size && !xllm__response_append_text(&pCallOut->sName, tName.Data, tName.Size) ) goto oom;
+    if ( tArguments.Size && !xllm__response_append_text(&pCallOut->sArgumentsJson, tArguments.Data, tArguments.Size) ) goto oom;
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XLLM_EVENT_TOOL_CALL_DELTA;
     tEvent.as.tToolCall.iIndex = iIndex;
-    tEvent.as.tToolCall.sIdDelta = sId;
-    tEvent.as.tToolCall.sNameDelta = sName;
-    tEvent.as.tToolCall.sArgumentsDelta = sArguments;
+    tEvent.as.tToolCall.sIdDelta = tId.Size ? pCallOut->sId + strlen(pCallOut->sId) - tId.Size : NULL;
+    tEvent.as.tToolCall.sNameDelta = tName.Size ? pCallOut->sName + strlen(pCallOut->sName) - tName.Size : NULL;
+    tEvent.as.tToolCall.sArgumentsDelta = tArguments.Size ? pCallOut->sArgumentsJson + strlen(pCallOut->sArgumentsJson) - tArguments.Size : NULL;
     return xllm__emit(pCall, &tEvent);
 oom:
     xllm__error_set(&pCall->tError, XLLM_ERROR_OUT_OF_MEMORY, "failed to append tool-call delta");
     return false;
 }
 
-static bool xllm__apply_usage(xllm_call* pCall, xvalue tUsage)
+static bool xllm__apply_usage(xllm_call* pCall, xvalue* pUsage)
 {
     xllm_response* pResponse;
-    xvalue tPromptDetails;
-    xvalue tCompletionDetails;
+    xvalue* pPromptDetails;
+    xvalue* pCompletionDetails;
     xllm_event tEvent;
-    if ( !tUsage || !xvoIsTable(tUsage) ) { return true; }
+    if ( !pUsage || xrtValueType(pUsage) != XVALUE_OBJECT ) return true;
     pResponse = xllm__ensure_response(pCall);
     if ( !pResponse ) { return false; }
-    pResponse->tUsage.uInputTokens = xllm__json_u64(tUsage, "prompt_tokens");
-    pResponse->tUsage.uOutputTokens = xllm__json_u64(tUsage, "completion_tokens");
-    pResponse->tUsage.uTotalTokens = xllm__json_u64(tUsage, "total_tokens");
-    tPromptDetails = xllm__json_get(tUsage, "prompt_tokens_details");
-    tCompletionDetails = xllm__json_get(tUsage, "completion_tokens_details");
-    pResponse->tUsage.uCachedInputTokens = xllm__json_u64(tPromptDetails, "cached_tokens");
-    pResponse->tUsage.uReasoningTokens = xllm__json_u64(tCompletionDetails, "reasoning_tokens");
+    pResponse->tUsage.uInputTokens = xllm__json_u64(pUsage, "prompt_tokens");
+    pResponse->tUsage.uOutputTokens = xllm__json_u64(pUsage, "completion_tokens");
+    pResponse->tUsage.uTotalTokens = xllm__json_u64(pUsage, "total_tokens");
+    pPromptDetails = xllm__json_get(pUsage, "prompt_tokens_details");
+    pCompletionDetails = xllm__json_get(pUsage, "completion_tokens_details");
+    pResponse->tUsage.uCachedInputTokens = xllm__json_u64(pPromptDetails, "cached_tokens");
+    pResponse->tUsage.uReasoningTokens = xllm__json_u64(pCompletionDetails, "reasoning_tokens");
     if ( pResponse->tUsage.uReasoningTokens == 0u ) {
-        pResponse->tUsage.uReasoningTokens = xllm__json_u64(tUsage, "reasoning_tokens");
+        pResponse->tUsage.uReasoningTokens = xllm__json_u64(pUsage, "reasoning_tokens");
     }
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XLLM_EVENT_USAGE;
@@ -119,34 +130,36 @@ static bool xllm__apply_usage(xllm_call* pCall, xvalue tUsage)
     return xllm__emit(pCall, &tEvent);
 }
 
-static void xllm__fill_provider_error(xllm_call* pCall, xvalue tRoot)
+static void xllm__fill_provider_error(xllm_call* pCall, xvalue* pRoot)
 {
-    xvalue tError = xllm__json_get(tRoot, "error");
-    xvalue tCode = xllm__json_get(tError, "code");
-    const char* sMessage = xllm__json_text(tError, "message");
-    const char* sCode = xllm__json_text(tError, "code");
-    if ( !sMessage ) { sMessage = xllm__json_text(tRoot, "message"); }
-    if ( !sCode ) {
-        if ( !tCode ) { tCode = xllm__json_get(tRoot, "code"); }
-        sCode = xllm__json_text(tRoot, "code");
+    xvalue* pError = xllm__json_get(pRoot, "error");
+    xvalue* pCode = xllm__json_get(pError, "code");
+    xstrview tMessage = xllm__json_text(pError, "message");
+    xstrview tCode = xllm__json_text(pError, "code");
+    int64 iCode = 0;
+    if ( !tMessage.Data ) tMessage = xllm__json_text(pRoot, "message");
+    if ( !tCode.Data ) {
+        if ( !pCode ) pCode = xllm__json_get(pRoot, "code");
+        tCode = xllm__json_text(pRoot, "code");
     }
-    if ( sMessage ) { xllm__copy_text(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage), sMessage); }
-    if ( sCode ) {
-        xllm__copy_text(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode), sCode);
-    } else if ( tCode && xvoIsNumber(tCode) ) {
+    if ( tMessage.Data ) xllm__copy_view(pCall->tError.sProviderMessage,
+        sizeof(pCall->tError.sProviderMessage), tMessage);
+    if ( tCode.Data ) {
+        xllm__copy_view(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode), tCode);
+    } else if ( pCode && xrtValueGetInt(pCode, &iCode) ) {
         (void)snprintf(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
-            "%lld", (long long)xvoGetInt(tCode));
+            "%lld", (long long)iCode);
     }
     if ( !pCall->tError.sMessage[0] ) {
-        xllm__error_set(&pCall->tError, XLLM_ERROR_UPSTREAM, sMessage ? sMessage : (sCode ? sCode : "provider returned an error"));
+        xllm__error_set(&pCall->tError, XLLM_ERROR_UPSTREAM, "provider returned an error");
     }
 }
 
 void xllm__parse_error_body(xllm_call* pCall, const char* sData, size_t iLen)
 {
-    xvalue tRoot;
+    xvalue* pRoot;
     if ( !pCall || !sData || iLen == 0u ) { return; }
-    if ( !xrtJsonValid((str)sData, iLen) ) {
+    if ( !xrtJsonValid((xstrview){ sData, iLen }) ) {
         size_t iCopy = iLen;
         if ( iCopy >= sizeof(pCall->tError.sProviderMessage) ) {
             iCopy = sizeof(pCall->tError.sProviderMessage) - 1u;
@@ -155,8 +168,8 @@ void xllm__parse_error_body(xllm_call* pCall, const char* sData, size_t iLen)
         pCall->tError.sProviderMessage[iCopy] = '\0';
         return;
     }
-    tRoot = xrtParseJSON((str)sData, iLen);
-    if ( !tRoot ) {
+    pRoot = xrtJsonParse((xstrview){ sData, iLen });
+    if ( !pRoot ) {
         size_t iCopy = iLen;
         if ( iCopy >= sizeof(pCall->tError.sProviderMessage) ) {
             iCopy = sizeof(pCall->tError.sProviderMessage) - 1u;
@@ -165,52 +178,55 @@ void xllm__parse_error_body(xllm_call* pCall, const char* sData, size_t iLen)
         pCall->tError.sProviderMessage[iCopy] = '\0';
         return;
     }
-    xllm__fill_provider_error(pCall, tRoot);
-    xvoUnref(tRoot);
+    xllm__fill_provider_error(pCall, pRoot);
+    xrtValueRelease(pRoot);
 }
 
-static bool xllm__apply_choice_delta(xllm_call* pCall, xvalue tChoice)
+static bool xllm__apply_choice_delta(xllm_call* pCall, xvalue* pChoice)
 {
-    xvalue tDelta = xllm__json_get(tChoice, "delta");
-    xvalue tToolCalls;
-    const char* sContent;
-    const char* sReasoning;
-    const char* sFinish;
+    xvalue* pDelta = xllm__json_get(pChoice, "delta");
+    xvalue* pToolCalls;
+    xstrview tContent;
+    xstrview tReasoning;
+    xstrview tFinish;
     xllm_response* pResponse = xllm__ensure_response(pCall);
     uint32_t i;
     if ( !pResponse ) { return false; }
-    if ( !tDelta || !xvoIsTable(tDelta) ) { tDelta = xllm__json_get(tChoice, "message"); }
-    sContent = xllm__json_text(tDelta, "content");
-    sReasoning = xllm__json_text(tDelta, "reasoning_content");
-    if ( !sReasoning ) { sReasoning = xllm__json_text(tDelta, "reasoning"); }
-    if ( !sReasoning ) { sReasoning = xllm__json_text(tDelta, "thinking"); }
-    if ( sContent && sContent[0] ) {
-        if ( !xllm__response_append_text(&pResponse->sContent, sContent, strlen(sContent)) ) goto oom;
-        if ( !xllm__emit_text(pCall, XLLM_EVENT_TEXT_DELTA, sContent) ) return false;
+    if ( !pDelta || xrtValueType(pDelta) != XVALUE_OBJECT ) pDelta = xllm__json_get(pChoice, "message");
+    tContent = xllm__json_text(pDelta, "content");
+    tReasoning = xllm__json_text(pDelta, "reasoning_content");
+    if ( !tReasoning.Data ) tReasoning = xllm__json_text(pDelta, "reasoning");
+    if ( !tReasoning.Data ) tReasoning = xllm__json_text(pDelta, "thinking");
+    if ( tContent.Size ) {
+        if ( !xllm__response_append_text(&pResponse->sContent, tContent.Data, tContent.Size) ) goto oom;
+        if ( !xllm__emit_text(pCall, XLLM_EVENT_TEXT_DELTA, tContent) ) return false;
     }
-    if ( sReasoning && sReasoning[0] ) {
-        if ( !xllm__response_append_text(&pResponse->sReasoningContent, sReasoning, strlen(sReasoning)) ) goto oom;
-        if ( !xllm__emit_text(pCall, XLLM_EVENT_REASONING_DELTA, sReasoning) ) return false;
+    if ( tReasoning.Size ) {
+        if ( !xllm__response_append_text(&pResponse->sReasoningContent, tReasoning.Data, tReasoning.Size) ) goto oom;
+        if ( !xllm__emit_text(pCall, XLLM_EVENT_REASONING_DELTA, tReasoning) ) return false;
     }
-    tToolCalls = xllm__json_get(tDelta, "tool_calls");
-    if ( tToolCalls && xvoIsArray(tToolCalls) ) {
-        uint32_t uCount = xvoArrayItemCount(tToolCalls);
+    pToolCalls = xllm__json_get(pDelta, "tool_calls");
+    if ( pToolCalls && xrtValueType(pToolCalls) == XVALUE_ARRAY ) {
+        size_t uCount = xrtValueCount(pToolCalls);
         for ( i = 0u; i < uCount; ++i ) {
-            xvalue tCall = xvoArrayGetValue(tToolCalls, i);
-            xvalue tFunction = xllm__json_get(tCall, "function");
-            xvalue tIndex = xllm__json_get(tCall, "index");
-            size_t iIndex = (tIndex && xvoIsNumber(tIndex)) ? (size_t)xvoGetInt(tIndex) : (size_t)i;
+            xvalue* pToolCall = xrtValueArrayGet(pToolCalls, i);
+            xvalue* pFunction = xllm__json_get(pToolCall, "function");
+            xvalue* pIndex = xllm__json_get(pToolCall, "index");
+            int64 iValue = (int64)i;
+            size_t iIndex;
+            if ( pIndex ) (void)xrtValueGetInt(pIndex, &iValue);
+            iIndex = iValue >= 0 ? (size_t)iValue : (size_t)i;
             if ( !xllm__append_tool_delta(
                     pCall,
                     iIndex,
-                    xllm__json_text(tCall, "id"),
-                    xllm__json_text(tFunction, "name"),
-                    xllm__json_text(tFunction, "arguments")
+                    xllm__json_text(pToolCall, "id"),
+                    xllm__json_text(pFunction, "name"),
+                    xllm__json_text(pFunction, "arguments")
                  ) ) return false;
         }
     }
-    sFinish = xllm__json_text(tChoice, "finish_reason");
-    if ( sFinish && !xllm__response_replace(&pResponse->sFinishReason, sFinish) ) goto oom;
+    tFinish = xllm__json_text(pChoice, "finish_reason");
+    if ( tFinish.Data && !xllm__response_replace_view(&pResponse->sFinishReason, tFinish) ) goto oom;
     return true;
 oom:
     xllm__error_set(&pCall->tError, XLLM_ERROR_OUT_OF_MEMORY, "failed to append model stream delta");
@@ -219,54 +235,55 @@ oom:
 
 bool xllm__parse_stream_event(xllm_call* pCall, const char* sData, size_t iLen)
 {
-    xvalue tRoot;
-    xvalue tChoices;
+    xvalue* pRoot;
+    xvalue* pChoices;
     xllm_response* pResponse;
-    const char* sId;
-    const char* sModel;
+    xstrview tId;
+    xstrview tModel;
     uint32_t i;
     if ( !pCall || !sData ) { return false; }
     while ( iLen && isspace((unsigned char)*sData) ) { ++sData; --iLen; }
     while ( iLen && isspace((unsigned char)sData[iLen - 1u]) ) { --iLen; }
     if ( iLen == 0u ) { return true; }
     if ( iLen == 6u && memcmp(sData, "[DONE]", 6u) == 0 ) { pCall->bDone = true; return true; }
-    if ( !xrtJsonValid((str)sData, iLen) ) {
+    if ( !xrtJsonValid((xstrview){ sData, iLen }) ) {
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
         return false;
     }
-    tRoot = xrtParseJSON((str)sData, iLen);
-    if ( !tRoot ) {
+    pRoot = xrtJsonParse((xstrview){ sData, iLen });
+    if ( !pRoot ) {
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
         return false;
     }
-    if ( xllm__json_get(tRoot, "error") ) {
-        xllm__fill_provider_error(pCall, tRoot);
-        xvoUnref(tRoot);
+    if ( xllm__json_get(pRoot, "error") ) {
+        xllm__fill_provider_error(pCall, pRoot);
+        xrtValueRelease(pRoot);
         return false;
     }
     pResponse = xllm__ensure_response(pCall);
-    if ( !pResponse ) { xvoUnref(tRoot); return false; }
-    sId = xllm__json_text(tRoot, "id");
-    sModel = xllm__json_text(tRoot, "model");
-    if ( sId && !xllm__response_replace(&pResponse->sId, sId) ) goto oom;
-    if ( sModel && !xllm__response_replace(&pResponse->sModel, sModel) ) goto oom;
-    tChoices = xllm__json_get(tRoot, "choices");
-    if ( tChoices && xvoIsArray(tChoices) ) {
-        uint32_t uCount = xvoArrayItemCount(tChoices);
+    if ( !pResponse ) { xrtValueRelease(pRoot); return false; }
+    tId = xllm__json_text(pRoot, "id");
+    tModel = xllm__json_text(pRoot, "model");
+    if ( tId.Data && !xllm__response_replace_view(&pResponse->sId, tId) ) goto oom;
+    if ( tModel.Data && !xllm__response_replace_view(&pResponse->sModel, tModel) ) goto oom;
+    pChoices = xllm__json_get(pRoot, "choices");
+    if ( pChoices && xrtValueType(pChoices) == XVALUE_ARRAY ) {
+        size_t uCount = xrtValueCount(pChoices);
         for ( i = 0u; i < uCount; ++i ) {
-            xvalue tChoice = xvoArrayGetValue(tChoices, i);
-            xvalue tIndex = xllm__json_get(tChoice, "index");
-            if ( tIndex && xvoIsNumber(tIndex) && xvoGetInt(tIndex) != 0 ) { continue; }
-            if ( !xllm__apply_choice_delta(pCall, tChoice) ) { xvoUnref(tRoot); return false; }
+            xvalue* pChoice = xrtValueArrayGet(pChoices, i);
+            xvalue* pIndex = xllm__json_get(pChoice, "index");
+            int64 iIndex = 0;
+            if ( pIndex && xrtValueGetInt(pIndex, &iIndex) && iIndex != 0 ) continue;
+            if ( !xllm__apply_choice_delta(pCall, pChoice) ) { xrtValueRelease(pRoot); return false; }
             break;
         }
     }
-    if ( !xllm__apply_usage(pCall, xllm__json_get(tRoot, "usage")) ) { xvoUnref(tRoot); return false; }
+    if ( !xllm__apply_usage(pCall, xllm__json_get(pRoot, "usage")) ) { xrtValueRelease(pRoot); return false; }
     pCall->bSawEvent = true;
-    xvoUnref(tRoot);
+    xrtValueRelease(pRoot);
     return true;
 oom:
-    xvoUnref(tRoot);
+    xrtValueRelease(pRoot);
     xllm__error_set(&pCall->tError, XLLM_ERROR_OUT_OF_MEMORY, "failed to copy provider metadata");
     return false;
 }
@@ -331,67 +348,68 @@ bool xllm__sse_finish(xllm_call* pCall)
 
 bool xllm__parse_json_response(xllm_call* pCall, const char* sData, size_t iLen)
 {
-    xvalue tRoot;
-    xvalue tChoices;
-    xvalue tChoice;
-    xvalue tMessage;
-    xvalue tTools;
+    xvalue* pRoot;
+    xvalue* pChoices;
+    xvalue* pChoice;
+    xvalue* pMessage;
+    xvalue* pTools;
     xllm_response* pResponse;
-    const char* sText;
-    const char* sReasoning;
+    xstrview tText;
+    xstrview tReasoning;
     uint32_t i;
     if ( !pCall || !sData || !iLen ) { return false; }
-    if ( !xrtJsonValid((str)sData, iLen) ) {
+    if ( !xrtJsonValid((xstrview){ sData, iLen }) ) {
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON provider response");
         return false;
     }
-    tRoot = xrtParseJSON((str)sData, iLen);
-    if ( !tRoot ) {
+    pRoot = xrtJsonParse((xstrview){ sData, iLen });
+    if ( !pRoot ) {
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON provider response");
         return false;
     }
-    if ( xllm__json_get(tRoot, "error") ) {
-        xllm__fill_provider_error(pCall, tRoot);
-        xvoUnref(tRoot);
+    if ( xllm__json_get(pRoot, "error") ) {
+        xllm__fill_provider_error(pCall, pRoot);
+        xrtValueRelease(pRoot);
         return false;
     }
     pResponse = xllm__ensure_response(pCall);
-    if ( !pResponse ) { xvoUnref(tRoot); return false; }
-    if ( !xllm__response_replace(&pResponse->sId, xllm__json_text(tRoot, "id")) ||
-         !xllm__response_replace(&pResponse->sModel, xllm__json_text(tRoot, "model")) ) goto oom;
-    tChoices = xllm__json_get(tRoot, "choices");
-    tChoice = (tChoices && xvoIsArray(tChoices) && xvoArrayItemCount(tChoices)) ? xvoArrayGetValue(tChoices, 0u) : NULL;
-    tMessage = xllm__json_get(tChoice, "message");
-    if ( !tMessage ) {
-        xvoUnref(tRoot);
+    if ( !pResponse ) { xrtValueRelease(pRoot); return false; }
+    if ( !xllm__response_replace_view(&pResponse->sId, xllm__json_text(pRoot, "id")) ||
+         !xllm__response_replace_view(&pResponse->sModel, xllm__json_text(pRoot, "model")) ) goto oom;
+    pChoices = xllm__json_get(pRoot, "choices");
+    pChoice = (pChoices && xrtValueType(pChoices) == XVALUE_ARRAY && xrtValueCount(pChoices))
+        ? xrtValueArrayGet(pChoices, 0u) : NULL;
+    pMessage = xllm__json_get(pChoice, "message");
+    if ( !pMessage ) {
+        xrtValueRelease(pRoot);
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "provider response has no assistant message");
         return false;
     }
-    sText = xllm__json_text(tMessage, "content");
-    sReasoning = xllm__json_text(tMessage, "reasoning_content");
-    if ( sText && !xllm__response_append_text(&pResponse->sContent, sText, strlen(sText)) ) goto oom;
-    if ( sReasoning && !xllm__response_append_text(&pResponse->sReasoningContent, sReasoning, strlen(sReasoning)) ) goto oom;
-    if ( !xllm__response_replace(&pResponse->sFinishReason, xllm__json_text(tChoice, "finish_reason")) ) goto oom;
-    tTools = xllm__json_get(tMessage, "tool_calls");
-    if ( tTools && xvoIsArray(tTools) ) {
-        uint32_t uCount = xvoArrayItemCount(tTools);
+    tText = xllm__json_text(pMessage, "content");
+    tReasoning = xllm__json_text(pMessage, "reasoning_content");
+    if ( tText.Size && !xllm__response_append_text(&pResponse->sContent, tText.Data, tText.Size) ) goto oom;
+    if ( tReasoning.Size && !xllm__response_append_text(&pResponse->sReasoningContent, tReasoning.Data, tReasoning.Size) ) goto oom;
+    if ( !xllm__response_replace_view(&pResponse->sFinishReason, xllm__json_text(pChoice, "finish_reason")) ) goto oom;
+    pTools = xllm__json_get(pMessage, "tool_calls");
+    if ( pTools && xrtValueType(pTools) == XVALUE_ARRAY ) {
+        size_t uCount = xrtValueCount(pTools);
         for ( i = 0u; i < uCount; ++i ) {
-            xvalue tCall = xvoArrayGetValue(tTools, i);
-            xvalue tFunction = xllm__json_get(tCall, "function");
+            xvalue* pToolCall = xrtValueArrayGet(pTools, i);
+            xvalue* pFunction = xllm__json_get(pToolCall, "function");
             if ( !xllm__append_tool_delta(
                     pCall,
                     i,
-                    xllm__json_text(tCall, "id"),
-                    xllm__json_text(tFunction, "name"),
-                    xllm__json_text(tFunction, "arguments")
-                 ) ) { xvoUnref(tRoot); return false; }
+                    xllm__json_text(pToolCall, "id"),
+                    xllm__json_text(pFunction, "name"),
+                    xllm__json_text(pFunction, "arguments")
+                 ) ) { xrtValueRelease(pRoot); return false; }
         }
     }
-    if ( !xllm__apply_usage(pCall, xllm__json_get(tRoot, "usage")) ) { xvoUnref(tRoot); return false; }
-    xvoUnref(tRoot);
+    if ( !xllm__apply_usage(pCall, xllm__json_get(pRoot, "usage")) ) { xrtValueRelease(pRoot); return false; }
+    xrtValueRelease(pRoot);
     return true;
 oom:
-    xvoUnref(tRoot);
+    xrtValueRelease(pRoot);
     xllm__error_set(&pCall->tError, XLLM_ERROR_OUT_OF_MEMORY, "failed to copy provider response");
     return false;
 }

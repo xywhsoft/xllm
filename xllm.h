@@ -23,10 +23,7 @@ extern "C" {
 
 typedef struct xllm_client xllm_client;
 typedef struct xllm_call xllm_call;
-#ifndef XRT_CONTEXT_TYPE_DEFINED
-#define XRT_CONTEXT_TYPE_DEFINED 1
-typedef struct xrt_context xctx;
-#endif
+typedef struct xcancel xcancel;
 
 typedef enum xllm_result {
     XLLM_RESULT_OK = 0,
@@ -144,8 +141,10 @@ typedef struct xllm_request {
     bool bHasTemperature;
     bool bParallelToolCalls;
     xllm_tool_choice eToolChoice;
-    /* Borrowed operation scope; it must outlive this request's model call. */
-    xctx* pContext;
+    /* Borrowed cancellation token; it must outlive this request's model call. */
+    xcancel* pCancel;
+    /* Absolute xrtClock() deadline in microseconds; UINT64_MAX disables it. */
+    uint64_t uDeadline;
 } xllm_request;
 
 typedef struct xllm_usage {
@@ -288,7 +287,8 @@ void xllmRequestInit(xllm_request* pRequest);
 void xllmRequestUnit(xllm_request* pRequest);
 bool xllmRequestSetModel(xllm_request* pRequest, const char* sModel);
 bool xllmRequestSetReasoningEffort(xllm_request* pRequest, const char* sEffort);
-void xllmRequestSetContext(xllm_request* pRequest, xctx* pContext);
+void xllmRequestSetCancel(xllm_request* pRequest, xcancel* pCancel);
+void xllmRequestSetDeadline(xllm_request* pRequest, uint64_t uDeadline);
 bool xllmRequestSetToolChoice(xllm_request* pRequest, xllm_tool_choice eChoice, const char* sNamedTool);
 bool xllmRequestAddMessage(xllm_request* pRequest, const xllm_message* pMessage);
 bool xllmRequestAddTextMessage(xllm_request* pRequest, xllm_role eRole, const char* sContent);

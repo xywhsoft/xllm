@@ -2,7 +2,7 @@
 #define XLLM_SESSION_INTERNAL_H
 
 #include "../xllm-session.h"
-#include <xrt.h>
+#include "../xllm-xrt.h"
 
 #include <ctype.h>
 #include <limits.h>
@@ -66,10 +66,10 @@ bool xllm_session__journal_append_entry(xllm_session* pSession, const xllm_sessi
 bool xllm_session__journal_append_compaction(xllm_session* pSession, uint64_t uThroughSequence,
     uint64_t uCompactionCount, const char* sSummary);
 bool xllm_session__write_entry(xllm_session_buf* pJson, const xllm_session_entry* pEntry);
-xvalue xllm_session__json_get(xvalue tObject, const char* sKey);
-const char* xllm_session__json_text(xvalue tObject, const char* sKey);
-uint64_t xllm_session__json_u64(xvalue tObject, const char* sKey, uint64_t uDefault);
-double xllm_session__json_double(xvalue tObject, const char* sKey, double fDefault);
-bool xllm_session__load_message(xllm_message* pMessage, xvalue tEntry);
+xvalue* xllm_session__json_get(xvalue* pObject, const char* sKey);
+const char* xllm_session__json_text(xvalue* pObject, const char* sKey);
+uint64_t xllm_session__json_u64(xvalue* pObject, const char* sKey, uint64_t uDefault);
+double xllm_session__json_double(xvalue* pObject, const char* sKey, double fDefault);
+bool xllm_session__load_message(xllm_message* pMessage, xvalue* pEntry);
 
 #endif

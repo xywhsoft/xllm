@@ -47,7 +47,7 @@ static void test_auditable_memory(void)
     xllm_error tError;
     char* sContext = NULL;
     uint64_t uFirstHash;
-    int64_t iNow = (int64_t)xrtToUnixTime(xrtNowUTC());
+    int64_t iNow = (int64_t)xrtTimeUnix(xrtNow());
 
     (void)xrtFileDelete((str)sStorePath);
     xllmMemoryConfigInit(&tConfig);
@@ -184,13 +184,14 @@ static void test_auditable_memory(void)
         char* sJson;
         size_t iJsonLen = 0u;
         char* sHash;
-        sJson = (char*)xrtFileReadAll((str)sStorePath, 65001, &iJsonLen);
+        sJson = (char*)xrtFileReadAll(sStorePath, &iJsonLen);
         sHash = sJson ? strstr(sJson, "\"content_hash\":\"") : NULL;
         MEMORY_CHECK(sHash != NULL, "persisted store contains content fingerprints");
         if ( sHash ) {
             sHash += strlen("\"content_hash\":\"");
             sHash[0] = sHash[0] == '0' ? '1' : '0';
-            MEMORY_CHECK(xrtFileWriteAllAtomic((str)sStorePath, (str)sJson, iJsonLen, 65001),
+            MEMORY_CHECK(xrtFileWriteAtomic(sStorePath,
+                (xbytesview){ (const uint8*)sJson, iJsonLen }),
                 "test tampers one persisted fingerprint atomically");
             pWrong = xllmMemoryOpen(&tConfig, &tError);
             MEMORY_CHECK(pWrong == NULL && tError.eCode == XLLM_ERROR_PARSE,
@@ -205,13 +206,7 @@ static void test_auditable_memory(void)
 int main(void)
 {
     printf("xllm-memory v2 tests\n");
-    if ( !xrtInit() ) {
-        fprintf(stderr, "xrtInit failed\n");
-        return 1;
-    }
     test_auditable_memory();
-    xrtNetSyncShutdownHiddenEngine();
-    xrtUnit();
     printf("xllm-memory v2: %s (%d failures)\n",
         g_iMemoryFailures ? "FAIL" : "PASS", g_iMemoryFailures);
     return g_iMemoryFailures ? 1 : 0;

@@ -1,5 +1,11 @@
 #include "xllm_session_internal.h"
 
+static uint64_t xllm_session__path_size(const char* sPath)
+{
+    xfileinfo tInfo;
+    return sPath && xrtPathStat(sPath, true, &tInfo) ? tInfo.Size : 0u;
+}
+
 static bool xllm_session__journal_prefix(xllm_session_buf* pRecord,
     const xllm_session* pSession, const char* sOperation)
 {
@@ -13,21 +19,20 @@ static bool xllm_session__journal_prefix(xllm_session_buf* pRecord,
 
 static bool xllm_session__journal_write(xllm_session* pSession, xllm_session_buf* pRecord)
 {
-    int iWritten;
     bool bJournalExisted;
-    size_t iOriginalSize;
+    uint64_t iOriginalSize;
     if ( !pSession->sJournalPath ) { return true; }
     if ( pSession->uJournalSequence == UINT64_MAX ||
          !xllm_session__buf_cstr(pRecord, "}\n") || pRecord->iLen > INT_MAX ) {
         return false;
     }
-    bJournalExisted = xrtFileExists((str)pSession->sJournalPath);
-    iOriginalSize = bJournalExisted ? xrtFileGetSize((str)pSession->sJournalPath) : 0u;
-    iWritten = xrtFileAppend((str)pSession->sJournalPath, (str)pRecord->pData, pRecord->iLen, 65001);
-    if ( iWritten <= 0 || (size_t)iWritten != pRecord->iLen ) {
-        if ( xrtFileExists((str)pSession->sJournalPath) ) {
-            if ( iOriginalSize ) (void)xrtFileSetSize((str)pSession->sJournalPath, iOriginalSize);
-            else (void)xrtFileDelete((str)pSession->sJournalPath);
+    bJournalExisted = xrtFileExists(pSession->sJournalPath);
+    iOriginalSize = bJournalExisted ? xllm_session__path_size(pSession->sJournalPath) : 0u;
+    if ( !xrtFileAppend(pSession->sJournalPath,
+            (xbytesview){ (const uint8*)pRecord->pData, pRecord->iLen }) ) {
+        if ( xrtFileExists(pSession->sJournalPath) ) {
+            if ( iOriginalSize ) (void)xrtFileSetSize(pSession->sJournalPath, iOriginalSize);
+            else (void)xrtFileDelete(pSession->sJournalPath);
         }
         return false;
     }
@@ -79,20 +84,20 @@ bool xllm_session__journal_append_compaction(xllm_session* pSession, uint64_t uT
     return bOk;
 }
 
-static bool xllm_session__replay_message(xllm_session* pSession, xvalue tRoot)
+static bool xllm_session__replay_message(xllm_session* pSession, xvalue* pRoot)
 {
-    xvalue tEntry = xllm_session__json_get(tRoot, "entry");
+    xvalue* pEntry = xllm_session__json_get(pRoot, "entry");
     xllm_message tMessage;
     uint64_t uTurn;
     uint64_t uSequence;
     uint32_t uFlags;
-    if ( !tEntry || !xvoIsTable(tEntry) ) { return false; }
-    uTurn = xllm_session__json_u64(tEntry, "turn", UINT64_MAX);
-    uSequence = xllm_session__json_u64(tEntry, "sequence", 0u);
-    uFlags = (uint32_t)xllm_session__json_u64(tEntry, "flags", 0u);
+    if ( !pEntry || !xrtValueIs(pEntry, XVALUE_OBJECT) ) return false;
+    uTurn = xllm_session__json_u64(pEntry, "turn", UINT64_MAX);
+    uSequence = xllm_session__json_u64(pEntry, "sequence", 0u);
+    uFlags = (uint32_t)xllm_session__json_u64(pEntry, "flags", 0u);
     if ( uTurn > pSession->uCurrentTurn || uSequence == 0u ||
          uSequence != pSession->uNextSequence ||
-         !xllm_session__load_message(&tMessage, tEntry) ) {
+         !xllm_session__load_message(&tMessage, pEntry) ) {
         return false;
     }
     if ( !xllmSessionAddMessage(pSession, uTurn, &tMessage, uFlags) ) {
@@ -103,11 +108,11 @@ static bool xllm_session__replay_message(xllm_session* pSession, xvalue tRoot)
     return true;
 }
 
-static bool xllm_session__replay_compaction(xllm_session* pSession, xvalue tRoot)
+static bool xllm_session__replay_compaction(xllm_session* pSession, xvalue* pRoot)
 {
-    uint64_t uThrough = xllm_session__json_u64(tRoot, "through_sequence", 0u);
-    uint64_t uCount = xllm_session__json_u64(tRoot, "compaction_count", 0u);
-    const char* sSummary = xllm_session__json_text(tRoot, "summary");
+    uint64_t uThrough = xllm_session__json_u64(pRoot, "through_sequence", 0u);
+    uint64_t uCount = xllm_session__json_u64(pRoot, "compaction_count", 0u);
+    const char* sSummary = xllm_session__json_text(pRoot, "summary");
     char* sCopy;
     if ( !sSummary || !sSummary[0] || uThrough <= pSession->uCompactedThrough ||
          uThrough >= pSession->uNextSequence || uCount != pSession->uCompactionCount + 1u ||
@@ -127,7 +132,7 @@ static bool xllm_session__replay_record(xllm_session* pSession, const char* pDat
     size_t iLen, xllm_error* pError)
 {
     char* sRecord = (char*)malloc(iLen + 1u);
-    xvalue tRoot;
+    xvalue* pRoot;
     uint64_t uSequence = 0u;
     const char* sFormat = NULL;
     const char* sOperation = NULL;
@@ -138,34 +143,34 @@ static bool xllm_session__replay_record(xllm_session* pSession, const char* pDat
     }
     memcpy(sRecord, pData, iLen);
     sRecord[iLen] = '\0';
-    tRoot = xrtParseJSON((str)sRecord, iLen);
+    pRoot = xrtJsonParse((xstrview){ sRecord, iLen });
     free(sRecord);
-    if ( !tRoot || !xvoIsTable(tRoot) ) { goto invalid; }
-    sFormat = xllm_session__json_text(tRoot, "format");
-    sOperation = xllm_session__json_text(tRoot, "operation");
-    uSequence = xllm_session__json_u64(tRoot, "journal_sequence", 0u);
+    if ( !pRoot || !xrtValueIs(pRoot, XVALUE_OBJECT) ) goto invalid;
+    sFormat = xllm_session__json_text(pRoot, "format");
+    sOperation = xllm_session__json_text(pRoot, "operation");
+    uSequence = xllm_session__json_u64(pRoot, "journal_sequence", 0u);
     if ( !sFormat || strcmp(sFormat, "xllm-session-journal") != 0 ||
-         xllm_session__json_u64(tRoot, "version", 0u) != 1u || !sOperation || uSequence == 0u ) {
+         xllm_session__json_u64(pRoot, "version", 0u) != 1u || !sOperation || uSequence == 0u ) {
         goto invalid;
     }
     if ( uSequence <= pSession->uJournalSequence ) {
-        xvoUnref(tRoot);
+        xrtValueRelease(pRoot);
         return true;
     }
     if ( pSession->uJournalSequence == UINT64_MAX || uSequence != pSession->uJournalSequence + 1u ) {
         goto invalid;
     }
     if ( strcmp(sOperation, "begin_turn") == 0 ) {
-        uint64_t uTurn = xllm_session__json_u64(tRoot, "turn", 0u);
+        uint64_t uTurn = xllm_session__json_u64(pRoot, "turn", 0u);
         bOk = uTurn == pSession->uCurrentTurn + 1u && xllmSessionBeginTurn(pSession) == uTurn;
     } else if ( strcmp(sOperation, "add_message") == 0 ) {
-        bOk = xllm_session__replay_message(pSession, tRoot);
+        bOk = xllm_session__replay_message(pSession, pRoot);
     } else if ( strcmp(sOperation, "compact") == 0 ) {
-        bOk = xllm_session__replay_compaction(pSession, tRoot);
+        bOk = xllm_session__replay_compaction(pSession, pRoot);
     }
     if ( !bOk ) { goto invalid; }
     pSession->uJournalSequence = uSequence;
-    xvoUnref(tRoot);
+    xrtValueRelease(pRoot);
     return true;
 invalid:
     {
@@ -179,7 +184,7 @@ invalid:
             (unsigned long long)pSession->uNextSequence);
         xllm_session__error(pError, XLLM_ERROR_PARSE, sMessage);
     }
-    if ( tRoot ) { xvoUnref(tRoot); }
+    xrtValueRelease(pRoot);
     return false;
 }
 
@@ -189,8 +194,8 @@ static bool xllm_session__replay_journal(xllm_session* pSession, const char* sJo
     char* pData;
     size_t iLen = 0u;
     size_t iOffset = 0u;
-    if ( !xrtFileExists((str)sJournalPath) || xrtFileGetSize((str)sJournalPath) == 0u ) { return true; }
-    pData = (char*)xrtFileReadAll((str)sJournalPath, 65001, &iLen);
+    if ( !xrtFileExists(sJournalPath) || xllm_session__path_size(sJournalPath) == 0u ) return true;
+    pData = (char*)xrtFileReadAll(sJournalPath, &iLen);
     if ( !pData ) {
         xllm_session__error(pError, XLLM_ERROR_NETWORK, "failed to read session journal");
         return false;
@@ -238,8 +243,8 @@ static bool xllm_session__set_journal_path(xllm_session* pSession, const char* s
 bool xllmSessionEnableJournal(xllm_session* pSession, const char* sJournalPath, xllm_error* pError)
 {
     if ( pError ) { xllmErrorInit(pError); }
-    if ( sJournalPath && sJournalPath[0] && xrtFileExists((str)sJournalPath) &&
-         xrtFileGetSize((str)sJournalPath) != 0u ) {
+    if ( sJournalPath && sJournalPath[0] && xrtFileExists(sJournalPath) &&
+         xllm_session__path_size(sJournalPath) != 0u ) {
         xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT,
             "journal is not empty; recover it instead of attaching it directly");
         return false;

@@ -38,7 +38,7 @@ void xllm_memory__error(xllm_error* pError, xllm_error_code eCode, const char* s
 
 int64_t xllm_memory__now_unix(void)
 {
-    return (int64_t)xrtToUnixTime(xrtNowUTC());
+    return (int64_t)xrtTimeUnix(xrtNow());
 }
 
 bool xllm_memory__buf_append(xllm_memory_buf* pBuf, const void* pData, size_t iLen)
@@ -317,7 +317,8 @@ static bool xllm_memory__save(const xllm_memory* pMemory, xllm_error* pError)
     if ( !xllm_memory__buf_cstr(&tJson, "]}") ) goto oom;
     sJson = xllm_memory__buf_detach(&tJson);
     if ( !sJson ) goto oom;
-    bOk = xrtFileWriteAllAtomic((str)pMemory->sPath, (str)sJson, strlen(sJson), 65001);
+    bOk = xrtFileWriteAtomic(pMemory->sPath,
+        (xbytesview){ (const uint8*)sJson, strlen(sJson) });
     free(sJson);
     if ( !bOk ) xllm_memory__error(pError, XLLM_ERROR_NETWORK, "failed to atomically persist memory store");
     return bOk;
@@ -328,28 +329,33 @@ oom:
     return false;
 }
 
-static xvalue xllm_memory__json_get(xvalue tObject, const char* sKey)
+static xvalue* xllm_memory__json_get(xvalue* pObject, const char* sKey)
 {
-    xvalue tValue = (tObject && xvoIsTable(tObject)) ? xvoTableGetValue(tObject, sKey, 0u) : NULL;
-    return (tValue && !xvoIsNull(tValue)) ? tValue : NULL;
+    xvalue* pValue = pObject && xrtValueIs(pObject, XVALUE_OBJECT) ?
+        xrtValueObjectGet(pObject, (xstrview){ sKey, strlen(sKey) }) : NULL;
+    return pValue && !xrtValueIs(pValue, XVALUE_NULL) ? pValue : NULL;
 }
 
-static const char* xllm_memory__json_text(xvalue tObject, const char* sKey)
+static const char* xllm_memory__json_text(xvalue* pObject, const char* sKey)
 {
-    xvalue tValue = xllm_memory__json_get(tObject, sKey);
-    return (tValue && xvoIsText(tValue)) ? (const char*)xvoGetText(tValue) : NULL;
+    xvalue* pValue = xllm_memory__json_get(pObject, sKey);
+    xstrview tText;
+    return pValue && xrtValueGetString(pValue, &tText) ? tText.Data : NULL;
 }
 
-static uint64_t xllm_memory__json_u64(xvalue tObject, const char* sKey, uint64_t uDefault)
+static uint64_t xllm_memory__json_u64(xvalue* pObject, const char* sKey, uint64_t uDefault)
 {
-    xvalue tValue = xllm_memory__json_get(tObject, sKey);
-    return (tValue && xvoIsNumber(tValue)) ? (uint64_t)xvoGetInt(tValue) : uDefault;
+    xvalue* pValue = xllm_memory__json_get(pObject, sKey);
+    int64 iValue;
+    return pValue && xrtValueGetInt(pValue, &iValue) && iValue >= 0 ?
+        (uint64_t)iValue : uDefault;
 }
 
-static int64_t xllm_memory__json_i64(xvalue tObject, const char* sKey, int64_t iDefault)
+static int64_t xllm_memory__json_i64(xvalue* pObject, const char* sKey, int64_t iDefault)
 {
-    xvalue tValue = xllm_memory__json_get(tObject, sKey);
-    return (tValue && xvoIsNumber(tValue)) ? (int64_t)xvoGetInt(tValue) : iDefault;
+    xvalue* pValue = xllm_memory__json_get(pObject, sKey);
+    int64 iValue;
+    return pValue && xrtValueGetInt(pValue, &iValue) ? (int64_t)iValue : iDefault;
 }
 
 static bool xllm_memory__parse_hash(const char* sText, uint64_t* pHash)
@@ -389,26 +395,26 @@ static bool xllm_memory__reserve(xllm_memory* pMemory, size_t iNeed)
     return true;
 }
 
-static bool xllm_memory__load_record(xllm_memory* pMemory, xvalue tItem)
+static bool xllm_memory__load_record(xllm_memory* pMemory, xvalue* pItem)
 {
     xllm_memory_record_internal tRecord;
-    const char* sRecordId = xllm_memory__json_text(tItem, "record_id");
-    const char* sTitle = xllm_memory__json_text(tItem, "title");
-    const char* sSourceUri = xllm_memory__json_text(tItem, "source_uri");
-    const char* sText = xllm_memory__json_text(tItem, "text");
-    const char* sActor = xllm_memory__json_text(tItem, "actor");
-    const char* sReason = xllm_memory__json_text(tItem, "reason");
-    const char* sHash = xllm_memory__json_text(tItem, "content_hash");
+    const char* sRecordId = xllm_memory__json_text(pItem, "record_id");
+    const char* sTitle = xllm_memory__json_text(pItem, "title");
+    const char* sSourceUri = xllm_memory__json_text(pItem, "source_uri");
+    const char* sText = xllm_memory__json_text(pItem, "text");
+    const char* sActor = xllm_memory__json_text(pItem, "actor");
+    const char* sReason = xllm_memory__json_text(pItem, "reason");
+    const char* sHash = xllm_memory__json_text(pItem, "content_hash");
     memset(&tRecord, 0, sizeof(tRecord));
-    tRecord.eScope = (xllm_memory_scope)xllm_memory__json_u64(tItem, "scope", 0u);
-    tRecord.eKind = (xllm_memory_kind)xllm_memory__json_u64(tItem, "kind", 0u);
-    tRecord.eTrust = (xllm_memory_trust)xllm_memory__json_u64(tItem, "trust", UINT64_MAX);
-    tRecord.eSensitivity = (xllm_memory_sensitivity)xllm_memory__json_u64(tItem, "sensitivity", UINT64_MAX);
-    tRecord.iPriority = (int32_t)xllm_memory__json_i64(tItem, "priority", 0);
-    tRecord.iCreatedAtUnix = xllm_memory__json_i64(tItem, "created_at_unix", 0);
-    tRecord.iUpdatedAtUnix = xllm_memory__json_i64(tItem, "updated_at_unix", 0);
-    tRecord.iExpiresAtUnix = xllm_memory__json_i64(tItem, "expires_at_unix", 0);
-    tRecord.uRecordRevision = xllm_memory__json_u64(tItem, "record_revision", 0u);
+    tRecord.eScope = (xllm_memory_scope)xllm_memory__json_u64(pItem, "scope", 0u);
+    tRecord.eKind = (xllm_memory_kind)xllm_memory__json_u64(pItem, "kind", 0u);
+    tRecord.eTrust = (xllm_memory_trust)xllm_memory__json_u64(pItem, "trust", UINT64_MAX);
+    tRecord.eSensitivity = (xllm_memory_sensitivity)xllm_memory__json_u64(pItem, "sensitivity", UINT64_MAX);
+    tRecord.iPriority = (int32_t)xllm_memory__json_i64(pItem, "priority", 0);
+    tRecord.iCreatedAtUnix = xllm_memory__json_i64(pItem, "created_at_unix", 0);
+    tRecord.iUpdatedAtUnix = xllm_memory__json_i64(pItem, "updated_at_unix", 0);
+    tRecord.iExpiresAtUnix = xllm_memory__json_i64(pItem, "expires_at_unix", 0);
+    tRecord.uRecordRevision = xllm_memory__json_u64(pItem, "record_revision", 0u);
     if ( !xllm_memory__parse_hash(sHash, &tRecord.uContentHash) ) return false;
     if ( tRecord.eScope < XLLM_MEMORY_SCOPE_MEMORY || tRecord.eScope > XLLM_MEMORY_SCOPE_KNOWLEDGE ||
          tRecord.eKind < XLLM_MEMORY_KIND_FACT || tRecord.eKind > XLLM_MEMORY_KIND_KNOWLEDGE ||
@@ -438,32 +444,33 @@ static bool xllm_memory__load(xllm_memory* pMemory, xllm_error* pError)
 {
     char* sJson;
     size_t iJsonLen = 0u;
-    xvalue tRoot;
-    xvalue tRecords;
+    xvalue* pRoot;
+    xvalue* pRecords;
     const char* sFormat;
     const char* sNamespace;
-    uint32_t i;
-    sJson = (char*)xrtFileReadAll((str)pMemory->sPath, 65001, &iJsonLen);
+    size_t i;
+    sJson = (char*)xrtFileReadAll(pMemory->sPath, &iJsonLen);
     if ( !sJson ) {
         xllm_memory__error(pError, XLLM_ERROR_NETWORK, "failed to read memory store");
         return false;
     }
-    tRoot = xrtParseJSON((str)sJson, iJsonLen);
+    pRoot = xrtJsonParse((xstrview){ sJson, iJsonLen });
     xrtFree(sJson);
-    sFormat = xllm_memory__json_text(tRoot, "format");
-    sNamespace = xllm_memory__json_text(tRoot, "namespace");
-    tRecords = xllm_memory__json_get(tRoot, "records");
-    if ( !tRoot || !xvoIsTable(tRoot) || !sFormat || strcmp(sFormat, "xllm-memory") != 0 ||
-         xllm_memory__json_u64(tRoot, "version", 0u) != 1u || !sNamespace ||
-         strcmp(sNamespace, pMemory->sNamespace) != 0 || !tRecords || !xvoIsArray(tRecords) ) goto invalid;
-    pMemory->uStoreRevision = xllm_memory__json_u64(tRoot, "store_revision", 0u);
-    for ( i = 0u; i < xvoArrayItemCount(tRecords); ++i ) {
-        if ( !xllm_memory__load_record(pMemory, xvoArrayGetValue(tRecords, i)) ) goto invalid;
+    sFormat = xllm_memory__json_text(pRoot, "format");
+    sNamespace = xllm_memory__json_text(pRoot, "namespace");
+    pRecords = xllm_memory__json_get(pRoot, "records");
+    if ( !pRoot || !xrtValueIs(pRoot, XVALUE_OBJECT) || !sFormat || strcmp(sFormat, "xllm-memory") != 0 ||
+         xllm_memory__json_u64(pRoot, "version", 0u) != 1u || !sNamespace ||
+         strcmp(sNamespace, pMemory->sNamespace) != 0 || !pRecords ||
+         !xrtValueIs(pRecords, XVALUE_ARRAY) ) goto invalid;
+    pMemory->uStoreRevision = xllm_memory__json_u64(pRoot, "store_revision", 0u);
+    for ( i = 0u; i < xrtValueCount(pRecords); ++i ) {
+        if ( !xllm_memory__load_record(pMemory, xrtValueArrayGet(pRecords, i)) ) goto invalid;
     }
-    xvoUnref(tRoot);
+    xrtValueRelease(pRoot);
     return true;
 invalid:
-    if ( tRoot ) xvoUnref(tRoot);
+    xrtValueRelease(pRoot);
     xllm_memory__error(pError, XLLM_ERROR_PARSE,
         "invalid memory store, namespace mismatch, duplicate id, or content-hash mismatch");
     return false;
@@ -471,13 +478,13 @@ invalid:
 
 static bool xllm_memory__ensure_parent(const char* sPath)
 {
-    char* sDirectory = (char*)xrtPathGetDir((str)sPath, strlen(sPath));
+    char* sDirectory = xrtPathParent(sPath);
     bool bOk;
     if ( !sDirectory || !sDirectory[0] ) {
         if ( sDirectory ) xrtFree(sDirectory);
         return true;
     }
-    bOk = xrtDirExists((str)sDirectory) || xrtDirCreateAll((str)sDirectory);
+    bOk = xrtDirExists(sDirectory) || xrtDirCreateAll(sDirectory);
     xrtFree(sDirectory);
     return bOk;
 }

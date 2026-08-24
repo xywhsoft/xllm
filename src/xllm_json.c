@@ -85,7 +85,8 @@ static bool xllm__append_tools(xllm_buf* pBuf, const xllm_client* pClient, const
     for ( i = 0u; i < pRequest->iToolCount; ++i ) {
         const xllm_tool* pTool = &pRequest->pTools[i];
         const char* sSchema = pTool->sParametersJson ? pTool->sParametersJson : "{\"type\":\"object\",\"properties\":{}}";
-        if ( !pTool->sName || !pTool->sName[0] || !xrtJsonValid((str)sSchema, strlen(sSchema)) ) {
+        if ( !pTool->sName || !pTool->sName[0] ||
+             !xrtJsonValid((xstrview){ sSchema, strlen(sSchema) }) ) {
             xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT, "tool has an invalid name or JSON parameter schema");
             return false;
         }

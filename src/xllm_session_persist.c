@@ -104,7 +104,8 @@ bool xllmSessionSave(const xllm_session* pSession, const char* sPath, xllm_error
     if ( !xllm_session__buf_cstr(&tJson, "]}") ) goto oom;
     sJson = xllm_session__buf_detach(&tJson);
     if ( !sJson ) goto oom;
-    bOk = xrtFileWriteAllAtomic((str)sPath, (str)sJson, strlen(sJson), 65001);
+    bOk = xrtFileWriteAtomic(sPath,
+        (xbytesview){ (const uint8*)sJson, strlen(sJson) });
     if ( !bOk ) { xllm_session__error(pError, XLLM_ERROR_NETWORK, "failed to atomically write session state"); }
     free(sJson);
     return bOk;
@@ -115,52 +116,59 @@ oom:
     return false;
 }
 
-xvalue xllm_session__json_get(xvalue tObject, const char* sKey)
+xvalue* xllm_session__json_get(xvalue* pObject, const char* sKey)
 {
-    xvalue tValue = (tObject && xvoIsTable(tObject)) ? xvoTableGetValue(tObject, sKey, 0u) : NULL;
-    return (tValue && !xvoIsNull(tValue)) ? tValue : NULL;
+    xvalue* pValue = pObject && xrtValueIs(pObject, XVALUE_OBJECT) ?
+        xrtValueObjectGet(pObject, (xstrview){ sKey, strlen(sKey) }) : NULL;
+    return pValue && !xrtValueIs(pValue, XVALUE_NULL) ? pValue : NULL;
 }
 
-const char* xllm_session__json_text(xvalue tObject, const char* sKey)
+const char* xllm_session__json_text(xvalue* pObject, const char* sKey)
 {
-    xvalue tValue = xllm_session__json_get(tObject, sKey);
-    return (tValue && xvoIsText(tValue)) ? (const char*)xvoGetText(tValue) : NULL;
+    xvalue* pValue = xllm_session__json_get(pObject, sKey);
+    xstrview tText;
+    return pValue && xrtValueGetString(pValue, &tText) ? tText.Data : NULL;
 }
 
-uint64_t xllm_session__json_u64(xvalue tObject, const char* sKey, uint64_t uDefault)
+uint64_t xllm_session__json_u64(xvalue* pObject, const char* sKey, uint64_t uDefault)
 {
-    xvalue tValue = xllm_session__json_get(tObject, sKey);
-    return (tValue && xvoIsNumber(tValue)) ? (uint64_t)xvoGetInt(tValue) : uDefault;
+    xvalue* pValue = xllm_session__json_get(pObject, sKey);
+    int64 iValue;
+    return pValue && xrtValueGetInt(pValue, &iValue) && iValue >= 0 ?
+        (uint64_t)iValue : uDefault;
 }
 
-double xllm_session__json_double(xvalue tObject, const char* sKey, double fDefault)
+double xllm_session__json_double(xvalue* pObject, const char* sKey, double fDefault)
 {
-    xvalue tValue = xllm_session__json_get(tObject, sKey);
-    return (tValue && xvoIsNumber(tValue)) ? xvoGetFloat(tValue) : fDefault;
+    xvalue* pValue = xllm_session__json_get(pObject, sKey);
+    double fValue;
+    int64 iValue;
+    if ( pValue && xrtValueGetFloat(pValue, &fValue) ) return fValue;
+    return pValue && xrtValueGetInt(pValue, &iValue) ? (double)iValue : fDefault;
 }
 
-bool xllm_session__load_message(xllm_message* pMessage, xvalue tEntry)
+bool xllm_session__load_message(xllm_message* pMessage, xvalue* pEntry)
 {
-    xvalue tCalls;
-    uint32_t i;
-    int64_t iRole = (int64_t)xllm_session__json_u64(tEntry, "role", UINT64_MAX);
+    xvalue* pCalls;
+    size_t i;
+    int64_t iRole = (int64_t)xllm_session__json_u64(pEntry, "role", UINT64_MAX);
     const char* sText;
     if ( iRole < XLLM_ROLE_SYSTEM || iRole > XLLM_ROLE_TOOL ) { return false; }
     xllmMessageInit(pMessage, (xllm_role)iRole);
-    sText = xllm_session__json_text(tEntry, "content");
+    sText = xllm_session__json_text(pEntry, "content");
     if ( sText && !xllmMessageSetContent(pMessage, sText) ) goto fail;
-    sText = xllm_session__json_text(tEntry, "reasoning");
+    sText = xllm_session__json_text(pEntry, "reasoning");
     if ( sText && !xllmMessageSetReasoning(pMessage, sText) ) goto fail;
-    sText = xllm_session__json_text(tEntry, "tool_call_id");
+    sText = xllm_session__json_text(pEntry, "tool_call_id");
     if ( sText && !xllmMessageSetToolCallId(pMessage, sText) ) goto fail;
-    tCalls = xllm_session__json_get(tEntry, "tool_calls");
-    if ( tCalls && xvoIsArray(tCalls) ) {
-        uint32_t uCount = xvoArrayItemCount(tCalls);
+    pCalls = xllm_session__json_get(pEntry, "tool_calls");
+    if ( pCalls && xrtValueIs(pCalls, XVALUE_ARRAY) ) {
+        size_t uCount = xrtValueCount(pCalls);
         for ( i = 0u; i < uCount; ++i ) {
-            xvalue tCall = xvoArrayGetValue(tCalls, i);
-            const char* sId = xllm_session__json_text(tCall, "id");
-            const char* sName = xllm_session__json_text(tCall, "name");
-            const char* sArguments = xllm_session__json_text(tCall, "arguments");
+            xvalue* pCall = xrtValueArrayGet(pCalls, i);
+            const char* sId = xllm_session__json_text(pCall, "id");
+            const char* sName = xllm_session__json_text(pCall, "name");
+            const char* sArguments = xllm_session__json_text(pCall, "arguments");
             if ( !sName || !xllmMessageAddToolCall(pMessage, sId, sName, sArguments) ) goto fail;
         }
     }
@@ -174,9 +182,9 @@ xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError)
 {
     char* sJson = NULL;
     size_t iJsonLen = 0u;
-    xvalue tRoot = NULL;
-    xvalue tConfig;
-    xvalue tEntries;
+    xvalue* pRoot = NULL;
+    xvalue* pConfig;
+    xvalue* pEntries;
     xllm_session_config tSessionConfig;
     xllm_session* pSession = NULL;
     uint64_t uSavedNext;
@@ -184,60 +192,60 @@ xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError)
     uint64_t uSavedCompacted;
     uint64_t uSavedCompactions;
     const char* sSummary;
-    uint32_t i;
+    size_t i;
     if ( pError ) { xllmErrorInit(pError); }
     if ( !sPath || !sPath[0] ) {
         xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session path is required");
         return NULL;
     }
-    sJson = (char*)xrtFileReadAll((str)sPath, 65001, &iJsonLen);
+    sJson = (char*)xrtFileReadAll(sPath, &iJsonLen);
     if ( !sJson ) {
         xllm_session__error(pError, XLLM_ERROR_NETWORK, "failed to read session state");
         return NULL;
     }
-    tRoot = xrtParseJSON((str)sJson, iJsonLen);
+    pRoot = xrtJsonParse((xstrview){ sJson, iJsonLen });
     xrtFree(sJson);
-    if ( !tRoot || !xvoIsTable(tRoot) || strcmp(xllm_session__json_text(tRoot, "format") ? xllm_session__json_text(tRoot, "format") : "", "xllm-session") != 0 ||
-         xllm_session__json_u64(tRoot, "version", 0u) != 1u ) {
+    if ( !pRoot || !xrtValueIs(pRoot, XVALUE_OBJECT) || strcmp(xllm_session__json_text(pRoot, "format") ? xllm_session__json_text(pRoot, "format") : "", "xllm-session") != 0 ||
+         xllm_session__json_u64(pRoot, "version", 0u) != 1u ) {
         xllm_session__error(pError, XLLM_ERROR_PARSE, "unsupported or invalid session state");
-        if ( tRoot ) xvoUnref(tRoot);
+        xrtValueRelease(pRoot);
         return NULL;
     }
     xllmSessionConfigInit(&tSessionConfig);
-    tConfig = xllm_session__json_get(tRoot, "config");
-    tSessionConfig.uContextWindowTokens = xllm_session__json_u64(tConfig, "context_window_tokens", tSessionConfig.uContextWindowTokens);
-    tSessionConfig.uMaxOutputTokens = (uint32_t)xllm_session__json_u64(tConfig, "max_output_tokens", tSessionConfig.uMaxOutputTokens);
-    tSessionConfig.uOutputReserveTokens = (uint32_t)xllm_session__json_u64(tConfig, "output_reserve_tokens", 0u);
-    tSessionConfig.uSafetyReserveTokens = (uint32_t)xllm_session__json_u64(tConfig, "safety_reserve_tokens", 0u);
-    tSessionConfig.uRecentTurnsToKeep = (uint32_t)xllm_session__json_u64(tConfig, "recent_turns_to_keep", tSessionConfig.uRecentTurnsToKeep);
-    tSessionConfig.uToolPruneBytes = (uint32_t)xllm_session__json_u64(tConfig, "tool_prune_bytes", tSessionConfig.uToolPruneBytes);
-    tSessionConfig.uSummaryMaxTokens = (uint32_t)xllm_session__json_u64(tConfig, "summary_max_tokens", tSessionConfig.uSummaryMaxTokens);
-    tSessionConfig.uSummaryMinTokens = (uint32_t)xllm_session__json_u64(tConfig, "summary_min_tokens", tSessionConfig.uSummaryMinTokens);
-    tSessionConfig.uCompactionRequiredSections = (uint32_t)xllm_session__json_u64(tConfig,
+    pConfig = xllm_session__json_get(pRoot, "config");
+    tSessionConfig.uContextWindowTokens = xllm_session__json_u64(pConfig, "context_window_tokens", tSessionConfig.uContextWindowTokens);
+    tSessionConfig.uMaxOutputTokens = (uint32_t)xllm_session__json_u64(pConfig, "max_output_tokens", tSessionConfig.uMaxOutputTokens);
+    tSessionConfig.uOutputReserveTokens = (uint32_t)xllm_session__json_u64(pConfig, "output_reserve_tokens", 0u);
+    tSessionConfig.uSafetyReserveTokens = (uint32_t)xllm_session__json_u64(pConfig, "safety_reserve_tokens", 0u);
+    tSessionConfig.uRecentTurnsToKeep = (uint32_t)xllm_session__json_u64(pConfig, "recent_turns_to_keep", tSessionConfig.uRecentTurnsToKeep);
+    tSessionConfig.uToolPruneBytes = (uint32_t)xllm_session__json_u64(pConfig, "tool_prune_bytes", tSessionConfig.uToolPruneBytes);
+    tSessionConfig.uSummaryMaxTokens = (uint32_t)xllm_session__json_u64(pConfig, "summary_max_tokens", tSessionConfig.uSummaryMaxTokens);
+    tSessionConfig.uSummaryMinTokens = (uint32_t)xllm_session__json_u64(pConfig, "summary_min_tokens", tSessionConfig.uSummaryMinTokens);
+    tSessionConfig.uCompactionRequiredSections = (uint32_t)xllm_session__json_u64(pConfig,
         "compaction_required_sections", tSessionConfig.uCompactionRequiredSections);
-    tSessionConfig.fPruneTrigger = xllm_session__json_double(tConfig, "prune_trigger", tSessionConfig.fPruneTrigger);
-    tSessionConfig.fCompactTrigger = xllm_session__json_double(tConfig, "compact_trigger", tSessionConfig.fCompactTrigger);
+    tSessionConfig.fPruneTrigger = xllm_session__json_double(pConfig, "prune_trigger", tSessionConfig.fPruneTrigger);
+    tSessionConfig.fCompactTrigger = xllm_session__json_double(pConfig, "compact_trigger", tSessionConfig.fCompactTrigger);
     pSession = xllmSessionCreate(&tSessionConfig, pError);
-    if ( !pSession ) { xvoUnref(tRoot); return NULL; }
-    pSession->uCurrentTurn = xllm_session__json_u64(tRoot, "current_turn", 0u);
-    uSavedNext = xllm_session__json_u64(tRoot, "next_sequence", 1u);
-    uSavedJournal = xllm_session__json_u64(tRoot, "journal_sequence", 0u);
-    uSavedCompacted = xllm_session__json_u64(tRoot, "compacted_through", 0u);
-    uSavedCompactions = xllm_session__json_u64(tRoot, "compaction_count", 0u);
-    sSummary = xllm_session__json_text(tRoot, "summary");
+    if ( !pSession ) { xrtValueRelease(pRoot); return NULL; }
+    pSession->uCurrentTurn = xllm_session__json_u64(pRoot, "current_turn", 0u);
+    uSavedNext = xllm_session__json_u64(pRoot, "next_sequence", 1u);
+    uSavedJournal = xllm_session__json_u64(pRoot, "journal_sequence", 0u);
+    uSavedCompacted = xllm_session__json_u64(pRoot, "compacted_through", 0u);
+    uSavedCompactions = xllm_session__json_u64(pRoot, "compaction_count", 0u);
+    sSummary = xllm_session__json_text(pRoot, "summary");
     if ( sSummary ) {
         pSession->sSummary = xllm_session__strdup(sSummary);
         if ( !pSession->sSummary ) goto fail;
     }
-    tEntries = xllm_session__json_get(tRoot, "entries");
-    if ( !tEntries || !xvoIsArray(tEntries) ) goto fail;
-    for ( i = 0u; i < xvoArrayItemCount(tEntries); ++i ) {
-        xvalue tEntry = xvoArrayGetValue(tEntries, i);
+    pEntries = xllm_session__json_get(pRoot, "entries");
+    if ( !pEntries || !xrtValueIs(pEntries, XVALUE_ARRAY) ) goto fail;
+    for ( i = 0u; i < xrtValueCount(pEntries); ++i ) {
+        xvalue* pEntry = xrtValueArrayGet(pEntries, i);
         xllm_message tMessage;
-        uint64_t uTurn = xllm_session__json_u64(tEntry, "turn", UINT64_MAX);
-        uint64_t uSequence = xllm_session__json_u64(tEntry, "sequence", 0u);
-        uint32_t uFlags = (uint32_t)xllm_session__json_u64(tEntry, "flags", 0u);
-        if ( uTurn == UINT64_MAX || uTurn > pSession->uCurrentTurn || !xllm_session__load_message(&tMessage, tEntry) ) goto fail;
+        uint64_t uTurn = xllm_session__json_u64(pEntry, "turn", UINT64_MAX);
+        uint64_t uSequence = xllm_session__json_u64(pEntry, "sequence", 0u);
+        uint32_t uFlags = (uint32_t)xllm_session__json_u64(pEntry, "flags", 0u);
+        if ( uTurn == UINT64_MAX || uTurn > pSession->uCurrentTurn || !xllm_session__load_message(&tMessage, pEntry) ) goto fail;
         if ( !xllmSessionAddMessage(pSession, uTurn, &tMessage, uFlags) ) {
             xllmMessageUnit(&tMessage);
             goto fail;
@@ -250,10 +258,10 @@ xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError)
     pSession->uJournalSequence = uSavedJournal;
     pSession->uCompactedThrough = uSavedCompacted;
     pSession->uCompactionCount = uSavedCompactions;
-    xvoUnref(tRoot);
+    xrtValueRelease(pRoot);
     return pSession;
 fail:
-    xvoUnref(tRoot);
+    xrtValueRelease(pRoot);
     xllmSessionDestroy(pSession);
     xllm_session__error(pError, XLLM_ERROR_PARSE, "invalid session entry data");
     return NULL;
